@@ -1,0 +1,463 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.SceneManagement;
+using UnityEngine.EventSystems;
+using UnityEngine.Events;
+
+public class TitanPauseMenu : MonoBehaviour
+{
+    private GameObject menuPanel;
+    private GameObject settingsPanel;
+    private Canvas menuCanvas;
+    private Text sensitivityText;
+    private Slider sensitivitySlider;
+    private TitanPlayerController player;
+    private EventSystem eventSystem;
+    private Font uiFont;
+    private TitanMobileControls mobileControls;
+    private bool isMobile;
+    private bool isPaused;
+    private bool waitingForKey;
+    private float previousTimeScale = 1f;
+    private TitanKeybinds.Action waitingAction;
+    private Text waitingText;
+    private readonly Dictionary<TitanKeybinds.Action, Text> bindingTexts = new Dictionary<TitanKeybinds.Action, Text>();
+    private const string SensitivityKey = "TitanMouseSensitivity";
+
+    void Start()
+    {
+        TitanKeybinds.Load();
+        isMobile = Application.isMobilePlatform;
+        player = FindAnyObjectByType<TitanPlayerController>();
+        uiFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        EnsureEventSystem();
+        if (isMobile)
+            mobileControls = TitanMobileControls.EnsureCreated();
+
+        menuCanvas = CreateCanvas();
+        CreateMenu();
+        CreateSettings();
+        menuPanel.SetActive(false);
+        settingsPanel.SetActive(false);
+
+        float sensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(SensitivityKey, 2f), 0.2f, 10f);
+        if (player != null)
+            player.mouseSensitivity = sensitivity;
+        sensitivitySlider.SetValueWithoutNotify(sensitivity);
+        UpdateSensitivityText(sensitivity);
+        sensitivitySlider.onValueChanged.AddListener(ApplySensitivity);
+
+        if (!isMobile)
+        {
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+    }
+
+    void Update()
+    {
+        if (menuPanel == null || settingsPanel == null || isMobile)
+            return;
+
+        if (waitingForKey)
+        {
+            CaptureKey();
+            return;
+        }
+
+        if (!Input.GetKeyDown(KeyCode.Escape))
+            return;
+
+        if (!isPaused)
+            PauseGame();
+        else if (settingsPanel.activeSelf)
+        {
+            settingsPanel.SetActive(false);
+            menuPanel.SetActive(true);
+        }
+        else
+            ResumeGame();
+    }
+
+    void EnsureEventSystem()
+    {
+        eventSystem = FindAnyObjectByType<EventSystem>();
+        if (eventSystem == null)
+        {
+            GameObject obj = new GameObject("EventSystem");
+            eventSystem = obj.AddComponent<EventSystem>();
+        }
+
+        foreach (BaseInputModule module in eventSystem.GetComponents<BaseInputModule>())
+            if (module != null) module.enabled = false;
+
+        StandaloneInputModule standalone = eventSystem.GetComponent<StandaloneInputModule>();
+        if (standalone == null)
+            standalone = eventSystem.gameObject.AddComponent<StandaloneInputModule>();
+        standalone.enabled = true;
+        eventSystem.enabled = true;
+    }
+
+    Canvas CreateCanvas()
+    {
+        GameObject obj = new GameObject("Pause Menu Canvas");
+        Canvas canvas = obj.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 100;
+        CanvasScaler scaler = obj.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920, 1080);
+        scaler.matchWidthOrHeight = 0.5f;
+        obj.AddComponent<GraphicRaycaster>();
+        return canvas;
+    }
+
+    void CreateMenu()
+    {
+        menuPanel = CreatePanel(menuCanvas.transform, "Pause Panel", new Color(0.04f, 0.05f, 0.08f, 0.94f));
+        CreateText(menuPanel.transform, "DURAKLATILDI", new Vector2(0, 280), new Vector2(600, 90), 48);
+        CreateButton(menuPanel.transform, "Devam Et", new Vector2(0, 150), ResumeGame);
+        CreateButton(menuPanel.transform, "Ayarlar", new Vector2(0, 55), OpenSettings);
+        CreateButton(menuPanel.transform, "Yeniden Başlat", new Vector2(0, -40), RestartGame);
+        CreateButton(menuPanel.transform, "Oyundan Çık", new Vector2(0, -135), QuitGame);
+    }
+
+    void CreateSettings()
+    {
+        settingsPanel = CreatePanel(menuCanvas.transform, "Settings Panel", new Color(0.04f, 0.05f, 0.08f, 0.97f));
+        CreateText(settingsPanel.transform, "AYARLAR", new Vector2(0, 450), new Vector2(600, 70), 42);
+        CreateText(settingsPanel.transform, isMobile ? "Kamera Hassasiyeti" : "Fare Hassasiyeti", new Vector2(0, 375), new Vector2(500, 45), 26);
+        sensitivitySlider = CreateSlider(settingsPanel.transform, new Vector2(0, 325));
+        sensitivityText = CreateText(settingsPanel.transform, "", new Vector2(0, 285), new Vector2(400, 35), 22);
+
+        if (isMobile)
+        {
+            CreateText(settingsPanel.transform,
+                "Ekrandaki kontrol butonlarının yerini değiştirebilirsin.",
+                new Vector2(0, 175), new Vector2(1000, 50), 22);
+            CreateButton(settingsPanel.transform, "Mobil Tuş Yerleşimini Düzenle", new Vector2(0, 80), BeginMobileLayoutEditing);
+            CreateText(settingsPanel.transform,
+                "Düzenleme ekranında butonları sürükle, ardından Kaydet'e bas.",
+                new Vector2(0, 20), new Vector2(1000, 50), 18);
+            CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -220), BackToMenu);
+            return;
+        }
+
+        CreateText(settingsPanel.transform, "TUŞ ATAMALARI", new Vector2(0, 220), new Vector2(500, 45), 28);
+        CreateText(settingsPanel.transform, "Butona tıkla, ardından yeni tuşa bas. İptal: ESC", new Vector2(0, 175), new Vector2(1000, 35), 18);
+        CreateRebindButton(TitanKeybinds.Action.Forward, "İleri", new Vector2(-210, 110));
+        CreateRebindButton(TitanKeybinds.Action.Backward, "Geri", new Vector2(210, 110));
+        CreateRebindButton(TitanKeybinds.Action.Left, "Sola", new Vector2(-210, 30));
+        CreateRebindButton(TitanKeybinds.Action.Right, "Sağa", new Vector2(210, 30));
+        CreateRebindButton(TitanKeybinds.Action.Jump, "Zıplama", new Vector2(-210, -50));
+        CreateRebindButton(TitanKeybinds.Action.LeftHook, "Sol kanca", new Vector2(210, -50));
+        CreateRebindButton(TitanKeybinds.Action.RightHook, "Sağ kanca", new Vector2(-210, -130));
+        CreateRebindButton(TitanKeybinds.Action.Attack, "Saldırı", new Vector2(210, -130));
+        waitingText = CreateText(settingsPanel.transform, "", new Vector2(0, -205), new Vector2(800, 35), 20);
+        CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -280), BackToMenu);
+    }
+
+    GameObject CreatePanel(Transform parent, string objectName, Color color)
+    {
+        GameObject panel = new GameObject(objectName);
+        panel.transform.SetParent(parent, false);
+        RectTransform rect = panel.AddComponent<RectTransform>();
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = Vector2.zero;
+        rect.offsetMax = Vector2.zero;
+        Image image = panel.AddComponent<Image>();
+        image.color = color;
+        image.raycastTarget = true;
+        return panel;
+    }
+
+    Text CreateText(Transform parent, string content, Vector2 position, Vector2 size, int fontSize)
+    {
+        GameObject obj = new GameObject("Text");
+        obj.transform.SetParent(parent, false);
+        RectTransform rect = obj.AddComponent<RectTransform>();
+        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = position;
+        rect.sizeDelta = size;
+        Text text = obj.AddComponent<Text>();
+        text.text = content;
+        text.font = uiFont;
+        if (text.font == null)
+            text.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        text.fontSize = fontSize;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.color = Color.white;
+        text.horizontalOverflow = HorizontalWrapMode.Wrap;
+        text.verticalOverflow = VerticalWrapMode.Overflow;
+        text.raycastTarget = false;
+        return text;
+    }
+
+    Text CreateButton(Transform parent, string label, Vector2 position, UnityAction action)
+    {
+        GameObject obj = new GameObject(label);
+        obj.transform.SetParent(parent, false);
+        RectTransform rect = obj.AddComponent<RectTransform>();
+        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = position;
+        float buttonWidth = isMobile ? 520f : 360f;
+        rect.sizeDelta = new Vector2(buttonWidth, 70);
+        Image image = obj.AddComponent<Image>();
+        image.color = new Color(0.12f, 0.3f, 0.48f, 1f);
+        image.raycastTarget = true;
+        Button button = obj.AddComponent<Button>();
+        button.targetGraphic = image;
+        button.interactable = true;
+        button.transition = Selectable.Transition.ColorTint;
+        button.onClick.AddListener(action);
+        ColorBlock colors = button.colors;
+        colors.normalColor = new Color(0.12f, 0.3f, 0.48f, 1f);
+        colors.highlightedColor = new Color(0.2f, 0.48f, 0.72f, 1f);
+        colors.pressedColor = new Color(0.08f, 0.22f, 0.36f, 1f);
+        colors.selectedColor = colors.highlightedColor;
+        button.colors = colors;
+        return CreateText(obj.transform, label, Vector2.zero, new Vector2(buttonWidth - 20f, 60), 25);
+    }
+
+    void CreateRebindButton(TitanKeybinds.Action action, string label, Vector2 position)
+    {
+        Text text = CreateButton(settingsPanel.transform, label + ": " + TitanKeybinds.Get(action), position, () => BeginRebind(action));
+        bindingTexts[action] = text;
+    }
+
+    void BeginRebind(TitanKeybinds.Action action)
+    {
+        waitingForKey = true;
+        waitingAction = action;
+        if (waitingText != null) waitingText.text = "Yeni tuşa bas... (ESC ile iptal)";
+        if (eventSystem != null) eventSystem.SetSelectedGameObject(null);
+    }
+
+    void CaptureKey()
+    {
+        if (Input.GetKeyDown(KeyCode.Escape))
+        {
+            waitingForKey = false;
+            if (waitingText != null) waitingText.text = "Tuş ataması iptal edildi.";
+            return;
+        }
+
+        foreach (KeyCode key in System.Enum.GetValues(typeof(KeyCode)))
+        {
+            if (key == KeyCode.None || key == KeyCode.Escape || (key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6))
+                continue;
+            if (!Input.GetKeyDown(key)) continue;
+            TitanKeybinds.Set(waitingAction, key);
+            FinishRebind();
+            return;
+        }
+
+        bool isAttack = waitingAction == TitanKeybinds.Action.Attack;
+        bool isHook = waitingAction == TitanKeybinds.Action.LeftHook || waitingAction == TitanKeybinds.Action.RightHook;
+        if (isAttack || isHook)
+        {
+            int firstButton = isAttack ? 0 : 3;
+            for (int i = firstButton; i <= 6; i++)
+            {
+                if (!Input.GetMouseButtonDown(i)) continue;
+                KeyCode key = (KeyCode)((int)KeyCode.Mouse0 + i);
+                TitanKeybinds.Set(waitingAction, key);
+                FinishRebind();
+                return;
+            }
+        }
+    }
+
+    void FinishRebind()
+    {
+        waitingForKey = false;
+        PlayerPrefs.Save();
+        RefreshBindingTexts();
+        if (waitingText != null) waitingText.text = "Tuş ataması kaydedildi.";
+    }
+
+    void RefreshBindingTexts()
+    {
+        foreach (var pair in bindingTexts)
+            pair.Value.text = GetActionLabel(pair.Key) + ": " + TitanKeybinds.Get(pair.Key);
+    }
+
+    string GetActionLabel(TitanKeybinds.Action action)
+    {
+        switch (action)
+        {
+            case TitanKeybinds.Action.Forward: return "İleri";
+            case TitanKeybinds.Action.Backward: return "Geri";
+            case TitanKeybinds.Action.Left: return "Sola";
+            case TitanKeybinds.Action.Right: return "Sağa";
+            case TitanKeybinds.Action.Jump: return "Zıplama";
+            case TitanKeybinds.Action.LeftHook: return "Sol kanca";
+            case TitanKeybinds.Action.RightHook: return "Sağ kanca";
+            case TitanKeybinds.Action.Attack: return "Saldırı";
+            default: return action.ToString();
+        }
+    }
+
+    Slider CreateSlider(Transform parent, Vector2 position)
+    {
+        GameObject obj = new GameObject("Sensitivity Slider");
+        obj.transform.SetParent(parent, false);
+        RectTransform rect = obj.AddComponent<RectTransform>();
+        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = position;
+        rect.sizeDelta = new Vector2(420, 30);
+
+        GameObject background = new GameObject("Background");
+        background.transform.SetParent(obj.transform, false);
+        RectTransform bgRect = background.AddComponent<RectTransform>();
+        bgRect.anchorMin = Vector2.zero; bgRect.anchorMax = Vector2.one;
+        bgRect.offsetMin = Vector2.zero; bgRect.offsetMax = Vector2.zero;
+        Image bgImage = background.AddComponent<Image>(); bgImage.color = Color.gray;
+
+        GameObject fillArea = new GameObject("Fill Area");
+        fillArea.transform.SetParent(obj.transform, false);
+        RectTransform fillAreaRect = fillArea.AddComponent<RectTransform>();
+        fillAreaRect.anchorMin = Vector2.zero; fillAreaRect.anchorMax = Vector2.one;
+        fillAreaRect.offsetMin = new Vector2(5, 5); fillAreaRect.offsetMax = new Vector2(-5, -5);
+
+        GameObject fill = new GameObject("Fill");
+        fill.transform.SetParent(fillArea.transform, false);
+        RectTransform fillRect = fill.AddComponent<RectTransform>();
+        fillRect.anchorMin = Vector2.zero; fillRect.anchorMax = Vector2.one;
+        fillRect.offsetMin = Vector2.zero; fillRect.offsetMax = Vector2.zero;
+        Image fillImage = fill.AddComponent<Image>(); fillImage.color = new Color(0.2f, 0.7f, 1f);
+
+        GameObject handle = new GameObject("Handle");
+        handle.transform.SetParent(obj.transform, false);
+        RectTransform handleRect = handle.AddComponent<RectTransform>();
+        handleRect.anchorMin = handleRect.anchorMax = new Vector2(0f, 0.5f);
+        handleRect.pivot = new Vector2(0.5f, 0.5f);
+        handleRect.sizeDelta = new Vector2(24, 36);
+        Image handleImage = handle.AddComponent<Image>(); handleImage.color = Color.white;
+
+        Slider slider = obj.AddComponent<Slider>();
+        slider.minValue = 0.2f; slider.maxValue = 10f; slider.wholeNumbers = false;
+        slider.direction = Slider.Direction.LeftToRight;
+        slider.fillRect = fillRect; slider.handleRect = handleRect;
+        slider.targetGraphic = handleImage; slider.transition = Selectable.Transition.None;
+        return slider;
+    }
+
+    void ApplySensitivity(float value)
+    {
+        if (player == null) player = FindAnyObjectByType<TitanPlayerController>();
+        if (player != null) player.mouseSensitivity = value;
+        PlayerPrefs.SetFloat(SensitivityKey, value);
+        UpdateSensitivityText(value);
+    }
+
+    void UpdateSensitivityText(float value)
+    {
+        if (sensitivityText != null) sensitivityText.text = value.ToString("F1");
+    }
+
+    public void OpenFromMobile()
+    {
+        if (!isMobile || menuPanel == null)
+            return;
+        if (!isPaused)
+            PauseGame();
+        else if (settingsPanel.activeSelf)
+        {
+            settingsPanel.SetActive(false);
+            menuPanel.SetActive(true);
+        }
+        else
+            ResumeGame();
+    }
+
+    void BeginMobileLayoutEditing()
+    {
+        if (!isMobile)
+            return;
+        if (mobileControls == null)
+            mobileControls = TitanMobileControls.EnsureCreated();
+        menuPanel.SetActive(false);
+        settingsPanel.SetActive(false);
+        if (mobileControls != null)
+            mobileControls.BeginLayoutEditing();
+    }
+
+    public void OnMobileLayoutEditFinished()
+    {
+        if (!isMobile || settingsPanel == null)
+            return;
+        settingsPanel.SetActive(true);
+        menuPanel.SetActive(false);
+        isPaused = true;
+    }
+
+    void PauseGame()
+    {
+        isPaused = true;
+        previousTimeScale = Time.timeScale;
+        Time.timeScale = 0f;
+        settingsPanel.SetActive(false);
+        menuPanel.SetActive(true);
+        if (!isMobile)
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+        if (eventSystem != null) eventSystem.SetSelectedGameObject(null);
+    }
+
+    public void ResumeGame()
+    {
+        waitingForKey = false;
+        isPaused = false;
+        Time.timeScale = previousTimeScale <= 0f ? 1f : previousTimeScale;
+        menuPanel.SetActive(false);
+        settingsPanel.SetActive(false);
+        if (!isMobile)
+        {
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+        if (eventSystem != null) eventSystem.SetSelectedGameObject(null);
+    }
+
+    void OpenSettings()
+    {
+        menuPanel.SetActive(false);
+        settingsPanel.SetActive(true);
+    }
+
+    void BackToMenu()
+    {
+        waitingForKey = false;
+        settingsPanel.SetActive(false);
+        menuPanel.SetActive(true);
+    }
+
+    void RestartGame()
+    {
+        Time.timeScale = 1f;
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+    }
+
+    void QuitGame()
+    {
+        PlayerPrefs.Save();
+        Time.timeScale = 1f;
+        Application.Quit();
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#endif
+    }
+
+    void OnDestroy()
+    {
+        Time.timeScale = 1f;
+    }
+}
