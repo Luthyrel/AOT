@@ -154,8 +154,9 @@ public class TitanPauseMenu : MonoBehaviour
         CreateRebindButton(TitanKeybinds.Action.LeftHook, "Sol kanca", new Vector2(210, -50));
         CreateRebindButton(TitanKeybinds.Action.RightHook, "Sağ kanca", new Vector2(-210, -130));
         CreateRebindButton(TitanKeybinds.Action.Attack, "Saldırı", new Vector2(210, -130));
-        waitingText = CreateText(settingsPanel.transform, "", new Vector2(0, -205), new Vector2(800, 35), 20);
-        CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -280), BackToMenu);
+        CreateRebindButton(TitanKeybinds.Action.Reload, "Manuel yenileme", new Vector2(-210, -205));
+        waitingText = CreateText(settingsPanel.transform, "", new Vector2(0, -255), new Vector2(800, 35), 20);
+        CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -315), BackToMenu);
     }
 
     GameObject CreatePanel(Transform parent, string objectName, Color color)
@@ -298,6 +299,7 @@ public class TitanPauseMenu : MonoBehaviour
             case TitanKeybinds.Action.LeftHook: return "Sol kanca";
             case TitanKeybinds.Action.RightHook: return "Sağ kanca";
             case TitanKeybinds.Action.Attack: return "Saldırı";
+            case TitanKeybinds.Action.Reload: return "Manuel yenileme";
             default: return action.ToString();
         }
     }
@@ -442,6 +444,7 @@ public class TitanPauseMenu : MonoBehaviour
 
     void RestartGame()
     {
+        AOTProgression.BeginMission(AOTProgression.SelectedMission);
         Time.timeScale = 1f;
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }

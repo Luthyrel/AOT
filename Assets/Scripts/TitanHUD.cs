@@ -9,12 +9,14 @@ public class TitanHUD : MonoBehaviour
     public int topMargin = 20;
 
     private int totalTitans;
+    private int aliveTitans;
     private float fps;
+    private float nextTitanRefresh;
     private GUIStyle hudStyle;
 
     void Start()
     {
-        totalTitans = FindObjectsByType<TitanHealth>().Length;
+        RefreshTitanCount();
     }
 
     void Update()
@@ -27,6 +29,17 @@ public class TitanHUD : MonoBehaviour
             currentFPS,
             Time.unscaledDeltaTime * 5f
         );
+        if (Time.unscaledTime >= nextTitanRefresh)
+        {
+            RefreshTitanCount();
+            nextTitanRefresh = Time.unscaledTime + 0.5f;
+        }
+    }
+
+    void RefreshTitanCount()
+    {
+        aliveTitans = FindObjectsByType<TitanHealth>().Length;
+        totalTitans = AOTProgression.MissionActive ? AOTProgression.MissionTitanTarget : aliveTitans;
     }
 
     void OnGUI()
@@ -41,9 +54,6 @@ public class TitanHUD : MonoBehaviour
         }
 
         hudStyle.fontSize = fontSize;
-
-        int aliveTitans =
-            FindObjectsByType<TitanHealth>().Length;
 
         int killedTitans = Mathf.Clamp(
             totalTitans - aliveTitans,

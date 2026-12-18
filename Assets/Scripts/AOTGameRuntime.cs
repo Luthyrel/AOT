@@ -1,0 +1,644 @@
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+/// <summary>Connects the existing Eren, ODM and Titan components to the mission flow.</summary>
+public sealed class AOTGameRuntime : MonoBehaviour
+{
+    enum Page { Main, Missions, Equipment, Settings, Stats, Profile, Results }
+    static AOTGameRuntime instance;
+    public static bool IsRunning => instance != null;
+
+    TitanPlayerController player;
+    TitanODMController odm;
+    Page page = Page.Main;
+    AOTMissionRank selectedRank;
+    bool menuScene;
+    bool sceneReady;
+    bool resultShown;
+    bool missionSuccess;
+    int missionReward;
+    bool waitingForKey;
+    bool fullscreen;
+    int resolutionIndex;
+    TitanKeybinds.Action waitingAction;
+    int qualityIndex;
+    GUIStyle titleStyle, headingStyle, bodyStyle, mutedStyle, buttonStyle, selectedButtonStyle, cardStyle;
+    Texture2D darkTexture, panelTexture, buttonTexture, buttonHoverTexture, selectedTexture, goldTexture;
+    AudioSource ambienceSource;
+    AudioSource musicSource;
+
+    static readonly AOTMissionRank[] Ranks = {
+        AOTMissionRank.Easy, AOTMissionRank.Normal, AOTMissionRank.Hard,
+        AOTMissionRank.Severe, AOTMissionRank.Aberrant
+    };
+    static readonly string[] RankLabels = { "EASY", "NORMAL", "HARD", "SEVERE", "ABERRANT" };
+    static readonly TitanKeybinds.Action[] RebindActions = {
+        TitanKeybinds.Action.Forward, TitanKeybinds.Action.Backward, TitanKeybinds.Action.Left,
+        TitanKeybinds.Action.Right, TitanKeybinds.Action.Jump, TitanKeybinds.Action.LeftHook,
+        TitanKeybinds.Action.RightHook, TitanKeybinds.Action.Attack, TitanKeybinds.Action.Reload
+    };
+    static readonly string[] RebindLabels = { "İleri", "Geri", "Sola", "Sağa", "Zıplama", "Sol kanca", "Sağ kanca", "Kılıç", "Manuel yenileme" };
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    static void Bootstrap()
+    {
+        if (FindAnyObjectByType<AOTGameRuntime>() != null) return;
+        new GameObject("AOT Game Runtime").AddComponent<AOTGameRuntime>();
+    }
+
+    void Awake()
+    {
+        if (instance != null && instance != this) { Destroy(gameObject); return; }
+        instance = this;
+        DontDestroyOnLoad(gameObject);
+        TitanKeybinds.Load();
+        AOTProgression.ResumeSavedMissionSelection();
+        selectedRank = AOTProgression.SelectedMission;
+        qualityIndex = Mathf.Max(0, QualitySettings.GetQualityLevel());
+        qualityIndex = Mathf.Clamp(PlayerPrefs.GetInt("AOT_QualityLevel", qualityIndex), 0,
+            Mathf.Max(0, QualitySettings.names.Length - 1));
+        if (QualitySettings.names.Length > 0) QualitySettings.SetQualityLevel(qualityIndex, true);
+        AOTAudioSettings.Apply();
+        fullscreen = PlayerPrefs.GetInt("AOT_Fullscreen", Screen.fullScreen ? 1 : 0) != 0;
+        Screen.fullScreen = fullscreen;
+        int savedWidth = PlayerPrefs.GetInt("AOT_ResolutionWidth", 0);
+        int savedHeight = PlayerPrefs.GetInt("AOT_ResolutionHeight", 0);
+        if (savedWidth > 0 && savedHeight > 0) Screen.SetResolution(savedWidth, savedHeight, fullscreen);
+        resolutionIndex = FindCurrentResolutionIndex(Screen.width, Screen.height);
+        BuildTextures();
+        SceneManager.sceneLoaded += OnSceneLoaded;
+        SetupMusic();
+    }
+
+    void Start() => OnSceneLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);
+
+    void OnDestroy()
+    {
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+        if (instance == this) instance = null;
+        DestroyTextures();
+    }
+
+    void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        player = FindAnyObjectByType<TitanPlayerController>();
+        odm = player != null ? player.odmController : null;
+        menuScene = scene.name == "AOTMenu" || player == null;
+        sceneReady = player != null;
+        resultShown = false;
+
+        if (!sceneReady)
+        {
+            page = Page.Main;
+            Time.timeScale = 1f;
+            SetupAmbience(false);
+            return;
+        }
+        Time.timeScale = 1f;
+        if (!AOTProgression.MissionActive)
+            AOTProgression.BeginMission(AOTProgression.SelectedMission);
+
+        if (odm == null) odm = player.GetComponent<TitanODMController>();
+        player.currentHealth = player.maxHealth;
+        player.isDead = false;
+        player.mouseSensitivity = PlayerPrefs.GetFloat("TitanMouseSensitivity", player.mouseSensitivity);
+        if (odm != null) odm.ResetMissionGas();
+
+        ConfigureTitans(scene.name);
+        if (scene.name == "ShiganshinaDistrict") AOTSupplyStation.EnsureInScene();
+        AOTAudioSettings.Apply();
+        SetupAmbience(scene.name == "ShiganshinaDistrict");
+    }
+
+    void SetupAmbience(bool enabledForScene)
+    {
+        if (ambienceSource != null)
+        {
+            Destroy(ambienceSource.gameObject);
+            ambienceSource = null;
+        }
+        if (!enabledForScene) return;
+        GameObject ambience = new GameObject("District Wind Ambience");
+        ambience.transform.SetParent(transform, false);
+        ambienceSource = ambience.AddComponent<AudioSource>();
+        ambienceSource.clip = AOTAudioSynthesis.Get(AOTSoundEvent.DistrictWind);
+        ambienceSource.loop = true;
+        ambienceSource.spatialBlend = 0f;
+        ambienceSource.volume = 0.1f * AOTAudioSettings.Effects;
+        ambienceSource.Play();
+    }
+
+    void SetupMusic()
+    {
+        AudioClip clip = Resources.Load<AudioClip>("AOTMusic");
+        if (clip == null) return;
+        GameObject sourceObject = new GameObject("AOT Music Channel");
+        sourceObject.transform.SetParent(transform, false);
+        musicSource = sourceObject.AddComponent<AudioSource>();
+        musicSource.clip = clip;
+        musicSource.loop = true;
+        musicSource.spatialBlend = 0f;
+        musicSource.volume = AOTAudioSettings.Music;
+        musicSource.Play();
+    }
+
+    void ConfigureTitans(string sceneName)
+    {
+        TitanHealth[] placed = FindObjectsByType<TitanHealth>();
+        int targetCount = AOTProgression.MissionTitanTarget;
+        int active = 0;
+        for (int i = 0; i < placed.Length; i++)
+        {
+            TitanHealth titan = placed[i];
+            if (titan == null) continue;
+            if (active >= targetCount) { titan.gameObject.SetActive(false); continue; }
+            active++;
+            titan.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
+            TitanAI ai = titan.GetComponent<TitanAI>();
+            if (ai != null)
+            {
+                ai.moveSpeed = AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission);
+                ai.turnSpeed = Mathf.Min(ai.turnSpeed, 30f);
+            }
+        }
+
+        if (active >= targetCount) return;
+        GameObject prefab = Resources.Load<GameObject>("AOTBasicTitan");
+        if (prefab == null) return;
+        for (int i = active; i < targetCount; i++)
+        {
+            Vector3 position = GetTitanSpawnPoint(i, targetCount);
+            Quaternion rotation = Quaternion.LookRotation(new Vector3(-position.x, 0f, -position.z).normalized);
+            GameObject spawned = Instantiate(prefab, position, rotation);
+            spawned.name = "Mission Titan " + (i + 1);
+            TitanHealth health = spawned.GetComponent<TitanHealth>();
+            if (health != null) health.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
+            TitanAI ai = spawned.GetComponent<TitanAI>();
+            if (ai != null) ai.moveSpeed = AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission);
+        }
+    }
+
+    Vector3 GetTitanSpawnPoint(int index, int count)
+    {
+        float angle = index * 2.39996323f;
+        float radius = Mathf.Lerp(78f, 235f, (index + 0.5f) / Mathf.Max(1f, count));
+        Vector3 point = new Vector3(Mathf.Sin(angle) * radius, 180f, Mathf.Cos(angle) * radius);
+        if (Physics.Raycast(point, Vector3.down, out RaycastHit hit, 240f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            point.y = hit.point.y + 0.15f;
+        else
+            point.y = 0f;
+        return point;
+    }
+
+    void Update()
+    {
+        if (menuScene)
+        {
+            if (waitingForKey) CaptureRebind();
+            return;
+        }
+        if (!sceneReady || !AOTProgression.MissionActive || resultShown) return;
+        AOTProgression.TickMission(Time.deltaTime);
+        if (player != null && player.isDead) FinishMission(false);
+        else if (AOTProgression.MissionTitanKills >= AOTProgression.MissionTitanTarget) FinishMission(true);
+    }
+
+    void FinishMission(bool success)
+    {
+        if (resultShown) return;
+        missionSuccess = success;
+        missionReward = AOTProgression.FinishMission(success);
+        resultShown = true;
+        page = Page.Results;
+        Time.timeScale = 0f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+    }
+
+    void OnGUI()
+    {
+        float scale = Mathf.Clamp(Mathf.Min(Screen.width / 1600f, Screen.height / 900f), 0.55f, 1.25f);
+        EnsureStyles(scale);
+        if (menuScene)
+        {
+            DrawShell();
+            DrawMenuPage(scale);
+        }
+        else if (resultShown)
+        {
+            DrawShell();
+            DrawResults(scale);
+        }
+        else if (sceneReady && AOTProgression.MissionActive)
+        {
+            DrawCombatHUD(scale);
+        }
+    }
+
+    void DrawShell()
+    {
+        GUI.color = Color.white;
+        GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), darkTexture);
+        GUI.DrawTexture(new Rect(Screen.width * 0.07f, Screen.height * 0.07f,
+            Screen.width * 0.86f, Screen.height * 0.86f), panelTexture);
+        GUI.DrawTexture(new Rect(Screen.width * 0.07f, Screen.height * 0.07f,
+            Screen.width * 0.86f, 3f), goldTexture);
+        GUI.DrawTexture(new Rect(Screen.width * 0.07f, Screen.height * 0.93f,
+            Screen.width * 0.86f, 2f), goldTexture);
+    }
+
+    void DrawMenuPage(float scale)
+    {
+        float left = Screen.width * 0.12f;
+        float top = Screen.height * 0.11f;
+        GUI.Label(new Rect(left, top, Screen.width * 0.5f, 64f * scale), "WALLS OF SHIGANSHINA", titleStyle);
+        GUI.Label(new Rect(left, top + 58f * scale, Screen.width * 0.6f, 32f * scale),
+            "SCOUT REGIMENT  /  DISTRICT COMMAND", mutedStyle);
+        GUI.Label(new Rect(Screen.width * 0.73f, top + 12f * scale, Screen.width * 0.15f, 35f * scale),
+            "GEAR  " + AOTProgression.OverallGradeName + "     ◆  " + AOTProgression.Currency, headingStyle);
+
+        switch (page)
+        {
+            case Page.Main: DrawMainMenu(scale); break;
+            case Page.Missions: DrawMissions(scale); break;
+            case Page.Equipment: DrawEquipment(scale); break;
+            case Page.Settings: DrawSettings(scale); break;
+            case Page.Stats: DrawStats(scale); break;
+            case Page.Profile: DrawProfile(scale); break;
+        }
+    }
+
+    void DrawMainMenu(float scale)
+    {
+        float x = Screen.width * 0.5f - 175f * scale;
+        float y = Screen.height * 0.34f;
+        GUI.Label(new Rect(x, y - 45f * scale, 350f * scale, 32f * scale), "SHIGANSHINA DISTRICT", headingStyle);
+        if (MenuButton("PLAY  /  MISSIONS", new Rect(x, y, 350f * scale, 58f * scale), true, scale)) page = Page.Missions;
+        if (MenuButton("EQUIPMENT DEVELOPMENT", new Rect(x, y + 72f * scale, 350f * scale, 52f * scale), false, scale)) page = Page.Equipment;
+        if (MenuButton("STATS", new Rect(x, y + 138f * scale, 168f * scale, 48f * scale), false, scale)) page = Page.Stats;
+        if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 138f * scale, 168f * scale, 48f * scale), false, scale)) page = Page.Profile;
+        if (MenuButton("SETTINGS", new Rect(x, y + 204f * scale, 350f * scale, 48f * scale), false, scale)) page = Page.Settings;
+        GUI.Label(new Rect(x - 100f * scale, y + 280f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
+    }
+
+    void DrawMissions(float scale)
+    {
+        float x = Screen.width * 0.13f;
+        float y = Screen.height * 0.25f;
+        GUI.Label(new Rect(x, y - 42f * scale, 350f * scale, 36f * scale), "MISSION CLASS", headingStyle);
+        for (int i = 0; i < Ranks.Length; i++)
+        {
+            AOTMissionRank rank = Ranks[i];
+            bool unlocked = AOTProgression.IsMissionUnlocked(rank);
+            string label = RankLabels[i] + (unlocked ? "" : "   LOCKED  /  " + AOTProgression.GetGradeName(AOTProgression.GetRequiredGrade(rank)));
+            if (MenuButton(label, new Rect(x, y + i * 58f * scale, 370f * scale, 47f * scale), selectedRank == rank, scale, unlocked))
+                selectedRank = rank;
+        }
+
+        float rx = Screen.width * 0.57f;
+        GUI.Label(new Rect(rx, y - 42f * scale, 400f * scale, 36f * scale), "OPERATION BRIEF", headingStyle);
+        DrawCard(new Rect(rx, y, Screen.width * 0.27f, Screen.height * 0.44f));
+        GUI.Label(new Rect(rx + 24f * scale, y + 20f * scale, 430f * scale, 44f * scale), "SHIGANSHINA DISTRICT", headingStyle);
+        GUI.Label(new Rect(rx + 24f * scale, y + 70f * scale, 430f * scale, 36f * scale), "CLASS  /  " + RankLabels[(int)selectedRank], bodyStyle);
+        GUI.Label(new Rect(rx + 24f * scale, y + 111f * scale, 430f * scale, 36f * scale), "TITANS  /  " + AOTProgression.GetTitanCount(selectedRank), bodyStyle);
+        GUI.Label(new Rect(rx + 24f * scale, y + 152f * scale, 430f * scale, 36f * scale), "MAX REWARD  /  " + AOTProgression.GetMaximumReward(selectedRank) + " credits", bodyStyle);
+        GUI.Label(new Rect(rx + 24f * scale, y + 193f * scale, 430f * scale, 36f * scale), "RESUPPLY  /  " + AOTProgression.GetSupplyCount(selectedRank), bodyStyle);
+        GUI.Label(new Rect(rx + 24f * scale, y + 234f * scale, 450f * scale, 54f * scale),
+            "REQUIRED GEAR  /  " + AOTProgression.GetGradeName(AOTProgression.GetRequiredGrade(selectedRank)), mutedStyle);
+        if (MenuButton("DEPLOY", new Rect(rx, y + 320f * scale, 250f * scale, 56f * scale), true, scale,
+            AOTProgression.IsMissionUnlocked(selectedRank)))
+            StartMission();
+        if (MenuButton("BACK", new Rect(Screen.width * 0.13f, Screen.height * 0.82f, 170f * scale, 45f * scale), false, scale)) page = Page.Main;
+    }
+
+    void DrawEquipment(float scale)
+    {
+        float x = Screen.width * 0.17f;
+        float y = Screen.height * 0.25f;
+        GUI.Label(new Rect(x, y - 42f * scale, 800f * scale, 36f * scale), "EQUIPMENT DEVELOPMENT  /  " + AOTProgression.Currency + " CREDITS", headingStyle);
+        AOTGearStat[] stats = { AOTGearStat.ODMdamage, AOTGearStat.ODMrange, AOTGearStat.ODMgas, AOTGearStat.BladeDurability };
+        string[] labels = { "ODM DAMAGE", "ODM RANGE", "ODM GAS", "BLADE DURABILITY" };
+        string[] details = { "Increases valid nape strike damage.", "Extends hook reach.", "Increases gas capacity.", "Increases successful blade strikes before reload." };
+        for (int i = 0; i < stats.Length; i++)
+        {
+            float cardY = y + i * 76f * scale;
+            DrawCard(new Rect(x, cardY, Screen.width * 0.66f, 64f * scale));
+            GUI.Label(new Rect(x + 18f * scale, cardY + 8f * scale, 280f * scale, 28f * scale), labels[i], headingStyle);
+            GUI.Label(new Rect(x + 18f * scale, cardY + 35f * scale, 460f * scale, 23f * scale), details[i], mutedStyle);
+            GUI.Label(new Rect(x + Screen.width * 0.48f, cardY + 17f * scale, 100f * scale, 32f * scale),
+                AOTProgression.GetGradeName(AOTProgression.GetGrade(stats[i])), headingStyle);
+            int price = AOTProgression.GetUpgradePrice();
+            bool available = AOTProgression.CanUpgrade(stats[i]);
+            if (MenuButton("UPGRADE  /  " + price, new Rect(x + Screen.width * 0.55f, cardY + 13f * scale, 180f * scale, 40f * scale), false, scale, available))
+                AOTProgression.TryUpgrade(stats[i]);
+        }
+        GUI.Label(new Rect(x, y + 322f * scale, 820f * scale, 34f * scale),
+            "OVERALL GEAR  /  " + AOTProgression.OverallGradeName + "     •     Upgrade the lowest grade attribute to advance.", mutedStyle);
+        if (MenuButton("BACK", new Rect(x, y + 374f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+    }
+
+    void DrawSettings(float scale)
+    {
+        float x = Screen.width * 0.17f;
+        float y = Screen.height * 0.24f;
+        GUI.Label(new Rect(x, y - 42f * scale, 850f * scale, 36f * scale), "SETTINGS", headingStyle);
+        DrawSlider("MASTER", "AOT_MasterVolume", x, y, scale);
+        DrawSlider("MUSIC", "AOT_MusicVolume", x, y + 55f * scale, scale);
+        DrawSlider("EFFECTS", "AOT_EffectsVolume", x, y + 110f * scale, scale);
+        float sensitivity = PlayerPrefs.GetFloat("TitanMouseSensitivity", 2f);
+        GUI.Label(new Rect(x, y + 170f * scale, 180f * scale, 30f * scale), "LOOK SENSITIVITY", bodyStyle);
+        float changedSensitivity = GUI.HorizontalSlider(new Rect(x + 190f * scale, y + 180f * scale, 300f * scale, 22f * scale), sensitivity, 0.2f, 10f);
+        if (!Mathf.Approximately(changedSensitivity, sensitivity))
+        {
+            PlayerPrefs.SetFloat("TitanMouseSensitivity", changedSensitivity);
+            PlayerPrefs.Save();
+            if (player != null) player.mouseSensitivity = changedSensitivity;
+        }
+        GUI.Label(new Rect(x + 510f * scale, y + 170f * scale, 90f * scale, 30f * scale), changedSensitivity.ToString("0.0"), bodyStyle);
+
+        GUI.Label(new Rect(x, y + 218f * scale, 250f * scale, 30f * scale), "CONTROLS  /  CLICK TO REBIND", headingStyle);
+        for (int i = 0; i < RebindActions.Length; i++)
+        {
+            int column = i % 2;
+            int row = i / 2;
+            Rect rect = new Rect(x + column * 310f * scale, y + (255f + row * 42f) * scale, 285f * scale, 34f * scale);
+            string label = waitingForKey && waitingAction == RebindActions[i]
+                ? RebindLabels[i] + "  /  PRESS KEY" : RebindLabels[i] + "  /  " + TitanKeybinds.Get(RebindActions[i]);
+            if (MenuButton(label, rect, false, scale)) { waitingForKey = true; waitingAction = RebindActions[i]; }
+        }
+        string[] qualityNames = QualitySettings.names;
+        if (qualityNames.Length == 0) qualityNames = new[] { "DEFAULT" };
+        if (MenuButton("GRAPHICS  /  " + qualityNames[qualityIndex % qualityNames.Length],
+            new Rect(x + 650f * scale, y + 255f * scale, 240f * scale, 42f * scale), false, scale))
+        {
+            qualityIndex = (qualityIndex + 1) % qualityNames.Length;
+            QualitySettings.SetQualityLevel(qualityIndex, true);
+            PlayerPrefs.SetInt("AOT_QualityLevel", qualityIndex);
+            PlayerPrefs.Save();
+        }
+        if (MenuButton("DISPLAY  /  " + (fullscreen ? "FULLSCREEN" : "WINDOWED"),
+            new Rect(x + 650f * scale, y + 307f * scale, 240f * scale, 42f * scale), false, scale))
+        {
+            fullscreen = !fullscreen;
+            Screen.fullScreen = fullscreen;
+            PlayerPrefs.SetInt("AOT_Fullscreen", fullscreen ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+        if (MenuButton("RESOLUTION  /  " + Screen.width + " × " + Screen.height,
+            new Rect(x + 650f * scale, y + 359f * scale, 240f * scale, 42f * scale), false, scale))
+        {
+            Resolution[] resolutions = Screen.resolutions;
+            if (resolutions.Length > 0)
+            {
+                resolutionIndex = (resolutionIndex + 1) % resolutions.Length;
+                Resolution next = resolutions[resolutionIndex];
+                Screen.SetResolution(next.width, next.height, Screen.fullScreen);
+                PlayerPrefs.SetInt("AOT_ResolutionWidth", next.width);
+                PlayerPrefs.SetInt("AOT_ResolutionHeight", next.height);
+                PlayerPrefs.Save();
+            }
+        }
+        if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+    }
+
+    void DrawStats(float scale)
+    {
+        float x = Screen.width * 0.23f; float y = Screen.height * 0.29f;
+        GUI.Label(new Rect(x, y - 48f * scale, 600f * scale, 40f * scale), "SCOUT RECORD", headingStyle);
+        DrawCard(new Rect(x, y, Screen.width * 0.56f, Screen.height * 0.44f));
+        string[] labels = { "TITANS KILLED", "MISSIONS COMPLETED", "MISSIONS FAILED", "TIME IN FIELD", "OVERALL GEAR" };
+        string[] values = {
+            PlayerPrefs.GetInt("AOT_TotalTitanKills").ToString(),
+            PlayerPrefs.GetInt("AOT_MissionsCompleted").ToString(),
+            PlayerPrefs.GetInt("AOT_MissionsFailed").ToString(),
+            FormatTime(PlayerPrefs.GetFloat("AOT_TotalPlaySeconds")), AOTProgression.OverallGradeName
+        };
+        for (int i = 0; i < labels.Length; i++)
+        {
+            GUI.Label(new Rect(x + 32f * scale, y + (25f + i * 55f) * scale, 340f * scale, 35f * scale), labels[i], bodyStyle);
+            GUI.Label(new Rect(x + Screen.width * 0.38f, y + (25f + i * 55f) * scale, 220f * scale, 35f * scale), values[i], headingStyle);
+        }
+        if (MenuButton("BACK", new Rect(x, y + 345f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+    }
+
+    void DrawProfile(float scale)
+    {
+        float x = Screen.width * 0.22f; float y = Screen.height * 0.3f;
+        GUI.Label(new Rect(x, y - 48f * scale, 700f * scale, 42f * scale), "SCOUT PROFILE", headingStyle);
+        DrawCard(new Rect(x, y, Screen.width * 0.58f, Screen.height * 0.4f));
+        GUI.Label(new Rect(x + 35f * scale, y + 32f * scale, 650f * scale, 44f * scale), "EREN YEAGER  /  SCOUT REGIMENT", titleStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 100f * scale, 600f * scale, 36f * scale), "GEAR CLASS  /  " + AOTProgression.OverallGradeName, headingStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 148f * scale, 600f * scale, 36f * scale), "CREDITS  /  " + AOTProgression.Currency, bodyStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 196f * scale, 650f * scale, 60f * scale),
+            "The four equipment attributes share one grade ladder. Overall rank follows the lowest attribute.", mutedStyle);
+        if (MenuButton("BACK", new Rect(x, y + 320f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+    }
+
+    void DrawResults(float scale)
+    {
+        float cx = Screen.width * 0.5f; float y = Screen.height * 0.18f;
+        GUI.Label(new Rect(cx - 380f * scale, y, 760f * scale, 74f * scale),
+            missionSuccess ? "DISTRICT SECURED" : "MISSION FAILED", missionSuccess ? titleStyle : headingStyle);
+        GUI.Label(new Rect(cx - 330f * scale, y + 85f * scale, 660f * scale, 34f * scale),
+            RankLabels[(int)AOTProgression.SelectedMission] + "  /  SHIGANSHINA DISTRICT", bodyStyle);
+        string[] rows = {
+            "TITANS ELIMINATED  /  " + AOTProgression.MissionTitanKills + " / " + AOTProgression.MissionTitanTarget,
+            "TIME IN FIELD  /  " + FormatTime(AOTProgression.MissionElapsed),
+            "DAMAGE TAKEN  /  " + AOTProgression.MissionDamageTaken,
+            "CREDITS AWARDED  /  " + missionReward,
+            "GEAR CLASS  /  " + AOTProgression.OverallGradeName
+        };
+        for (int i = 0; i < rows.Length; i++) GUI.Label(new Rect(cx - 330f * scale, y + (142f + i * 42f) * scale, 660f * scale, 32f * scale), rows[i], bodyStyle);
+        if (MenuButton("RETURN TO MENU", new Rect(cx - 270f * scale, y + 375f * scale, 250f * scale, 52f * scale), false, scale))
+            SceneManager.LoadScene("AOTMenu");
+        if (MenuButton("REDEPLOY", new Rect(cx + 20f * scale, y + 375f * scale, 250f * scale, 52f * scale), true, scale))
+        {
+            AOTProgression.BeginMission(AOTProgression.SelectedMission);
+            SceneManager.LoadScene("ShiganshinaDistrict");
+        }
+    }
+
+    void DrawCombatHUD(float scale)
+    {
+        if (player == null || odm == null) return;
+        float panelW = Mathf.Min(760f * scale, Screen.width * 0.82f);
+        float x = (Screen.width - panelW) * 0.5f;
+        float y = Screen.height - 158f * scale;
+        DrawCard(new Rect(x, y, panelW, 84f * scale));
+        float gap = panelW / 3f;
+        DrawBar("CAN", player.currentHealth, player.maxHealth, x + 16f * scale, y + 14f * scale, gap - 32f * scale, scale, new Color(0.68f, 0.12f, 0.16f));
+        DrawBar("GAZ", odm.CurrentGas, odm.GasCapacity, x + gap + 4f * scale, y + 14f * scale, gap - 32f * scale, scale, new Color(0.12f, 0.55f, 0.67f));
+        int durability = AOTProgression.MissionActive ? AOTProgression.MissionBladeUsesRemaining : AOTProgression.GetBladeDurability();
+        DrawBar("KILIÇ", durability, AOTProgression.GetBladeDurability(), x + gap * 2f - 8f * scale, y + 14f * scale, gap - 24f * scale, scale, new Color(0.73f, 0.59f, 0.3f));
+        GUI.Label(new Rect(x + 12f * scale, y + 56f * scale, panelW - 24f * scale, 22f * scale),
+            RankLabels[(int)AOTProgression.SelectedMission] + "   •   TITANS " + AOTProgression.MissionTitanKills + "/" + AOTProgression.MissionTitanTarget +
+            "   •   R RELOADS " + AOTProgression.MissionReloadsRemaining + "   •   SUPPLIES " + AOTProgression.MissionSuppliesRemaining,
+            mutedStyle);
+        if (AOTSupplyStation.IsAnyInRange(player.transform))
+        {
+            string reloadKey = Application.isMobilePlatform ? "R" : TitanKeybinds.Get(TitanKeybinds.Action.Reload).ToString();
+            string supplyStatus = AOTProgression.MissionSuppliesRemaining > 0
+                ? "RESUPPLY  •  RESTORES GAS AND BLADES, NEVER HEALTH"
+                : "NO RESUPPLY CHARGES REMAIN";
+            GUI.Label(new Rect(Screen.width * 0.35f, Screen.height * 0.69f, Screen.width * 0.3f, 32f * scale),
+                reloadKey + "  /  " + supplyStatus, headingStyle);
+        }
+        GUI.Label(new Rect(Screen.width * 0.82f, 22f * scale, Screen.width * 0.15f, 32f * scale),
+            FormatTime(AOTProgression.MissionElapsed), bodyStyle);
+    }
+
+    void DrawBar(string label, float current, float maximum, float x, float y, float width, float scale, Color color)
+    {
+        float ratio = maximum > 0f ? Mathf.Clamp01(current / maximum) : 0f;
+        GUI.Label(new Rect(x, y, width, 22f * scale), label + "   " + Mathf.RoundToInt(current) + " / " + Mathf.RoundToInt(maximum), bodyStyle);
+        Rect bar = new Rect(x, y + 27f * scale, width, 14f * scale);
+        GUI.DrawTexture(bar, panelTexture);
+        GUI.color = color;
+        GUI.DrawTexture(new Rect(bar.x + 2f * scale, bar.y + 2f * scale, (bar.width - 4f * scale) * ratio, bar.height - 4f * scale), goldTexture);
+        GUI.color = Color.white;
+    }
+
+    void DrawSlider(string label, string key, float x, float y, float scale)
+    {
+        float value = PlayerPrefs.GetFloat(key, 1f);
+        GUI.Label(new Rect(x, y, 150f * scale, 30f * scale), label, bodyStyle);
+        float next = GUI.HorizontalSlider(new Rect(x + 160f * scale, y + 8f * scale, 300f * scale, 22f * scale), value, 0f, 1f);
+        GUI.Label(new Rect(x + 480f * scale, y, 90f * scale, 30f * scale), Mathf.RoundToInt(next * 100f) + "%", bodyStyle);
+        if (Mathf.Approximately(next, value)) return;
+        PlayerPrefs.SetFloat(key, next);
+        PlayerPrefs.Save();
+        AOTAudioSettings.Apply();
+        if (key == "AOT_MusicVolume" && musicSource != null)
+            musicSource.volume = AOTAudioSettings.Music;
+    }
+
+    void DrawCard(Rect rect)
+    {
+        GUI.DrawTexture(rect, cardTexture);
+        GUI.DrawTexture(new Rect(rect.x, rect.y, 2f, rect.height), goldTexture);
+    }
+
+    bool MenuButton(string label, Rect rect, bool selected, float scale, bool enabled = true)
+    {
+        GUIStyle style = selected ? selectedButtonStyle : buttonStyle;
+        style.fontSize = Mathf.RoundToInt(16f * scale);
+        Color old = GUI.color;
+        if (!enabled) GUI.color = new Color(1f, 1f, 1f, 0.38f);
+        bool clicked = GUI.Button(rect, label, style);
+        GUI.color = old;
+        return clicked && enabled;
+    }
+
+    void StartMission()
+    {
+        if (!AOTProgression.IsMissionUnlocked(selectedRank)) return;
+        AOTProgression.BeginMission(selectedRank);
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
+        SceneManager.LoadScene("ShiganshinaDistrict");
+    }
+
+    void CaptureRebind()
+    {
+        Event e = Event.current;
+        if (e == null) return;
+        if (e.type == EventType.KeyDown && e.keyCode != KeyCode.None)
+        {
+            if (e.keyCode == KeyCode.Escape) waitingForKey = false;
+            else { TitanKeybinds.Set(waitingAction, e.keyCode); waitingForKey = false; }
+            e.Use();
+        }
+        else if (e.type == EventType.MouseDown &&
+            (waitingAction == TitanKeybinds.Action.Attack || waitingAction == TitanKeybinds.Action.LeftHook || waitingAction == TitanKeybinds.Action.RightHook))
+        {
+            TitanKeybinds.Set(waitingAction, (KeyCode)((int)KeyCode.Mouse0 + e.button));
+            waitingForKey = false;
+            e.Use();
+        }
+    }
+
+    static int FindCurrentResolutionIndex(int width, int height)
+    {
+        Resolution[] resolutions = Screen.resolutions;
+        for (int i = 0; i < resolutions.Length; i++)
+            if (resolutions[i].width == width && resolutions[i].height == height) return i;
+        return Mathf.Max(0, resolutions.Length - 1);
+    }
+
+    static string FormatTime(float seconds)
+    {
+        int total = Mathf.Max(0, Mathf.FloorToInt(seconds));
+        return (total / 60).ToString("00") + ":" + (total % 60).ToString("00");
+    }
+
+    void BuildTextures()
+    {
+        darkTexture = MakeTexture(new Color(0.025f, 0.034f, 0.045f, 0.93f));
+        panelTexture = MakeTexture(new Color(0.05f, 0.065f, 0.078f, 0.87f));
+        cardTexture = MakeTexture(new Color(0.075f, 0.092f, 0.1f, 0.96f));
+        buttonTexture = MakeTexture(new Color(0.11f, 0.13f, 0.14f, 0.98f));
+        buttonHoverTexture = MakeTexture(new Color(0.21f, 0.16f, 0.105f, 1f));
+        selectedTexture = MakeTexture(new Color(0.38f, 0.25f, 0.12f, 1f));
+        goldTexture = MakeTexture(new Color(0.75f, 0.56f, 0.28f, 1f));
+    }
+
+    Texture2D cardTexture;
+    static Texture2D MakeTexture(Color color)
+    {
+        Texture2D texture = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+        texture.hideFlags = HideFlags.HideAndDontSave;
+        texture.SetPixel(0, 0, color);
+        texture.Apply();
+        return texture;
+    }
+
+    void DestroyTextures()
+    {
+        if (darkTexture != null) Destroy(darkTexture);
+        if (panelTexture != null) Destroy(panelTexture);
+        if (cardTexture != null) Destroy(cardTexture);
+        if (buttonTexture != null) Destroy(buttonTexture);
+        if (buttonHoverTexture != null) Destroy(buttonHoverTexture);
+        if (selectedTexture != null) Destroy(selectedTexture);
+        if (goldTexture != null) Destroy(goldTexture);
+    }
+
+    void EnsureStyles(float scale)
+    {
+        if (titleStyle != null)
+        {
+            titleStyle.fontSize = Mathf.RoundToInt(38f * scale);
+            headingStyle.fontSize = Mathf.RoundToInt(21f * scale);
+            bodyStyle.fontSize = Mathf.RoundToInt(16f * scale);
+            mutedStyle.fontSize = Mathf.RoundToInt(13f * scale);
+            return;
+        }
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        titleStyle = NewStyle(font, 38, FontStyle.Bold, new Color(0.92f, 0.86f, 0.69f), TextAnchor.MiddleLeft);
+        headingStyle = NewStyle(font, 21, FontStyle.Bold, new Color(0.86f, 0.7f, 0.43f), TextAnchor.MiddleLeft);
+        bodyStyle = NewStyle(font, 16, FontStyle.Normal, new Color(0.88f, 0.9f, 0.88f), TextAnchor.MiddleLeft);
+        mutedStyle = NewStyle(font, 13, FontStyle.Normal, new Color(0.62f, 0.68f, 0.67f), TextAnchor.MiddleLeft);
+        buttonStyle = NewStyle(font, 16, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
+        buttonStyle.normal.background = buttonTexture;
+        buttonStyle.hover.background = buttonHoverTexture;
+        buttonStyle.active.background = selectedTexture;
+        buttonStyle.padding = new RectOffset(8, 8, 4, 4);
+        selectedButtonStyle = new GUIStyle(buttonStyle);
+        selectedButtonStyle.normal.background = selectedTexture;
+        selectedButtonStyle.normal.textColor = Color.white;
+        cardStyle = NewStyle(font, 16, FontStyle.Normal, Color.white, TextAnchor.MiddleLeft);
+    }
+
+    static GUIStyle NewStyle(Font font, int size, FontStyle fontStyle, Color color, TextAnchor alignment)
+    {
+        return new GUIStyle(GUI.skin.label)
+        {
+            font = font,
+            fontSize = size,
+            fontStyle = fontStyle,
+            alignment = alignment,
+            wordWrap = true,
+            normal = { textColor = color }
+        };
+    }
+}

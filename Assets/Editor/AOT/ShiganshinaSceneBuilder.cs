@@ -234,6 +234,13 @@ public static class ShiganshinaSceneBuilder
         Debug.Log("Repaired " + repaired + " Shiganshina roof triangles.");
     }
 
+    public static void RebuildCommanderyRoofMesh()
+    {
+        if (!AssetDatabase.IsValidFolder(MeshPath)) return;
+        CreateLandmarkMesh();
+        AssetDatabase.SaveAssets();
+    }
+
     static void EnsureFolder(string parent, string child)
     {
         string path = parent + "/" + child;
@@ -498,6 +505,22 @@ public static class ShiganshinaSceneBuilder
         public void QuadSurface(Vector3 a, Vector3 b, Vector3 c, Vector3 d, int mat, float repeatsX, float repeatsY)
         {
             Quad(a, b, c, d, mat, new Vector2(repeatsX, repeatsY));
+        }
+
+        public void TwoSidedQuadSurface(Vector3 a, Vector3 b, Vector3 c, Vector3 d, int mat, float repeatsX, float repeatsY)
+        {
+            Quad(a, b, c, d, mat, new Vector2(repeatsX, repeatsY));
+
+            // Keep separate vertices for the reverse face so recalculated normals
+            // stay valid on both sides of the roof surface.
+            int reverse = vertices.Count;
+            vertices.Add(a); vertices.Add(b); vertices.Add(c); vertices.Add(d);
+            uv.Add(new Vector2(0, 0)); uv.Add(new Vector2(0, repeatsY));
+            uv.Add(new Vector2(repeatsX, repeatsY)); uv.Add(new Vector2(repeatsX, 0));
+            triangles[mat].AddRange(new[] {
+                reverse, reverse + 2, reverse + 1,
+                reverse, reverse + 3, reverse + 2
+            });
         }
 
         public void Cone(Vector3 center, float radius, float height, int sides, int mat)
@@ -781,10 +804,28 @@ public static class ShiganshinaSceneBuilder
         // Continuous raised floor joins the entry landing to the hall without a gap.
         b.Box(new Vector3(0, 3.85f, -3.5f), new Vector3(39f, .3f, 37f), 0);
         b.Box(new Vector3(0, 26.5f, 0), new Vector3(47f, 1.1f, 38f), 1);
-        // A tall, simple gabled roof gives the hall a clear medieval profile.
-        // Solid pitched roof panels keep both slopes visible and aligned.
-        b.SlopedBox(new Vector3(11.75f, 32.25f, 0), new Vector3(26.2f, .6f, 40f), -26.1f, 3);
-        b.SlopedBox(new Vector3(-11.75f, 32.25f, 0), new Vector3(26.2f, .6f, 40f), 26.1f, 3);
+        // Use two clean, continuous roof planes instead of intersecting thick
+        // sloped boxes. This avoids the bright triangular seams on the far slope.
+        float roofEdge = 23.5f;
+        float roofEave = 26.5f;
+        float roofRidge = 38f;
+        float roofDepth = 20f;
+        float roofUvLength = Mathf.Sqrt(roofEdge * roofEdge + (roofRidge - roofEave) * (roofRidge - roofEave));
+        b.TwoSidedQuadSurface(
+            new Vector3(-roofEdge, roofEave, -roofDepth),
+            new Vector3(-roofEdge, roofEave, roofDepth),
+            new Vector3(0, roofRidge, roofDepth),
+            new Vector3(0, roofRidge, -roofDepth),
+            3, roofUvLength, roofDepth * 2f);
+        b.TwoSidedQuadSurface(
+            new Vector3(0, roofRidge, -roofDepth),
+            new Vector3(0, roofRidge, roofDepth),
+            new Vector3(roofEdge, roofEave, roofDepth),
+            new Vector3(roofEdge, roofEave, -roofDepth),
+            3, roofUvLength, roofDepth * 2f);
+        b.Box(new Vector3(0, roofRidge, 0), new Vector3(1.1f, .65f, roofDepth * 2f), 3);
+        b.Box(new Vector3(-roofEdge, roofEave, 0), new Vector3(.55f, .8f, roofDepth * 2f), 3);
+        b.Box(new Vector3(roofEdge, roofEave, 0), new Vector3(.55f, .8f, roofDepth * 2f), 3);
         b.Triangle(new Vector3(-23.5f, 26.5f, -20f), new Vector3(0, 38f, -20f),
             new Vector3(23.5f, 26.5f, -20f), 0);
         b.Triangle(new Vector3(-23.5f, 26.5f, 20f), new Vector3(23.5f, 26.5f, 20f),

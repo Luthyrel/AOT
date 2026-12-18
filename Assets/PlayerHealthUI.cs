@@ -3,6 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.SceneManagement;
 
+[DefaultExecutionOrder(-9000)]
 public class PlayerHealthUI : MonoBehaviour
 {
     private TitanPlayerController player;
@@ -16,6 +17,11 @@ public class PlayerHealthUI : MonoBehaviour
 
     void Start()
     {
+        if (AOTGameRuntime.IsRunning)
+        {
+            enabled = false;
+            return;
+        }
         player = GetComponent<TitanPlayerController>();
 
         GameObject canvasObject = new GameObject("Health Canvas");
@@ -74,7 +80,8 @@ public class PlayerHealthUI : MonoBehaviour
         if (player != null && player.isDead && !deathScreenShown)
         {
             deathScreenShown = true;
-            deathPanel.SetActive(true);
+            if (!AOTGameRuntime.IsRunning)
+                deathPanel.SetActive(true);
 
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;

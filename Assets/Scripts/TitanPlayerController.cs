@@ -77,6 +77,7 @@ public class TitanPlayerController : MonoBehaviour
         Look();
         Move();
         HandleAttack();
+        HandleManualReload();
     }
 
     void LateUpdate()
@@ -90,8 +91,6 @@ public class TitanPlayerController : MonoBehaviour
             damageApplied = true;
             if (titanCombat != null)
                 titanCombat.Attack();
-            else
-                Debug.LogWarning("TitanCombat atanmadı!");
         }
 
         if (Time.time >= attackUnlockTime ||
@@ -215,6 +214,8 @@ public class TitanPlayerController : MonoBehaviour
         isAttacking = true;
         damageApplied = false;
         attackStartTime = Time.time;
+        if (titanCombat != null)
+            titanCombat.PlaySwingSound();
         animator.ResetTrigger("Attack");
         animator.Play(SwordAttackHash, 0, 0f);
         animator.Update(0f);
@@ -237,6 +238,25 @@ public class TitanPlayerController : MonoBehaviour
         isAttacking = false;
     }
 
+    void HandleManualReload()
+    {
+        bool pressed;
+        if (IsMobile)
+        {
+            if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
+            pressed = mobileControls != null && mobileControls.ConsumeReloadPressed();
+        }
+        else pressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Reload);
+        if (!AOTProgression.MissionActive || !pressed) return;
+        if (AOTSupplyStation.IsAnyInRange(transform))
+        {
+            AOTSupplyStation.TryUseNearby(this, odmController);
+            return;
+        }
+        if (AOTProgression.MissionBladeUsesRemaining > 0) return;
+        AOTProgression.TryUseManualReload();
+    }
+
     public void StopAutomaticJump()
     {
         verticalVelocity = -2f;
@@ -246,8 +266,10 @@ public class TitanPlayerController : MonoBehaviour
     {
         if (isDead || damage <= 0)
             return;
+        int actualDamage = Mathf.Min(damage, currentHealth);
         currentHealth -= damage;
         currentHealth = Mathf.Clamp(currentHealth, 0, maxHealth);
+        AOTProgression.RecordPlayerDamage(actualDamage);
         if (currentHealth <= 0)
             Die();
     }

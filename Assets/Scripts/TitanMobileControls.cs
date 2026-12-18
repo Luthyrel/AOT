@@ -8,7 +8,7 @@ using UnityEngine.EventSystems;
 public sealed class TitanMobileControls : MonoBehaviour
 {
     public enum MoveDirection { Forward, Backward, Left, Right }
-    public enum ActionButton { Jump, Attack, LeftHook, RightHook, Pause }
+    public enum ActionButton { Jump, Attack, LeftHook, RightHook, Pause, Reload }
 
     public static TitanMobileControls Instance { get; private set; }
     public static bool IsMobileBuild => Application.isMobilePlatform;
@@ -37,6 +37,7 @@ public sealed class TitanMobileControls : MonoBehaviour
     private float lastJumpTapTime = -10f;
 
     private bool attackPressed;
+    private bool reloadPressed;
     private bool leftHookHeld;
     private bool rightHookHeld;
     private bool leftHookPressed;
@@ -178,6 +179,12 @@ public sealed class TitanMobileControls : MonoBehaviour
             new Vector2(0.385f, -0.145f),
             new Vector2(124f, 124f), "ZIPLA",
             new Color(0.15f, 0.55f, 0.28f, 0.92f));
+
+        CreateActionButton(
+            "Yenile", ActionButton.Reload,
+            new Vector2(0.215f, -0.155f),
+            new Vector2(92f, 92f), "R",
+            new Color(0.48f, 0.36f, 0.18f, 0.92f));
 
         CreateActionButton(
             "Ayarlar", ActionButton.Pause,
@@ -574,6 +581,10 @@ public sealed class TitanMobileControls : MonoBehaviour
                 attackPressed = true;
                 break;
 
+            case ActionButton.Reload:
+                reloadPressed = true;
+                break;
+
             case ActionButton.LeftHook:
                 leftHookHeld = true;
                 leftHookPressed = true;
@@ -639,6 +650,13 @@ public sealed class TitanMobileControls : MonoBehaviour
         return value;
     }
 
+    public bool ConsumeReloadPressed()
+    {
+        bool value = reloadPressed;
+        reloadPressed = false;
+        return value;
+    }
+
     public bool IsLeftHookHeld => leftHookHeld;
     public bool IsRightHookHeld => rightHookHeld;
 
@@ -679,6 +697,7 @@ public sealed class TitanMobileControls : MonoBehaviour
         jumpHeld = false;
         jumpDoubleTap = false;
         attackPressed = false;
+        reloadPressed = false;
         leftHookHeld = false;
         rightHookHeld = false;
         leftHookPressed = false;

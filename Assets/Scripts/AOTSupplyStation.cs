@@ -1,0 +1,118 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+/// <summary>R-key resupply point inside the Shiganshina command hall.</summary>
+public sealed class AOTSupplyStation : MonoBehaviour
+{
+    static readonly List<AOTSupplyStation> Stations = new List<AOTSupplyStation>();
+    public float interactionRadius = 7f;
+    static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    static readonly int ColorId = Shader.PropertyToID("_Color");
+
+    void OnEnable() { if (!Stations.Contains(this)) Stations.Add(this); }
+    void OnDisable() { Stations.Remove(this); }
+
+    public static void EnsureInScene()
+    {
+        Stations.RemoveAll(station => station == null || station.gameObject.scene != SceneManager.GetActiveScene());
+        if (Stations.Count > 0) return;
+        GameObject root = new GameObject("District Command Resupply");
+        root.transform.position = new Vector3(0f, 0f, 0f);
+        root.AddComponent<AOTSupplyStation>();
+
+        Material iron = MakeMaterial("Resupply Iron", new Color(0.19f, 0.22f, 0.24f), 0.78f, 0.76f);
+        Material glass = MakeMaterial("Resupply Signal Glass", new Color(0.18f, 0.67f, 0.76f), 0.48f, 0.9f);
+        Material brass = MakeMaterial("Resupply Brass", new Color(0.62f, 0.43f, 0.2f), 0.72f, 0.68f);
+
+        CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Circular service dais", new Vector3(0f, 3.88f, 3.5f), new Vector3(7.6f, 0.16f, 3.1f), iron);
+        for (int i = 0; i < 4; i++)
+        {
+            float x = (i - 1.5f) * 3.5f;
+            Vector3 center = new Vector3(x, 5.15f, 3.5f);
+            GameObject capsule = CreatePrimitive(root.transform, PrimitiveType.Capsule,
+                "Sealed resupply capsule " + (i + 1), center, new Vector3(1.05f, 2.55f, 1.05f), iron);
+            Collider collider = capsule.GetComponent<Collider>();
+            if (collider != null) collider.enabled = false;
+
+            CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Capsule crown", center + Vector3.up * 1.25f,
+                new Vector3(1.14f, 0.12f, 1.14f), brass);
+            CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Capsule foot", center - Vector3.up * 1.25f,
+                new Vector3(1.14f, 0.12f, 1.14f), brass);
+            GameObject core = CreatePrimitive(root.transform, PrimitiveType.Capsule, "Visible gas and blade core",
+                center, new Vector3(0.38f, 1.65f, 0.38f), glass);
+            Collider coreCollider = core.GetComponent<Collider>();
+            if (coreCollider != null) coreCollider.enabled = false;
+            Light indicator = new GameObject("Capsule status lamp").AddComponent<Light>();
+            indicator.transform.SetParent(root.transform, false);
+            indicator.transform.position = center + Vector3.up * 1.55f;
+            indicator.color = new Color(0.22f, 0.8f, 0.9f);
+            indicator.intensity = 0.7f;
+            indicator.range = 3f;
+        }
+
+        GameObject sign = new GameObject("Resupply label");
+        sign.transform.SetParent(root.transform, false);
+        sign.transform.position = new Vector3(0f, 7.15f, 2.7f);
+        TextMesh text = sign.AddComponent<TextMesh>();
+        text.text = "FIELD RESUPPLY   /   PRESS R";
+        text.anchor = TextAnchor.MiddleCenter;
+        text.alignment = TextAlignment.Center;
+        text.fontSize = 64;
+        text.characterSize = 0.075f;
+        text.color = new Color(0.84f, 0.76f, 0.57f);
+    }
+
+    public static bool IsAnyInRange(Transform player)
+    {
+        if (player == null) return false;
+        for (int i = 0; i < Stations.Count; i++)
+        {
+            AOTSupplyStation station = Stations[i];
+            if (station != null && (station.transform.position - player.position).sqrMagnitude <= station.interactionRadius * station.interactionRadius)
+                return true;
+        }
+        return false;
+    }
+
+    public static bool TryUseNearby(TitanPlayerController player, TitanODMController odm)
+    {
+        if (player == null || odm == null || !AOTProgression.MissionActive) return false;
+        for (int i = 0; i < Stations.Count; i++)
+        {
+            AOTSupplyStation station = Stations[i];
+            if (station == null || (station.transform.position - player.transform.position).sqrMagnitude > station.interactionRadius * station.interactionRadius)
+                continue;
+            if (!AOTProgression.RefillAtStation()) return false;
+            odm.RefillGas();
+            return true;
+        }
+        return false;
+    }
+
+    static GameObject CreatePrimitive(Transform parent, PrimitiveType type, string objectName, Vector3 position, Vector3 scale, Material material)
+    {
+        GameObject instance = GameObject.CreatePrimitive(type);
+        instance.name = objectName;
+        instance.transform.SetParent(parent, true);
+        instance.transform.position = position;
+        instance.transform.localScale = scale;
+        Renderer renderer = instance.GetComponent<Renderer>();
+        if (renderer != null) renderer.sharedMaterial = material;
+        return instance;
+    }
+
+    static Material MakeMaterial(string name, Color color, float metallic, float smoothness)
+    {
+        Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null) shader = Shader.Find("Standard");
+        if (shader == null) shader = Shader.Find("Unlit/Color");
+        if (shader == null) return null;
+        Material material = new Material(shader) { name = name };
+        if (material.HasProperty(BaseColorId)) material.SetColor(BaseColorId, color);
+        if (material.HasProperty(ColorId)) material.SetColor(ColorId, color);
+        if (material.HasProperty("_Metallic")) material.SetFloat("_Metallic", metallic);
+        if (material.HasProperty("_Smoothness")) material.SetFloat("_Smoothness", smoothness);
+        return material;
+    }
+}

@@ -1,0 +1,177 @@
+using UnityEngine;
+
+public enum AOTGearStat { ODMdamage, ODMrange, ODMgas, BladeDurability }
+public enum AOTMissionRank { Easy, Normal, Hard, Severe, Aberrant }
+
+/// <summary>Single source of truth for persistent gear, ranks, mission rules and rewards.</summary>
+public static class AOTProgression
+{
+    public const int LowestGrade = 0;
+    public const int HighestGrade = 15;
+    private const string CurrencyKey = "AOT_Credits";
+    private static readonly string[] GradeNames =
+        { "E-", "E", "E+", "D-", "D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+", "S-" };
+    private static readonly string[] StatKeys =
+        { "AOT_Gear_Damage", "AOT_Gear_Range", "AOT_Gear_Gas", "AOT_Gear_Blade" };
+    private static readonly int[] MinimumMissionGrades = { 0, 2, 5, 9, 12 };
+    private static readonly int[] TitanCounts = { 12, 18, 24, 31, 38 };
+    private static readonly int[] StationSupplies = { 10, 8, 6, 4, 3 };
+    private static readonly int[] MaximumRewards = { 600, 1100, 1900, 3100, 4700 };
+    private static readonly int[] TitanBaseHealth = { 3, 4, 5, 6, 7 };
+    private static readonly float[] TitanMoveSpeeds = { 2.7f, 2.9f, 3.1f, 3.3f, 3.5f };
+
+    public static AOTMissionRank SelectedMission { get; private set; }
+    public static int MissionTitanKills { get; private set; }
+    public static int MissionDamageTaken { get; private set; }
+    public static float MissionElapsed { get; private set; }
+    public static int MissionTitanTarget { get; private set; }
+    public static int MissionSuppliesRemaining { get; private set; }
+    public static int MissionReloadsRemaining { get; private set; }
+    public static int MissionBladeUsesRemaining { get; private set; }
+    public static bool MissionActive { get; private set; }
+    public static int Currency => PlayerPrefs.GetInt(CurrencyKey, 0);
+
+    public static int GetGrade(AOTGearStat stat) => Mathf.Clamp(PlayerPrefs.GetInt(StatKeys[(int)stat], LowestGrade), LowestGrade, HighestGrade);
+    public static int GetOverallGrade() => Mathf.Min(GetGrade(AOTGearStat.ODMdamage), GetGrade(AOTGearStat.ODMrange), GetGrade(AOTGearStat.ODMgas), GetGrade(AOTGearStat.BladeDurability));
+    public static string GetGradeName(int grade) => GradeNames[Mathf.Clamp(grade, 0, HighestGrade)];
+    public static string OverallGradeName => GetGradeName(GetOverallGrade());
+    public static int GetRequiredGrade(AOTMissionRank rank) => MinimumMissionGrades[(int)rank];
+    public static int GetTitanCount(AOTMissionRank rank) => TitanCounts[(int)rank];
+    public static int GetSupplyCount(AOTMissionRank rank) => StationSupplies[(int)rank];
+    public static int GetMaximumReward(AOTMissionRank rank) => MaximumRewards[(int)rank];
+    public static int GetTitanHealth(AOTMissionRank rank) => TitanBaseHealth[(int)rank];
+    public static float GetTitanMoveSpeed(AOTMissionRank rank) => TitanMoveSpeeds[(int)rank];
+
+    public static int GetUpgradePrice()
+    {
+        int rank = GetOverallGrade();
+        return 250 + rank * 175 + (rank * rank * 20);
+    }
+
+    public static bool CanUpgrade(AOTGearStat stat)
+    {
+        return GetGrade(stat) == GetOverallGrade() && GetGrade(stat) < HighestGrade && Currency >= GetUpgradePrice();
+    }
+
+    public static bool TryUpgrade(AOTGearStat stat)
+    {
+        if (!CanUpgrade(stat)) return false;
+        PlayerPrefs.SetInt(CurrencyKey, Currency - GetUpgradePrice());
+        PlayerPrefs.SetInt(StatKeys[(int)stat], GetGrade(stat) + 1);
+        PlayerPrefs.Save();
+        return true;
+    }
+
+    public static bool IsMissionUnlocked(AOTMissionRank rank) => GetOverallGrade() >= GetRequiredGrade(rank);
+    public static float GetDamageMultiplier() => 1f + GetGrade(AOTGearStat.ODMdamage) * 0.08f;
+    public static float GetHookRangeMultiplier() => 1f + GetGrade(AOTGearStat.ODMrange) * 0.06f;
+    public static float GetGasCapacityMultiplier() => 1f + GetGrade(AOTGearStat.ODMgas) * 0.05f;
+    public static int GetBladeDurability() => 6 + GetGrade(AOTGearStat.BladeDurability) * 2;
+    public static float GetBoostGasCoefficient() => Mathf.Lerp(0.02f, 0.01f, GetOverallGrade() / (float)HighestGrade);
+
+    public static void BeginMission(AOTMissionRank rank)
+    {
+        SelectedMission = rank;
+        MissionTitanKills = 0;
+        MissionDamageTaken = 0;
+        MissionElapsed = 0f;
+        MissionTitanTarget = GetTitanCount(rank);
+        MissionSuppliesRemaining = GetSupplyCount(rank);
+        MissionReloadsRemaining = 3;
+        MissionBladeUsesRemaining = GetBladeDurability();
+        MissionActive = true;
+        PlayerPrefs.SetInt("AOT_SelectedMission", (int)rank);
+        PlayerPrefs.Save();
+        PlayerPrefs.SetInt("AOT_MissionsStarted", PlayerPrefs.GetInt("AOT_MissionsStarted") + 1);
+        PlayerPrefs.Save();
+    }
+
+    public static void ResumeSavedMissionSelection()
+    {
+        SelectedMission = (AOTMissionRank)Mathf.Clamp(PlayerPrefs.GetInt("AOT_SelectedMission", (int)AOTMissionRank.Easy), 0, 4);
+    }
+
+    public static void TickMission(float deltaTime)
+    {
+        if (MissionActive) MissionElapsed += Mathf.Max(0f, deltaTime);
+    }
+
+    public static void RecordTitanKilled()
+    {
+        if (MissionActive) MissionTitanKills++;
+        PlayerPrefs.SetInt("AOT_TotalTitanKills", PlayerPrefs.GetInt("AOT_TotalTitanKills") + 1);
+        PlayerPrefs.Save();
+    }
+
+    public static void RecordPlayerDamage(int amount)
+    {
+        if (MissionActive) MissionDamageTaken += Mathf.Max(0, amount);
+    }
+
+    public static bool TryUseStationSupply()
+    {
+        if (!MissionActive || MissionSuppliesRemaining <= 0) return false;
+        MissionSuppliesRemaining--;
+        return true;
+    }
+
+    public static bool TryUseManualReload()
+    {
+        if (!MissionActive || MissionReloadsRemaining <= 0) return false;
+        MissionReloadsRemaining--;
+        MissionBladeUsesRemaining = GetBladeDurability();
+        return true;
+    }
+
+    public static bool ConsumeBladeUse()
+    {
+        if (!MissionActive) return true;
+        if (MissionBladeUsesRemaining <= 0) return false;
+        MissionBladeUsesRemaining--;
+        return true;
+    }
+
+    public static bool RefillAtStation()
+    {
+        if (!TryUseStationSupply()) return false;
+        MissionBladeUsesRemaining = GetBladeDurability();
+        return true;
+    }
+
+    /// <summary>Success awards the cap; a failure pays only for confirmed Titan kills.</summary>
+    public static int FinishMission(bool success)
+    {
+        if (!MissionActive) return 0;
+        MissionActive = false;
+        int cap = GetMaximumReward(SelectedMission);
+        int failureCap = Mathf.Max(0, cap - 1);
+        int reward = success ? cap : Mathf.Min(failureCap,
+            MissionTitanKills * Mathf.Max(1, cap / Mathf.Max(1, MissionTitanTarget)));
+        PlayerPrefs.SetInt(CurrencyKey, Currency + reward);
+        PlayerPrefs.SetInt(success ? "AOT_MissionsCompleted" : "AOT_MissionsFailed",
+            PlayerPrefs.GetInt(success ? "AOT_MissionsCompleted" : "AOT_MissionsFailed") + 1);
+        PlayerPrefs.SetFloat("AOT_TotalPlaySeconds", PlayerPrefs.GetFloat("AOT_TotalPlaySeconds") + MissionElapsed);
+        PlayerPrefs.SetInt("AOT_LastReward", reward);
+        PlayerPrefs.SetInt("AOT_LastKills", MissionTitanKills);
+        PlayerPrefs.SetInt("AOT_LastDamage", MissionDamageTaken);
+        PlayerPrefs.SetFloat("AOT_LastMissionSeconds", MissionElapsed);
+        PlayerPrefs.SetInt("AOT_LastMissionRank", (int)SelectedMission);
+        PlayerPrefs.SetInt("AOT_LastMissionSuccess", success ? 1 : 0);
+        PlayerPrefs.SetInt("AOT_LastGearRank", GetOverallGrade());
+        PlayerPrefs.Save();
+        return reward;
+    }
+}
+
+public static class AOTAudioSettings
+{
+    public static float Master => Mathf.Clamp01(PlayerPrefs.GetFloat("AOT_MasterVolume", 1f));
+    public static float Music => Mathf.Clamp01(PlayerPrefs.GetFloat("AOT_MusicVolume", 0.75f));
+    public static float Effects => Mathf.Clamp01(PlayerPrefs.GetFloat("AOT_EffectsVolume", 1f));
+    public static float EffectGain => Effects;
+
+    public static void Apply()
+    {
+        AudioListener.volume = Master;
+    }
+}

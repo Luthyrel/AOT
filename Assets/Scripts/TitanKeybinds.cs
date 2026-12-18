@@ -15,7 +15,8 @@ public static class TitanKeybinds
         Jump,
         LeftHook,
         RightHook,
-        Attack
+        Attack,
+        Reload
     }
 
     private static readonly KeyCode[] defaults =
@@ -27,16 +28,17 @@ public static class TitanKeybinds
         KeyCode.Space,
         KeyCode.Q,
         KeyCode.E,
-        KeyCode.Mouse0
+        KeyCode.Mouse0,
+        KeyCode.R
     };
 
     private static readonly string[] names =
     {
         "Forward", "Backward", "Left", "Right",
-        "Jump", "LeftHook", "RightHook", "Attack"
+        "Jump", "LeftHook", "RightHook", "Attack", "Reload"
     };
 
-    private static readonly KeyCode[] keys = new KeyCode[8];
+    private static readonly KeyCode[] keys = new KeyCode[9];
     private static bool loaded;
 
     // Compatibility aliases used by existing movement/ODM code.

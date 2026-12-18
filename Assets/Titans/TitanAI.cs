@@ -29,10 +29,12 @@ public class TitanAI : MonoBehaviour
     public string walkingParameter = "IsWalking";
     public string leftPunchTrigger = "LeftPunch";
     public string rightPunchTrigger = "RightPunch";
+    public AudioClip growlClip;
 
     private Transform player;
     private TitanPlayerController playerController;
     private CharacterController characterController;
+    private AudioSource titanAudioSource;
 
     private float nextAttackTime;
     private float hitTime;
@@ -45,7 +47,10 @@ public class TitanAI : MonoBehaviour
 
     void Awake()
     {
+        // Give the player time to circle behind a Titan while preserving its chase logic.
+        turnSpeed = Mathf.Min(turnSpeed, 30f);
         characterController = GetComponent<CharacterController>();
+        titanAudioSource = GetComponent<AudioSource>();
 
         if (characterController != null)
         {
@@ -170,6 +175,7 @@ public class TitanAI : MonoBehaviour
 
         attacking = true;
         hitApplied = false;
+        PlayGrowl();
 
         leftPunch = Random.value < 0.5f;
 
@@ -213,5 +219,19 @@ public class TitanAI : MonoBehaviour
     {
         if (animator != null)
             animator.SetBool(walkingParameter, walking);
+    }
+
+    void PlayGrowl()
+    {
+        if (titanAudioSource == null)
+        {
+            titanAudioSource = gameObject.AddComponent<AudioSource>();
+            titanAudioSource.spatialBlend = 1f;
+            titanAudioSource.minDistance = 6f;
+            titanAudioSource.maxDistance = 90f;
+            titanAudioSource.playOnAwake = false;
+        }
+        AudioClip clip = growlClip != null ? growlClip : AOTAudioSynthesis.Get(AOTSoundEvent.TitanGrowl);
+        titanAudioSource.PlayOneShot(clip, 0.27f * AOTAudioSettings.EffectGain);
     }
 }

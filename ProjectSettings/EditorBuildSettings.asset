@@ -6,7 +6,10 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/Scenes/SampleScene.unity
-    guid: 99c9720ab356a0642a771bea13969a05
+    path: Assets/Scenes/AOTMenu.unity
+    guid: d882a731c78142fc8cc8fab62df04fbe
+  - enabled: 1
+    path: Assets/Scenes/ShiganshinaDistrict.unity
+    guid: a9a0e4f0d74f33c4ea75222fa03d8930
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

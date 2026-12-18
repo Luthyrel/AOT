@@ -21,20 +21,36 @@ public class TitanHealth : MonoBehaviour
     public float flashDuration = 0.4f;
 
     private Renderer[] titanRenderers;
-    private Color[] originalColors;
+    private MaterialPropertyBlock[] originalPropertyBlocks;
+    private MaterialPropertyBlock flashPropertyBlock;
+    private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    private static readonly int ColorId = Shader.PropertyToID("_Color");
     private float flashTimer;
     private bool isFlashing;
+    private bool deathHandled;
+
+    public int CurrentHealth => currentHealth;
+    public bool IsDead => deathHandled || currentHealth <= 0;
+
+    public void ConfigureForMission(int health)
+    {
+        maxHealth = Mathf.Max(1, health);
+        currentHealth = maxHealth;
+        UpdateHealthBar();
+    }
 
     void Awake()
     {
         currentHealth = maxHealth;
         mainCamera = Camera.main;
         titanRenderers = GetComponentsInChildren<Renderer>();
-        originalColors = new Color[titanRenderers.Length];
+        originalPropertyBlocks = new MaterialPropertyBlock[titanRenderers.Length];
+        flashPropertyBlock = new MaterialPropertyBlock();
 
         for (int i = 0; i < titanRenderers.Length; i++)
         {
-            originalColors[i] = titanRenderers[i].material.color;
+            originalPropertyBlocks[i] = new MaterialPropertyBlock();
+            titanRenderers[i].GetPropertyBlock(originalPropertyBlocks[i]);
         }
         CreateHealthBar();
         UpdateHealthBar();
@@ -50,7 +66,9 @@ public class TitanHealth : MonoBehaviour
 
         healthCanvas.transform.position =
             transform.position + Vector3.up * barHeight + barOffset;
-        healthCanvas.transform.localScale = Vector3.one * 0.01f;
+        float inheritedScale = Mathf.Max(0.0001f,
+            Mathf.Max(Mathf.Abs(transform.lossyScale.x), Mathf.Max(Mathf.Abs(transform.lossyScale.y), Mathf.Abs(transform.lossyScale.z))));
+        healthCanvas.transform.localScale = Vector3.one * (0.01f / inheritedScale);
 
         if (mainCamera != null)
         {
@@ -73,12 +91,10 @@ public class TitanHealth : MonoBehaviour
         CanvasScaler scaler = canvasObject.AddComponent<CanvasScaler>();
         scaler.dynamicPixelsPerUnit = 10f;
 
-        canvasObject.AddComponent<GraphicRaycaster>();
-
         RectTransform canvasRect =
             canvasObject.GetComponent<RectTransform>();
 
-        canvasRect.sizeDelta = new Vector2(150f, 20f);
+        canvasRect.sizeDelta = new Vector2(Mathf.Max(0.2f, barWidth) * 100f, 20f);
         canvasRect.localScale = Vector3.one;
 
         GameObject backgroundObject = new GameObject("Background");
@@ -128,7 +144,8 @@ public class TitanHealth : MonoBehaviour
 
         if (currentHealth <= 0)
         {
-            Debug.Log("Titan öldürüldü!");
+            deathHandled = true;
+            AOTProgression.RecordTitanKilled();
 
             // Titan yok edilmeden önce ona bağlı kancaları bırak.
             TitanODMController[] controllers =
@@ -156,7 +173,7 @@ public class TitanHealth : MonoBehaviour
             for (int i = 0; i < titanRenderers.Length; i++)
             {
                 if (titanRenderers[i] != null)
-                    titanRenderers[i].material.color = originalColors[i];
+                    titanRenderers[i].SetPropertyBlock(originalPropertyBlocks[i]);
             }
 
             isFlashing = false;
@@ -171,7 +188,12 @@ public class TitanHealth : MonoBehaviour
         for (int i = 0; i < titanRenderers.Length; i++)
         {
             if (titanRenderers[i] != null)
-                titanRenderers[i].material.color = Color.red;
+            {
+                titanRenderers[i].GetPropertyBlock(flashPropertyBlock);
+                flashPropertyBlock.SetColor(BaseColorId, Color.red);
+                flashPropertyBlock.SetColor(ColorId, Color.red);
+                titanRenderers[i].SetPropertyBlock(flashPropertyBlock);
+            }
         }
     }
 
