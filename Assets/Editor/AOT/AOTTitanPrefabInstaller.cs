@@ -7,6 +7,9 @@ static class AOTTitanPrefabInstaller
     const string ModelPath = "Assets/Titans/Titan1.fbx";
     const string ControllerPath = "Assets/Titans/TitanAnimator.controller";
     const string PrefabPath = "Assets/Resources/AOTBasicTitan.prefab";
+    const string InstalledVersionKey = "AOT.BasicTitanPrefabScaleVersion";
+    const int InstalledVersion = 2;
+    const long LegacyVisualTransformId = 533193074659131909L;
 
     static AOTTitanPrefabInstaller()
     {
@@ -15,7 +18,8 @@ static class AOTTitanPrefabInstaller
 
     static void EnsureTitanPrefab()
     {
-        if (AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath) != null) return;
+        if (AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath) != null &&
+            EditorPrefs.GetInt(InstalledVersionKey, 0) >= InstalledVersion) return;
         GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelPath);
         if (model == null) return;
 
@@ -28,7 +32,11 @@ static class AOTTitanPrefabInstaller
             instance.name = "AOT Basic Titan";
             instance.transform.localPosition = Vector3.zero;
             instance.transform.localRotation = Quaternion.identity;
-            instance.transform.localScale = Vector3.one * 150f;
+            // The legacy scene scales the Titan root by 5 and its visual rig by
+            // 150. Scaling the root by 150 also multiplied its collider and AI
+            // space, making every spawned Titan enormous.
+            instance.transform.localScale = Vector3.one * 5f;
+            ApplyLegacyVisualScale(instance);
 
             Animator animator = instance.GetComponent<Animator>();
             if (animator == null) animator = instance.AddComponent<Animator>();
@@ -61,7 +69,9 @@ static class AOTTitanPrefabInstaller
             if (capsule == null) capsule = instance.AddComponent<CapsuleCollider>();
             capsule.radius = 0.2f;
             capsule.height = 1.8f;
-            PrefabUtility.SaveAsPrefabAsset(instance, PrefabPath);
+            GameObject savedPrefab = PrefabUtility.SaveAsPrefabAsset(instance, PrefabPath);
+            if (savedPrefab != null)
+                EditorPrefs.SetInt(InstalledVersionKey, InstalledVersion);
         }
         finally
         {
@@ -69,5 +79,38 @@ static class AOTTitanPrefabInstaller
         }
         AssetDatabase.SaveAssets();
         AssetDatabase.Refresh();
+    }
+
+    static void ApplyLegacyVisualScale(GameObject instance)
+    {
+        string modelGuid = AssetDatabase.AssetPathToGUID(ModelPath);
+        Transform[] transforms = instance.GetComponentsInChildren<Transform>(true);
+        bool matchedLegacyTransform = false;
+        foreach (Transform candidate in transforms)
+        {
+            Transform source = PrefabUtility.GetCorrespondingObjectFromSource(candidate);
+            if (source == null || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source, out string guid, out long fileId))
+                continue;
+            if (guid != modelGuid || fileId != LegacyVisualTransformId) continue;
+            candidate.localScale = Vector3.one * 150f;
+            matchedLegacyTransform = true;
+            break;
+        }
+
+        if (matchedLegacyTransform) return;
+
+        // Fallback to the top-level visual rig on FBX revisions that assign a
+        // different internal file ID while keeping the root collider at scale 5.
+        foreach (SkinnedMeshRenderer renderer in instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            Transform visualRoot = renderer.transform;
+            while (visualRoot.parent != null && visualRoot.parent != instance.transform)
+                visualRoot = visualRoot.parent;
+            if (visualRoot != instance.transform)
+            {
+                visualRoot.localScale = Vector3.one * 150f;
+                return;
+            }
+        }
     }
 }

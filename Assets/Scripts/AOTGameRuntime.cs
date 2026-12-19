@@ -7,6 +7,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
     enum Page { Main, Missions, Equipment, Settings, Stats, Profile, Results }
     static AOTGameRuntime instance;
     public static bool IsRunning => instance != null;
+    public static bool IsMenuOpen => instance != null && instance.menuScene;
 
     TitanPlayerController player;
     TitanODMController odm;
@@ -91,12 +92,29 @@ public sealed class AOTGameRuntime : MonoBehaviour
         {
             page = Page.Main;
             Time.timeScale = 1f;
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
             SetupAmbience(false);
             return;
         }
-        Time.timeScale = 1f;
+
+        // Pressing Play while ShiganshinaDistrict is open in the Editor must
+        // present the menu; only Deploy from Missions may begin a mission.
         if (!AOTProgression.MissionActive)
-            AOTProgression.BeginMission(AOTProgression.SelectedMission);
+        {
+            menuScene = true;
+            page = Page.Main;
+            Time.timeScale = 0f;
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+            SetupAmbience(scene.name == "ShiganshinaDistrict");
+            return;
+        }
+
+        menuScene = false;
+        Time.timeScale = 1f;
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
 
         if (odm == null) odm = player.GetComponent<TitanODMController>();
         player.currentHealth = player.maxHealth;
@@ -194,6 +212,8 @@ public sealed class AOTGameRuntime : MonoBehaviour
     {
         if (menuScene)
         {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
             if (waitingForKey) CaptureRebind();
             return;
         }

@@ -233,6 +233,9 @@ public class TitanODMController : MonoBehaviour
 
     void Update()
     {
+        if (AOTGameRuntime.IsMenuOpen)
+            return;
+
         if (playerCamera == null)
             return;
 
@@ -431,13 +434,13 @@ public class TitanODMController : MonoBehaviour
             leftHookActive = false;
             leftHookTarget = null;
         }
-
-        if (hadHook) PlayODMOneShot(hookReleaseClip, AOTSoundEvent.HookRelease, 0.35f);
         else
         {
             rightHookActive = false;
             rightHookTarget = null;
         }
+
+        if (hadHook) PlayODMOneShot(hookReleaseClip, AOTSoundEvent.HookRelease, 0.35f);
 
         if (!IsGrappling && backJumpTimer <= 0f && forwardBoostTimer <= 0f && sideJumpTimer <= 0f)
         {

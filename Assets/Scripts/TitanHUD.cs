@@ -44,6 +44,9 @@ public class TitanHUD : MonoBehaviour
 
     void OnGUI()
     {
+        if (AOTGameRuntime.IsMenuOpen)
+            return;
+
         if (hudStyle == null)
         {
             hudStyle = new GUIStyle(GUI.skin.label);
