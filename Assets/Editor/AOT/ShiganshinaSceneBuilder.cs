@@ -478,20 +478,6 @@ public static class ShiganshinaSceneBuilder
             Quad(lbf, ltf, rtf, rbf, mat, new Vector2(size.x, size.y));
         }
 
-        public void BoxWithRoofFittedBase(Vector3 center, Vector3 size, float wallHeight, float roofHeight, float roofRun, float embed, int mat)
-        {
-            int firstVertex = vertices.Count;
-            float flatBottom = center.y - size.y * .5f;
-            Box(center, size, mat);
-            for (int i = firstVertex; i < vertices.Count; i++)
-            {
-                Vector3 vertex = vertices[i];
-                if (Mathf.Abs(vertex.y - flatBottom) > .0001f) continue;
-                vertex.y = wallHeight + roofHeight * (1f - Mathf.Abs(vertex.x) / roofRun) - embed;
-                vertices[i] = vertex;
-            }
-        }
-
         public void SlopedBox(Vector3 center, Vector3 size, float angleDegrees, int mat)
         {
             int firstVertex = vertices.Count;
@@ -664,11 +650,8 @@ public static class ShiganshinaSceneBuilder
         }
         for (int side = -1; side <= 1; side += 2)
         {
-            float chimneyX = side * w * .30f;
-            float roofSurfaceY = wallHeight + roofHeight * (1f - Mathf.Abs(chimneyX) / (roofW * .5f));
-            Vector3 chimney = new Vector3(chimneyX, roofSurfaceY + .02f, d * .12f);
-            b.BoxWithRoofFittedBase(chimney + Vector3.up * 1.8f, new Vector3(.9f, 3.8f, .9f),
-                wallHeight, roofHeight, roofW * .5f, .08f, 0);
+            Vector3 chimney = new Vector3(side * w * .30f, ridgeY - .2f, d * .12f);
+            b.Box(chimney + Vector3.up * 1.8f, new Vector3(.9f, 3.8f, .9f), 0);
             b.Box(chimney + Vector3.up * 3.8f, new Vector3(1.2f, .30f, 1.2f), 0);
         }
         return b.Save(name, MeshPath + "/" + name + ".asset");
@@ -1070,14 +1053,11 @@ public static class ShiganshinaSceneBuilder
 
     static void AddHouseChimneyColliders(Transform house, float width, float depth, float wallHeight, float roofHeight)
     {
-        float roofRun = width * 1.16f * .5f;
         float chimneyZ = depth * .12f;
+        float chimneyBase = wallHeight + roofHeight - .2f;
         for (int side = -1; side <= 1; side += 2)
         {
             float chimneyX = side * width * .30f;
-            float roofSurfaceY = wallHeight + roofHeight * (1f - Mathf.Abs(chimneyX) / roofRun);
-            float chimneyBase = roofSurfaceY + .02f;
-
             BoxCollider stack = house.gameObject.AddComponent<BoxCollider>();
             stack.center = new Vector3(chimneyX, chimneyBase + 1.8f, chimneyZ);
             stack.size = new Vector3(.9f, 3.8f, .9f);
