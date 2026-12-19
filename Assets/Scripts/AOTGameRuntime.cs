@@ -473,10 +473,12 @@ public sealed class AOTGameRuntime : MonoBehaviour
         float x = Screen.width * 0.22f; float y = Screen.height * 0.3f;
         GUI.Label(new Rect(x, y - 48f * scale, 700f * scale, 42f * scale), "SCOUT PROFILE", headingStyle);
         DrawCard(new Rect(x, y, Screen.width * 0.58f, Screen.height * 0.4f));
-        GUI.Label(new Rect(x + 35f * scale, y + 32f * scale, 650f * scale, 44f * scale), "EREN YEAGER  /  SCOUT REGIMENT", titleStyle);
-        GUI.Label(new Rect(x + 35f * scale, y + 100f * scale, 600f * scale, 36f * scale), "GEAR CLASS  /  " + AOTProgression.OverallGradeName, headingStyle);
-        GUI.Label(new Rect(x + 35f * scale, y + 148f * scale, 600f * scale, 36f * scale), "CREDITS  /  " + AOTProgression.Currency, bodyStyle);
-        GUI.Label(new Rect(x + 35f * scale, y + 196f * scale, 650f * scale, 60f * scale),
+        // Keep the long identity line from wrapping and clipping inside the profile card.
+        GUI.Label(new Rect(x + 35f * scale, y + 28f * scale, 650f * scale, 48f * scale), "EREN YEAGER", titleStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 75f * scale, 600f * scale, 30f * scale), "SCOUT REGIMENT", headingStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 119f * scale, 600f * scale, 36f * scale), "GEAR CLASS  /  " + AOTProgression.OverallGradeName, headingStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 165f * scale, 600f * scale, 36f * scale), "CREDITS  /  " + AOTProgression.Currency, bodyStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 211f * scale, 650f * scale, 60f * scale),
             "The four equipment attributes share one grade ladder. Overall rank follows the lowest attribute.", mutedStyle);
         if (MenuButton("BACK", new Rect(x, y + 320f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
     }
