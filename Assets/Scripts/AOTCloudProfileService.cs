@@ -34,6 +34,23 @@ public sealed class AOTCloudProfileService : MonoBehaviour
         public string user_id;
     }
 
+    [Serializable] sealed class FirebaseErrorEnvelope
+    {
+        public FirebaseRestError error;
+    }
+
+    [Serializable] sealed class FirebaseRestError
+    {
+        public int code;
+        public string message;
+        public FirebaseRestErrorItem[] errors;
+    }
+
+    [Serializable] sealed class FirebaseRestErrorItem
+    {
+        public string message;
+    }
+
     [Serializable] sealed class FirestoreValue
     {
         public string stringValue;
@@ -99,6 +116,7 @@ public sealed class AOTCloudProfileService : MonoBehaviour
     string idToken;
     string refreshToken;
     string userId;
+    string lastAuthenticationFailure;
     long tokenExpiryUtc;
     string nickname = string.Empty;
     string status = "Online profile is not configured.";
@@ -150,19 +168,28 @@ public sealed class AOTCloudProfileService : MonoBehaviour
     {
         if (busy) return;
         busy = true;
+        string initializationStage = "reading saved guest identity";
         try
         {
             refreshToken = PlayerPrefs.GetString(RefreshTokenKey, string.Empty);
             userId = PlayerPrefs.GetString(UserIdKey, string.Empty);
             if (!string.IsNullOrEmpty(refreshToken))
             {
+                initializationStage = "refreshing saved Firebase guest identity";
                 if (!await RefreshIdentityAsync())
-                    throw new InvalidOperationException("Could not restore the saved guest identity; it was kept for retry.");
+                    throw new InvalidOperationException(lastAuthenticationFailure ??
+                        "Could not restore the saved guest identity; it was kept for retry.");
             }
-            if (string.IsNullOrEmpty(refreshToken) && !await CreateAnonymousIdentityAsync())
-                throw new InvalidOperationException("Could not create an online guest identity.");
+            if (string.IsNullOrEmpty(refreshToken))
+            {
+                initializationStage = "creating anonymous Firebase guest identity";
+                if (!await CreateAnonymousIdentityAsync())
+                    throw new InvalidOperationException(lastAuthenticationFailure ??
+                        "Could not create an online guest identity.");
+            }
 
             ready = true;
+            initializationStage = "loading the cloud profile";
             await LoadProfileAsync();
             SetStatus(string.IsNullOrEmpty(nickname)
                 ? "Online identity ready. Choose an unused nickname."
@@ -172,6 +199,8 @@ public sealed class AOTCloudProfileService : MonoBehaviour
         catch (Exception exception)
         {
             ready = false;
+            Debug.LogError("[AOT Firebase] Initialization failed during " + initializationStage + ": " +
+                exception.GetType().Name + ": " + exception.Message, this);
             SetStatus("Online services unavailable; single-player is unaffected. " + exception.Message);
         }
         finally
@@ -378,19 +407,39 @@ public sealed class AOTCloudProfileService : MonoBehaviour
 
     async Task<bool> CreateAnonymousIdentityAsync()
     {
+        lastAuthenticationFailure = null;
         HttpResult result = await SendJsonAsync(AuthSignUpUrl + UnityWebRequest.EscapeURL(config.webApiKey),
             "{\"returnSecureToken\":true}", false);
-        if (!result.Success) { SetStatus("Anonymous online sign-in failed (" + result.code + ")."); return false; }
+        if (!result.Success)
+        {
+            lastAuthenticationFailure = "Anonymous Firebase sign-in request failed: " + DescribeFirebaseFailure(result);
+            SetStatus("Anonymous online sign-in failed (" + result.code + ").");
+            return false;
+        }
+
         AuthResponse response = JsonUtility.FromJson<AuthResponse>(result.body);
+        if (response == null || string.IsNullOrEmpty(response.idToken) ||
+            string.IsNullOrEmpty(response.refreshToken) || string.IsNullOrEmpty(response.localId))
+        {
+            lastAuthenticationFailure = "Firebase anonymous sign-in returned HTTP " + result.code +
+                " but its success response did not contain the expected identity tokens and user ID.";
+            return false;
+        }
+
         ApplyAuthResponse(response, false);
-        return !string.IsNullOrEmpty(refreshToken) && !string.IsNullOrEmpty(userId);
+        return true;
     }
 
     async Task<bool> RefreshIdentityAsync()
     {
+        lastAuthenticationFailure = null;
         string body = "grant_type=refresh_token&refresh_token=" + UnityWebRequest.EscapeURL(refreshToken);
         HttpResult result = await SendFormAsync(AuthRefreshUrl + UnityWebRequest.EscapeURL(config.webApiKey), body);
-        if (!result.Success) return false;
+        if (!result.Success)
+        {
+            lastAuthenticationFailure = "Firebase guest-token refresh failed: " + DescribeFirebaseFailure(result);
+            return false;
+        }
         AuthResponse response = JsonUtility.FromJson<AuthResponse>(result.body);
         ApplyAuthResponse(response, true);
         return !string.IsNullOrEmpty(idToken) && !string.IsNullOrEmpty(refreshToken);
@@ -513,6 +562,37 @@ public sealed class AOTCloudProfileService : MonoBehaviour
             error = request.result == UnityWebRequest.Result.ConnectionError || request.result == UnityWebRequest.Result.DataProcessingError
                 ? request.error : string.Empty
         };
+    }
+
+    static string DescribeFirebaseFailure(HttpResult result)
+    {
+        FirebaseRestError firebaseError = null;
+        if (!string.IsNullOrEmpty(result.body))
+        {
+            try
+            {
+                FirebaseErrorEnvelope envelope = JsonUtility.FromJson<FirebaseErrorEnvelope>(result.body);
+                if (envelope != null) firebaseError = envelope.error;
+            }
+            catch (Exception) { /* Keep the transport/status details if Firebase returned non-JSON. */ }
+        }
+
+        StringBuilder description = new StringBuilder();
+        description.Append(result.code > 0 ? "HTTP " + result.code : "No HTTP response");
+        if (firebaseError != null)
+        {
+            if (firebaseError.code > 0) description.Append("; Firebase error code ").Append(firebaseError.code);
+            string message = firebaseError.message;
+            if (string.IsNullOrEmpty(message) && firebaseError.errors != null)
+                foreach (FirebaseRestErrorItem item in firebaseError.errors)
+                    if (item != null && !string.IsNullOrEmpty(item.message)) { message = item.message; break; }
+            if (!string.IsNullOrEmpty(message)) description.Append(": ").Append(message);
+        }
+        if (!string.IsNullOrEmpty(result.error)) description.Append("; transport error: ").Append(result.error);
+        else if (firebaseError == null ||
+            (string.IsNullOrEmpty(firebaseError.message) && (firebaseError.errors == null || firebaseError.errors.Length == 0)))
+            description.Append("; Firebase returned no readable error message");
+        return description.ToString();
     }
 
     string CommitUrl() => FirestoreUrlForCollection("documents:commit");

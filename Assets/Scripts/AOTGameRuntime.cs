@@ -647,7 +647,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         }
         GUI.Label(new Rect(x + 510f * scale, y + 170f * scale, 90f * scale, 30f * scale), changedSensitivity.ToString("0.0"), bodyStyle);
 
-        GUI.Label(new Rect(x, y + 218f * scale, 250f * scale, 30f * scale), "CONTROLS  /  CLICK TO REBIND", headingStyle);
+        GUI.Label(new Rect(x, y + 218f * scale, 520f * scale, 34f * scale), "CONTROLS  /  CLICK TO REBIND", headingStyle);
         for (int i = 0; i < RebindActions.Length; i++)
         {
             int column = i % 2;

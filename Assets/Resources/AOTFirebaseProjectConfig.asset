@@ -11,6 +11,6 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 173b176fdd6c47b89b49710112a34890, type: 3}
   m_Name: AOTFirebaseProjectConfig
-  m_EditorClassIdentifier:
-  projectId:
-  webApiKey:
+  m_EditorClassIdentifier: 
+  projectId: attack-on-titan-shiganshina
+  webApiKey: AIzaSyCQsTEeXPWaq-QfekIBApoii0EnZaf6TDQ
