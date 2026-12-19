@@ -1,9 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-public enum AOTSoundEvent { SwordSwing, TitanImpact, HookFire, HookRelease, GasRelease, Boost, TitanGrowl, DistrictWind }
-
-/// <summary>Small procedural fallbacks so combat and ODM audio work before sound assets are assigned.</summary>
+/// <summary>Loads the project audio assets and keeps procedural fallbacks for missing clips.</summary>
 public static class AOTAudioSynthesis
 {
     static readonly Dictionary<AOTSoundEvent, AudioClip> Clips = new Dictionary<AOTSoundEvent, AudioClip>();
@@ -12,6 +10,12 @@ public static class AOTAudioSynthesis
     public static AudioClip Get(AOTSoundEvent sound)
     {
         if (Clips.TryGetValue(sound, out AudioClip clip) && clip != null) return clip;
+        AudioClip imported = Resources.Load<AudioClip>("AOTAudio/" + sound);
+        if (imported != null)
+        {
+            Clips[sound] = imported;
+            return imported;
+        }
         clip = Create(sound);
         Clips[sound] = clip;
         return clip;

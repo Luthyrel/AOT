@@ -1,6 +1,10 @@
 using UnityEngine;
 using System;
 
+// Shared audio identifiers live beside the existing ODM controller so projects
+// that refresh this established script immediately can resolve every callsite.
+public enum AOTSoundEvent { SwordSwing, TitanImpact, HookFire, HookRelease, GasRelease, Boost, TitanGrowl, DistrictWind }
+
 [RequireComponent(typeof(CharacterController))]
 public class TitanODMController : MonoBehaviour
 {
