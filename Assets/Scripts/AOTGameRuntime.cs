@@ -27,6 +27,8 @@ public sealed class AOTGameRuntime : MonoBehaviour
     Texture2D darkTexture, panelTexture, buttonTexture, buttonHoverTexture, selectedTexture, goldTexture;
     AudioSource ambienceSource;
     AudioSource musicSource;
+    AudioClip menuOpeningMusic;
+    AudioClip gameplayMusic;
 
     static readonly AOTMissionRank[] Ranks = {
         AOTMissionRank.Easy, AOTMissionRank.Normal, AOTMissionRank.Hard,
@@ -95,6 +97,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             SetupAmbience(false);
+            SetMusicForMenu(true);
             return;
         }
 
@@ -108,6 +111,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             SetupAmbience(scene.name == "ShiganshinaDistrict");
+            SetMusicForMenu(true);
             return;
         }
 
@@ -126,6 +130,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (scene.name == "ShiganshinaDistrict") AOTSupplyStation.EnsureInScene();
         AOTAudioSettings.Apply();
         SetupAmbience(scene.name == "ShiganshinaDistrict");
+        SetMusicForMenu(false);
     }
 
     void SetupAmbience(bool enabledForScene)
@@ -148,15 +153,31 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void SetupMusic()
     {
-        AudioClip clip = Resources.Load<AudioClip>("AOTMusic");
-        if (clip == null) return;
+        gameplayMusic = Resources.Load<AudioClip>("AOTMusic");
+        menuOpeningMusic = Resources.Load<AudioClip>("AOTOpeningMusic");
+        if (gameplayMusic == null && menuOpeningMusic == null) return;
         GameObject sourceObject = new GameObject("AOT Music Channel");
         sourceObject.transform.SetParent(transform, false);
         musicSource = sourceObject.AddComponent<AudioSource>();
-        musicSource.clip = clip;
         musicSource.loop = true;
         musicSource.spatialBlend = 0f;
         musicSource.volume = AOTAudioSettings.Music;
+        SetMusicForMenu(!AOTProgression.MissionActive);
+    }
+
+    void SetMusicForMenu(bool showMenu)
+    {
+        if (musicSource == null) return;
+        AudioClip target = showMenu && menuOpeningMusic != null ? menuOpeningMusic : gameplayMusic;
+        if (target == null) target = menuOpeningMusic;
+        if (target == null) return;
+        if (musicSource.clip == target && musicSource.isPlaying) return;
+
+        musicSource.Stop();
+        musicSource.clip = target;
+        musicSource.loop = true;
+        musicSource.volume = AOTAudioSettings.Music;
+        musicSource.time = 0f;
         musicSource.Play();
     }
 
