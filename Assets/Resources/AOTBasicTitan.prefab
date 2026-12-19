@@ -130,6 +130,15 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: a787e0ea5ee981c469eda7763cafa321, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1265949019982180197}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: a787e0ea5ee981c469eda7763cafa321, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 912345678902001}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: a787e0ea5ee981c469eda7763cafa321, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 912345678902002}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: a787e0ea5ee981c469eda7763cafa321, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 912345678902003}
   m_SourcePrefab: {fileID: 100100000, guid: a787e0ea5ee981c469eda7763cafa321, type: 3}
 --- !u!4 &4028661970072185655 stripped
 Transform:
@@ -242,3 +251,60 @@ Animator:
   m_CorrespondingSourceObject: {fileID: 5866666021909216657, guid: a787e0ea5ee981c469eda7763cafa321, type: 3}
   m_PrefabInstance: {fileID: 3486375221931953372}
   m_PrefabAsset: {fileID: 0}
+--- !u!114 &912345678902001
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4369474718260490637}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  GlobalObjectIdHash: 391005112
+  AlwaysReplicateAsRoot: 0
+  DontDestroyWithOwner: 0
+  AutoObjectParentSync: 1
+--- !u!114 &912345678902002
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4369474718260490637}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e96cb6065543e43c4a752faaa1468eb1, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  SyncPositionX: 1
+  SyncPositionY: 1
+  SyncPositionZ: 1
+  SyncRotAngleX: 1
+  SyncRotAngleY: 1
+  SyncRotAngleZ: 1
+  SyncScaleX: 0
+  SyncScaleY: 0
+  SyncScaleZ: 0
+  PositionThreshold: 0.001
+  RotAngleThreshold: 0.1
+  InLocalSpace: 0
+  Interpolate: 1
+  FixedSendsPerSecond: 30
+--- !u!114 &912345678902003
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4369474718260490637}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 53d40c3a2da54628a21236eb1e3391fc, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  titanHealth: {fileID: 7964642356702525292}
+  titanAi: {fileID: 1642895584979772775}
+

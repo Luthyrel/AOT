@@ -1,0 +1,127 @@
+using Unity.Netcode;
+using UnityEngine;
+
+/// <summary>Host owns Titan simulation and health; all clients render the same state.</summary>
+public sealed class AOTNetworkTitan : NetworkBehaviour
+{
+    public TitanHealth titanHealth;
+    public TitanAI titanAi;
+
+    public readonly NetworkVariable<int> MaxHealth = new();
+    public readonly NetworkVariable<float> Health = new();
+    readonly NetworkVariable<int> animatorState = new();
+
+    Animator titanAnimator;
+    int lastAppliedAnimatorState;
+    ulong lastDamagerClientId = NetworkManager.ServerClientId;
+
+    void Awake()
+    {
+        if (titanHealth == null) titanHealth = GetComponent<TitanHealth>();
+        if (titanAi == null) titanAi = GetComponent<TitanAI>();
+        titanAnimator = GetComponentInChildren<Animator>();
+    }
+
+    public override void OnNetworkSpawn()
+    {
+        if (titanHealth == null) titanHealth = GetComponent<TitanHealth>();
+        if (titanAi == null) titanAi = GetComponent<TitanAI>();
+        if (titanAnimator == null) titanAnimator = GetComponentInChildren<Animator>();
+
+        if (IsServer && titanHealth != null)
+        {
+            MaxHealth.Value = titanHealth.maxHealth;
+            Health.Value = titanHealth.CurrentHealth;
+        }
+        if (titanHealth != null)
+        {
+            titanHealth.SetNetworkAuthority(true);
+            if (!IsServer)
+            {
+                titanHealth.SetNetworkMaximumHealth(MaxHealth.Value);
+                titanHealth.SetReplicatedHealth(Health.Value);
+            }
+            MaxHealth.OnValueChanged += OnMaxHealthChanged;
+            Health.OnValueChanged += OnHealthChanged;
+        }
+        if (titanAi != null) titanAi.SetNetworkAuthority(IsServer);
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        MaxHealth.OnValueChanged -= OnMaxHealthChanged;
+        Health.OnValueChanged -= OnHealthChanged;
+        TitanODMController[] controllers = FindObjectsByType<TitanODMController>();
+        foreach (TitanODMController controller in controllers)
+            if (controller != null) controller.ReleaseHooksOnTarget(transform);
+    }
+
+    void Update()
+    {
+        if (IsServer)
+        {
+            if (titanAnimator != null && titanAnimator.isActiveAndEnabled)
+            {
+                int state = titanAnimator.GetCurrentAnimatorStateInfo(0).fullPathHash;
+                if (state != animatorState.Value) animatorState.Value = state;
+            }
+            return;
+        }
+
+        if (titanAnimator != null && animatorState.Value != 0 && animatorState.Value != lastAppliedAnimatorState)
+        {
+            lastAppliedAnimatorState = animatorState.Value;
+            titanAnimator.Play(lastAppliedAnimatorState, 0, 0f);
+        }
+    }
+
+    void OnHealthChanged(float oldValue, float newValue)
+    {
+        if (titanHealth != null) titanHealth.SetReplicatedHealth(newValue);
+    }
+
+    void OnMaxHealthChanged(int oldValue, int newValue)
+    {
+        if (titanHealth == null) return;
+        titanHealth.SetNetworkMaximumHealth(newValue);
+        titanHealth.SetReplicatedHealth(Health.Value);
+    }
+
+    public void RequestDamage(float damage)
+    {
+        if (damage <= 0f) return;
+        if (IsServer) ApplyDamageOnServer(damage, NetworkManager.ServerClientId);
+        else RequestDamageServerRpc(damage);
+    }
+
+    [ServerRpc]
+    void RequestDamageServerRpc(float damage, ServerRpcParams rpcParams = default)
+    {
+        // Friend-group co-op only: clamp requests and require the source to be near the Titan.
+        ulong clientId = rpcParams.Receive.SenderClientId;
+        if (!NetworkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) ||
+            client.PlayerObject == null || Vector3.Distance(client.PlayerObject.transform.position, transform.position) > 9f)
+            return;
+        ApplyDamageOnServer(damage, clientId);
+    }
+
+    void ApplyDamageOnServer(float damage, ulong attackerId)
+    {
+        if (!IsServer || titanHealth == null || titanHealth.IsDead) return;
+        lastDamagerClientId = attackerId;
+        titanHealth.ApplyNetworkDamage(Mathf.Clamp(damage, 0f, 10000f));
+        Health.Value = titanHealth.CurrentHealth;
+        if (titanHealth.IsDead) HandleDeathOnServer();
+    }
+
+    void HandleDeathOnServer()
+    {
+        if (!IsServer) return;
+        AOTMultiplayer.RecordPartyTitanKilled(lastDamagerClientId);
+
+        if (NetworkObject != null && NetworkObject.IsSpawned)
+            NetworkObject.Despawn(true);
+        else
+            Destroy(gameObject);
+    }
+}

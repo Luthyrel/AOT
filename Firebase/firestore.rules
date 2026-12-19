@@ -1,0 +1,115 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function owns(playerId) {
+      return signedIn() && request.auth.uid == playerId;
+    }
+
+    function validNickname(value) {
+      return value is string && value.matches('^[A-Za-z0-9_]{3,16}$');
+    }
+
+    function ownsNicknameClaim(value) {
+      return validNickname(value)
+        && existsAfter(/databases/$(database)/documents/nicknames/$(value.lower()))
+        && getAfter(/databases/$(database)/documents/nicknames/$(value.lower())).data.uid == request.auth.uid;
+    }
+
+    function boundedNondecreasing(field, perReportLimit) {
+      let before = resource.data.get(field, 0);
+      let after = request.resource.data.get(field, 0);
+      return before is int && after is int
+        && after >= before
+        && after - before <= perReportLimit;
+    }
+
+    function matchesOwnedReport(reportKey) {
+      let reportPath = /databases/$(database)/documents/missionReports/$(reportKey);
+      return !exists(reportPath)
+          && existsAfter(reportPath)
+          && getAfter(reportPath).data.uid == request.auth.uid
+          && getAfter(reportPath).data.reportKey == reportKey
+          && request.resource.data.get('totalTitanKills', 0) - resource.data.get('totalTitanKills', 0) == getAfter(reportPath).data.kills
+          && request.resource.data.get('totalOdmDamage', 0) - resource.data.get('totalOdmDamage', 0) == getAfter(reportPath).data.damage
+          && request.resource.data.get('missionCompletes', 0) - resource.data.get('missionCompletes', 0) == getAfter(reportPath).data.completes
+          && request.resource.data.get('bestKillStreak', 0) == (getAfter(reportPath).data.bestStreak > resource.data.get('bestKillStreak', 0)
+            ? getAfter(reportPath).data.bestStreak : resource.data.get('bestKillStreak', 0));
+    }
+
+    function statsMatchOwnedReport() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let touchesStats = changed.hasAny([
+        'totalTitanKills', 'totalOdmDamage', 'missionCompletes', 'bestKillStreak'
+      ]);
+      let touchesReceipt = changed.hasAny(['lastReportKey']);
+      let reportKey = request.resource.data.get('lastReportKey', '');
+      return (!touchesStats && !touchesReceipt)
+        || (touchesReceipt && reportKey is string
+          && reportKey.matches('^[A-Za-z0-9_-]{40,80}$')
+          && matchesOwnedReport(reportKey));
+    }
+
+    match /nicknames/{nameKey} {
+      // Names are public so the online leaderboard can show them.
+      allow get, list: if signedIn();
+
+      // Claim creation is create-only. Firestore applies the whole commit atomically;
+      // currentDocument.exists=false lets exactly one simultaneous claim succeed.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'nickname'])
+        && request.resource.data.keys().hasAll(['uid', 'nickname'])
+        && request.resource.data.uid == request.auth.uid
+        && validNickname(request.resource.data.nickname)
+        && nameKey == request.resource.data.nickname.lower();
+
+      // A claimed name is never released, including after a rename, so names cannot
+      // silently become available to a different account later.
+      allow update, delete: if false;
+    }
+
+    match /players/{playerId} {
+      // Read-only across signed-in players for the actual online boards.
+      allow get, list: if signedIn();
+
+      allow create: if owns(playerId)
+        && request.resource.data.keys().hasOnly(['nickname'])
+        && ownsNicknameClaim(request.resource.data.nickname);
+
+      allow update: if owns(playerId)
+        && request.resource.data.keys().hasOnly([
+          'nickname', 'totalTitanKills', 'totalOdmDamage', 'missionCompletes', 'bestKillStreak', 'lastReportKey'
+        ])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['nickname'])
+            || ownsNicknameClaim(request.resource.data.nickname))
+        && statsMatchOwnedReport()
+        && boundedNondecreasing('totalTitanKills', 38)
+        && boundedNondecreasing('totalOdmDamage', 500)
+        && boundedNondecreasing('missionCompletes', 1)
+        && boundedNondecreasing('bestKillStreak', 38);
+
+      allow delete: if false;
+    }
+
+    match /missionReports/{reportKey} {
+      // Private idempotency receipts. One authenticated account may create a bounded
+      // report once; clients cannot edit or remove reports after submission.
+      allow get: if signedIn() && resource.data.uid == request.auth.uid;
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'reportKey', 'runId', 'kills', 'damage', 'completes', 'bestStreak'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.reportKey == reportKey
+        && reportKey.matches('^[A-Za-z0-9_-]{40,80}$')
+        && request.resource.data.runId is string
+        && request.resource.data.kills is int && request.resource.data.kills >= 0 && request.resource.data.kills <= 38
+        && request.resource.data.damage is int && request.resource.data.damage >= 0 && request.resource.data.damage <= 500
+        && request.resource.data.completes is int && request.resource.data.completes >= 0 && request.resource.data.completes <= 1
+        && request.resource.data.bestStreak is int && request.resource.data.bestStreak >= 0 && request.resource.data.bestStreak <= 38;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -22,7 +22,12 @@ public static class AOTProgression
 
     public static AOTMissionRank SelectedMission { get; private set; }
     public static int MissionTitanKills { get; private set; }
+    public static int MissionPersonalTitanKills { get; private set; }
     public static int MissionDamageTaken { get; private set; }
+    public static int MissionOdmDamage { get; private set; }
+    public static int CurrentKillStreak { get; private set; }
+    public static int MissionBestKillStreak { get; private set; }
+    public static string MissionCloudReportId { get; private set; }
     public static float MissionElapsed { get; private set; }
     public static int MissionTitanTarget { get; private set; }
     public static int MissionSuppliesRemaining { get; private set; }
@@ -35,7 +40,12 @@ public static class AOTProgression
     static void ResetTransientMissionState()
     {
         MissionTitanKills = 0;
+        MissionPersonalTitanKills = 0;
         MissionDamageTaken = 0;
+        MissionOdmDamage = 0;
+        CurrentKillStreak = 0;
+        MissionBestKillStreak = 0;
+        MissionCloudReportId = string.Empty;
         MissionElapsed = 0f;
         MissionTitanTarget = 0;
         MissionSuppliesRemaining = 0;
@@ -77,22 +87,42 @@ public static class AOTProgression
 
     public static bool IsMissionUnlocked(AOTMissionRank rank) => GetOverallGrade() >= GetRequiredGrade(rank);
     public static float GetDamageMultiplier() => 1f + GetGrade(AOTGearStat.ODMdamage) * 0.08f;
+    public static float GetTitanNapeDamage(int baseDamage)
+    {
+        float damageScale = Mathf.Max(1, baseDamage);
+        if (!MissionActive)
+            return Mathf.Max(1, Mathf.RoundToInt(baseDamage * GetDamageMultiplier()));
+
+        int titanHealth = GetTitanHealth(SelectedMission);
+        if (SelectedMission == AOTMissionRank.Easy)
+            return titanHealth * damageScale;
+
+        int requiredDamageGrade = GetRequiredGrade(SelectedMission);
+        int damageGrade = GetGrade(AOTGearStat.ODMdamage);
+        float requiredHitsForExactNape = damageGrade > requiredDamageGrade ? 1f : 2f;
+        return titanHealth / requiredHitsForExactNape * damageScale;
+    }
     public static float GetHookRangeMultiplier() => 1f + GetGrade(AOTGearStat.ODMrange) * 0.06f;
     public static float GetGasCapacityMultiplier() => 1f + GetGrade(AOTGearStat.ODMgas) * 0.05f;
-    public static int GetBladeDurability() => 6 + GetGrade(AOTGearStat.BladeDurability) * 2;
+    public static int GetBladeDurability() => 9 + GetGrade(AOTGearStat.BladeDurability) * 2;
     public static float GetBoostGasCoefficient() => Mathf.Lerp(0.02f, 0.01f, GetOverallGrade() / (float)HighestGrade);
 
     public static void BeginMission(AOTMissionRank rank)
     {
         SelectedMission = rank;
         MissionTitanKills = 0;
+        MissionPersonalTitanKills = 0;
         MissionDamageTaken = 0;
+        MissionOdmDamage = 0;
+        CurrentKillStreak = 0;
+        MissionBestKillStreak = 0;
         MissionElapsed = 0f;
         MissionTitanTarget = GetTitanCount(rank);
         MissionSuppliesRemaining = GetSupplyCount(rank);
         MissionReloadsRemaining = 3;
         MissionBladeUsesRemaining = GetBladeDurability();
         MissionActive = true;
+        MissionCloudReportId = System.Guid.NewGuid().ToString("N");
         PlayerPrefs.SetInt("AOT_SelectedMission", (int)rank);
         PlayerPrefs.Save();
         PlayerPrefs.SetInt("AOT_MissionsStarted", PlayerPrefs.GetInt("AOT_MissionsStarted") + 1);
@@ -103,7 +133,12 @@ public static class AOTProgression
     {
         MissionActive = false;
         MissionTitanKills = 0;
+        MissionPersonalTitanKills = 0;
         MissionDamageTaken = 0;
+        MissionOdmDamage = 0;
+        CurrentKillStreak = 0;
+        MissionBestKillStreak = 0;
+        MissionCloudReportId = string.Empty;
         MissionElapsed = 0f;
         MissionTitanTarget = 0;
         MissionSuppliesRemaining = 0;
@@ -123,14 +158,56 @@ public static class AOTProgression
 
     public static void RecordTitanKilled()
     {
-        if (MissionActive) MissionTitanKills++;
+        if (MissionActive)
+        {
+            MissionTitanKills++;
+            MissionPersonalTitanKills++;
+            CurrentKillStreak++;
+            MissionBestKillStreak = Mathf.Max(MissionBestKillStreak, CurrentKillStreak);
+        }
         PlayerPrefs.SetInt("AOT_TotalTitanKills", PlayerPrefs.GetInt("AOT_TotalTitanKills") + 1);
         PlayerPrefs.Save();
+    }
+
+    public static void RecordMultiplayerPersonalKill()
+    {
+        if (MissionActive)
+        {
+            MissionPersonalTitanKills++;
+            CurrentKillStreak++;
+            MissionBestKillStreak = Mathf.Max(MissionBestKillStreak, CurrentKillStreak);
+        }
+        PlayerPrefs.SetInt("AOT_TotalTitanKills", PlayerPrefs.GetInt("AOT_TotalTitanKills") + 1);
+        PlayerPrefs.Save();
+    }
+
+    public static void SetMultiplayerPartyKills(int kills)
+    {
+        if (MissionActive)
+            MissionTitanKills = Mathf.Max(0, kills);
+    }
+
+    public static void SetMultiplayerPlayerStats(int kills, int streak, int lastDeathStreak)
+    {
+        if (!MissionActive) return;
+        MissionPersonalTitanKills = Mathf.Max(0, kills);
+        CurrentKillStreak = Mathf.Max(0, streak);
+        MissionBestKillStreak = Mathf.Max(MissionBestKillStreak, Mathf.Max(CurrentKillStreak, lastDeathStreak));
+    }
+
+    public static void RecordOdmDamage(int amount)
+    {
+        if (MissionActive) MissionOdmDamage += Mathf.Max(0, amount);
     }
 
     public static void RecordPlayerDamage(int amount)
     {
         if (MissionActive) MissionDamageTaken += Mathf.Max(0, amount);
+    }
+
+    public static void RecordPlayerDeath()
+    {
+        CurrentKillStreak = 0;
     }
 
     public static bool TryUseStationSupply()
@@ -177,7 +254,7 @@ public static class AOTProgression
             PlayerPrefs.GetInt(success ? "AOT_MissionsCompleted" : "AOT_MissionsFailed") + 1);
         PlayerPrefs.SetFloat("AOT_TotalPlaySeconds", PlayerPrefs.GetFloat("AOT_TotalPlaySeconds") + MissionElapsed);
         PlayerPrefs.SetInt("AOT_LastReward", reward);
-        PlayerPrefs.SetInt("AOT_LastKills", MissionTitanKills);
+        PlayerPrefs.SetInt("AOT_LastKills", MissionPersonalTitanKills);
         PlayerPrefs.SetInt("AOT_LastDamage", MissionDamageTaken);
         PlayerPrefs.SetFloat("AOT_LastMissionSeconds", MissionElapsed);
         PlayerPrefs.SetInt("AOT_LastMissionRank", (int)SelectedMission);

@@ -16,7 +16,8 @@ public class TitanCombat : MonoBehaviour
     public int napeDamage = 1;
     [Min(0.02f)] public float bladeContactRadius = 0.12f;
     [Min(0.05f)] public float napeStrikeRadius = 0.35f;
-    [Min(0f)] public float napeBelowCenter = 0.45f;
+    [Min(0.02f)] public float napeCoreRadius = 0.12f;
+    [Min(0f)] public float napeBelowCenter = 0.6f;
     [Min(0f)] public float napeAboveCenter = 0.18f;
 
     [Header("Audio (optional clips; generated fallback used when empty)")]
@@ -38,6 +39,7 @@ public class TitanCombat : MonoBehaviour
     private bool hasPreviousBladeSample;
     private bool bladeUseConsumedThisSwing;
     private bool damageAppliedThisSwing;
+    private TitanHealth[] titanTargets;
 
     private sealed class BladeProbe
     {
@@ -69,6 +71,7 @@ public class TitanCombat : MonoBehaviour
         hasPreviousBladeSample = false;
         bladeUseConsumedThisSwing = false;
         damageAppliedThisSwing = false;
+        titanTargets = FindObjectsByType<TitanHealth>();
     }
 
     /// <summary>
@@ -82,14 +85,19 @@ public class TitanCombat : MonoBehaviour
 
         int bladeCount = UpdateBladeSegments();
         if (bladeCount == 0) return false;
+        if (titanTargets == null)
+            titanTargets = FindObjectsByType<TitanHealth>();
 
         TitanHealth contactedTitan = null;
-        float closestContactDistance = float.MaxValue;
         TitanHealth napeTarget = null;
         float closestNapeDistance = float.MaxValue;
+        float napeDamageScale = 0f;
         float contactRadius = Mathf.Max(0.02f, bladeContactRadius);
         float napeRadius = Mathf.Max(0.05f, napeStrikeRadius);
-        float napeRadiusSqr = (napeRadius + contactRadius) * (napeRadius + contactRadius);
+        float expandedNapeRadius = napeRadius + contactRadius;
+        float napeRadiusSqr = expandedNapeRadius * expandedNapeRadius;
+        float expandedCoreRadius = Mathf.Max(0.02f, napeCoreRadius) + contactRadius;
+        float coreRadiusSqr = expandedCoreRadius * expandedCoreRadius;
         float rearDotLimit = -Mathf.Cos(backAngle * Mathf.Deg2Rad);
 
         for (int bladeIndex = 0; bladeIndex < bladeCount; bladeIndex++)
@@ -118,13 +126,17 @@ public class TitanCombat : MonoBehaviour
                     Vector3 bladeMidpoint = (bladeStart + bladeTip) * 0.5f;
                     Vector3 closestPoint = contact.ClosestPoint(bladeMidpoint);
                     if (IsOccludedByWorld(titan, bladeMidpoint, closestPoint)) continue;
+                    contactedTitan = titan;
+                }
 
-                    float contactDistance = (closestPoint - transform.position).sqrMagnitude;
-                    if (contactDistance < closestContactDistance)
-                    {
-                        closestContactDistance = contactDistance;
-                        contactedTitan = titan;
-                    }
+                // The Titan prefab has only a root capsule collider. It does not
+                // reach the animated neck, so nape damage is checked directly
+                // against the current animated neck target instead of requiring
+                // that unrelated body collider to overlap the blade.
+                for (int titanIndex = 0; titanTargets != null && titanIndex < titanTargets.Length; titanIndex++)
+                {
+                    TitanHealth titan = titanTargets[titanIndex];
+                    if (titan == null || titan.IsDead) continue;
 
                     Vector3 toPlayer = transform.position - titan.transform.position;
                     toPlayer.y = 0f;
@@ -133,34 +145,37 @@ public class TitanCombat : MonoBehaviour
                     if (toPlayer.sqrMagnitude < 0.001f || titanForward.sqrMagnitude < 0.001f) continue;
                     if (Vector3.Dot(titanForward.normalized, toPlayer.normalized) > rearDotLimit) continue;
 
-                    Vector3 napePosition = titan.NapeWorldPosition;
-                    Vector3 napeHeadward = titan.NapeHeadwardDirection;
-                    Vector3 napeLow = napePosition - napeHeadward * napeBelowCenter;
-                    Vector3 napeHigh = napePosition + napeHeadward * napeAboveCenter;
-                    float closestNapePointDistance = float.MaxValue;
+                    Vector3 exactNape = titan.NapeWorldPosition;
+                    Vector3 headward = titan.NapeHeadwardDirection;
+                    Vector3 zoneLow = exactNape - headward * napeBelowCenter;
+                    Vector3 zoneHigh = exactNape + headward * napeAboveCenter;
                     Vector3 bladePoint = bladeStart;
-                    Vector3 targetPoint = napePosition;
-                    // Sweep along the neck capsule so hits just below the nape are
-                    // accepted while shoulders and the upper back remain outside it.
-                    for (int napeStep = 0; napeStep <= 4; napeStep++)
+                    Vector3 targetPoint = exactNape;
+                    float zoneDistanceSqr = float.MaxValue;
+                    for (int napeStep = 0; napeStep <= 8; napeStep++)
                     {
-                        Vector3 axisPoint = Vector3.Lerp(napeLow, napeHigh, napeStep * 0.25f);
+                        Vector3 axisPoint = Vector3.Lerp(zoneLow, zoneHigh, napeStep / 8f);
                         Vector3 bladeAxisPoint = ClosestPointOnSegment(axisPoint, bladeStart, bladeTip);
                         float distanceSqr = (axisPoint - bladeAxisPoint).sqrMagnitude;
-                        if (distanceSqr >= closestNapePointDistance) continue;
-                        closestNapePointDistance = distanceSqr;
-                        bladePoint = bladeAxisPoint;
-                        targetPoint = axisPoint;
+                        if (distanceSqr < zoneDistanceSqr)
+                        {
+                            zoneDistanceSqr = distanceSqr;
+                            bladePoint = bladeAxisPoint;
+                            targetPoint = axisPoint;
+                        }
                     }
 
-                    if (closestNapePointDistance > napeRadiusSqr) continue;
-                    if (IsOccludedByWorld(titan, bladePoint, targetPoint)) continue;
+                    if (zoneDistanceSqr > napeRadiusSqr ||
+                        IsOccludedByWorld(titan, bladePoint, targetPoint)) continue;
 
-                    float distance = (napePosition - transform.position).sqrMagnitude;
-                    if (distance < closestNapeDistance)
+                    Vector3 exactBladePoint = ClosestPointOnSegment(exactNape, bladeStart, bladeTip);
+                    float exactDistanceSqr = (exactNape - exactBladePoint).sqrMagnitude;
+                    float damageScale = exactDistanceSqr <= coreRadiusSqr ? 1f : 0.5f;
+                    if (zoneDistanceSqr < closestNapeDistance)
                     {
-                        closestNapeDistance = distance;
+                        closestNapeDistance = zoneDistanceSqr;
                         napeTarget = titan;
+                        napeDamageScale = damageScale;
                     }
                 }
             }
@@ -175,7 +190,7 @@ public class TitanCombat : MonoBehaviour
         }
         hasPreviousBladeSample = true;
 
-        if (contactedTitan == null) return false;
+        if (contactedTitan == null && napeTarget == null) return false;
         if (!bladeUseConsumedThisSwing)
         {
             if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0) return false;
@@ -185,8 +200,10 @@ public class TitanCombat : MonoBehaviour
 
         if (napeTarget == null) return false;
 
-        int damage = Mathf.Max(1, Mathf.RoundToInt(napeDamage * AOTProgression.GetDamageMultiplier()));
+        float damage = AOTProgression.GetTitanNapeDamage(napeDamage) * napeDamageScale;
+        int appliedDamage = Mathf.CeilToInt(Mathf.Min(damage, napeTarget.CurrentHealth));
         napeTarget.TakeDamage(damage);
+        AOTProgression.RecordOdmDamage(appliedDamage);
         damageAppliedThisSwing = true;
         PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
         return true;

@@ -60,6 +60,7 @@ public class TitanODMController : MonoBehaviour
     [Header("ODM Visuals")]
     public Transform leftHookOrigin;
     public Transform rightHookOrigin;
+    [Min(0f)] public float hookReleaseCooldown = 0.25f;
 
     [Header("Cable")]
     public float cableWidth = 0.035f;
@@ -82,6 +83,8 @@ public class TitanODMController : MonoBehaviour
     private Vector3 leftLocalPoint;
     private Vector3 rightLocalPoint;
     private Vector3 odmVelocity;
+    private float leftHookNextFireTime;
+    private float rightHookNextFireTime;
 
     private float lastSPressTime = -1f;
     private float lastAPressTime = -1f;
@@ -317,6 +320,14 @@ public class TitanODMController : MonoBehaviour
             return;
         }
 
+        if (playerController != null && playerController.IsStationReloading)
+        {
+            SuspendForStationReload();
+            UpdateCables();
+            UpdateGasFlowAudio();
+            return;
+        }
+
         if (playerCamera == null)
         {
             gasFlowRequested = false;
@@ -476,6 +487,8 @@ public class TitanODMController : MonoBehaviour
     {
         if ((isLeft && leftHookActive) || (!isLeft && rightHookActive))
             return;
+        if (Time.time < (isLeft ? leftHookNextFireTime : rightHookNextFireTime))
+            return;
         if (CurrentGas <= 0f || playerCamera == null) return;
         // Only play launch/gas audio after a valid surface has actually caught the hook.
         if (!TryFindHookTarget(out RaycastHit hit)) return;
@@ -510,6 +523,29 @@ public class TitanODMController : MonoBehaviour
         return isLeft ? leftHookPoint : rightHookPoint;
     }
 
+    public void GetNetworkCableState(out bool hasLeft, out Vector3 leftEnd, out bool hasRight, out Vector3 rightEnd)
+    {
+        hasLeft = leftHookActive;
+        leftEnd = hasLeft ? GetHookPosition(true) : Vector3.zero;
+        hasRight = rightHookActive;
+        rightEnd = hasRight ? GetHookPosition(false) : Vector3.zero;
+    }
+
+    public void SetRemoteCableVisual(bool hasLeft, Vector3 leftEnd, bool hasRight, Vector3 rightEnd)
+    {
+        SetRemoteCable(leftCable, hasLeft, GetOrigin(true), leftEnd);
+        SetRemoteCable(rightCable, hasRight, GetOrigin(false), rightEnd);
+    }
+
+    static void SetRemoteCable(LineRenderer cable, bool active, Vector3 origin, Vector3 end)
+    {
+        if (cable == null) return;
+        cable.enabled = active;
+        if (!active) return;
+        cable.SetPosition(0, origin);
+        cable.SetPosition(1, end);
+    }
+
     Vector3 GetJumpAnchor()
     {
         if (leftHookActive && rightHookActive)
@@ -532,7 +568,13 @@ public class TitanODMController : MonoBehaviour
             rightHookTarget = null;
         }
 
-        if (hadHook) PlayODMOneShot(hookReleaseClip, AOTSoundEvent.HookRelease, 0.35f);
+        if (hadHook)
+        {
+            float nextFireTime = Time.time + Mathf.Max(0f, hookReleaseCooldown);
+            if (isLeft) leftHookNextFireTime = nextFireTime;
+            else rightHookNextFireTime = nextFireTime;
+            PlayODMOneShot(hookReleaseClip, AOTSoundEvent.HookRelease, 0.35f);
+        }
 
         if (!IsGrappling && backJumpTimer <= 0f && forwardBoostTimer <= 0f && sideJumpTimer <= 0f)
         {
@@ -781,8 +823,8 @@ public class TitanODMController : MonoBehaviour
         leftHookAvailable = rightHookAvailable = false;
         rightHookTargetDistance = 0f;
         if (CurrentGas <= 0f || !TryFindHookTarget(out RaycastHit hit)) return;
-        leftHookAvailable = !leftHookActive;
-        rightHookAvailable = !rightHookActive;
+        leftHookAvailable = !leftHookActive && Time.time >= leftHookNextFireTime;
+        rightHookAvailable = !rightHookActive && Time.time >= rightHookNextFireTime;
         rightHookTargetDistance = hit.distance;
     }
 
@@ -815,6 +857,17 @@ public class TitanODMController : MonoBehaviour
         backJumpTimer = forwardBoostTimer = sideJumpTimer = 0f;
         odmVelocity = Vector3.zero;
         IsBoosting = false;
+    }
+
+    public void SuspendForStationReload()
+    {
+        StopAllODM();
+        if (mobileControls != null)
+        {
+            mobileControls.ConsumeLeftHookPressed();
+            mobileControls.ConsumeRightHookPressed();
+            mobileControls.ConsumeJumpPressed();
+        }
     }
 
     void UpdateGasFlowAudio()

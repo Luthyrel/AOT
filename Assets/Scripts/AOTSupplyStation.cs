@@ -65,29 +65,45 @@ public sealed class AOTSupplyStation : MonoBehaviour
 
     public static bool IsAnyInRange(Transform player)
     {
-        if (player == null) return false;
-        for (int i = 0; i < Stations.Count; i++)
-        {
-            AOTSupplyStation station = Stations[i];
-            if (station != null && (station.transform.position - player.position).sqrMagnitude <= station.interactionRadius * station.interactionRadius)
-                return true;
-        }
-        return false;
+        return FindNearbyStation(player) != null;
     }
 
+    public static bool CanBeginReload(TitanPlayerController player)
+    {
+        return player != null && AOTProgression.MissionActive &&
+               AOTProgression.MissionSuppliesRemaining > 0 && FindNearbyStation(player.transform) != null;
+    }
+
+    public static bool CompleteReload(TitanPlayerController player, TitanODMController odm)
+    {
+        if (player == null || odm == null || !AOTProgression.MissionActive) return false;
+        AOTSupplyStation station = FindNearbyStation(player.transform);
+        if (station == null || !AOTProgression.RefillAtStation()) return false;
+        odm.RefillGas();
+        return true;
+    }
+
+    // Kept for existing call sites; station interaction now uses the timed flow above.
     public static bool TryUseNearby(TitanPlayerController player, TitanODMController odm)
     {
         if (player == null || odm == null || !AOTProgression.MissionActive) return false;
+        AOTSupplyStation station = FindNearbyStation(player.transform);
+        if (station == null || !AOTProgression.RefillAtStation()) return false;
+        odm.RefillGas();
+        return true;
+    }
+
+    static AOTSupplyStation FindNearbyStation(Transform player)
+    {
+        if (player == null) return null;
         for (int i = 0; i < Stations.Count; i++)
         {
             AOTSupplyStation station = Stations[i];
             if (station == null || (station.transform.position - player.transform.position).sqrMagnitude > station.interactionRadius * station.interactionRadius)
                 continue;
-            if (!AOTProgression.RefillAtStation()) return false;
-            odm.RefillGas();
-            return true;
+            return station;
         }
-        return false;
+        return null;
     }
 
     static GameObject CreatePrimitive(Transform parent, PrimitiveType type, string objectName, Vector3 position, Vector3 scale, Material material)

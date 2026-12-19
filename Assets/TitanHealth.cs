@@ -16,7 +16,7 @@ public class TitanHealth : MonoBehaviour
     public float barWidth = 1.5f;
     public Vector3 barOffset = new Vector3(0f, 0.5f, 0f);
 
-    private int currentHealth;
+    private float currentHealth;
     private Canvas healthCanvas;
     private Image healthFill;
     private Camera mainCamera;
@@ -33,8 +33,12 @@ public class TitanHealth : MonoBehaviour
     private bool deathHandled;
     private Transform neckBone;
     private Transform headBone;
+    private Vector3 napeAnchorLocalPosition;
+    private Vector3 initialNeckLocalPosition;
+    private bool hasNapeAnchor;
+    private bool networkManaged;
 
-    public int CurrentHealth => currentHealth;
+    public int CurrentHealth => Mathf.CeilToInt(currentHealth);
     public bool IsDead => deathHandled || currentHealth <= 0;
     public Vector3 NapeHeadwardDirection
     {
@@ -52,6 +56,14 @@ public class TitanHealth : MonoBehaviour
     {
         get
         {
+            if (hasNapeAnchor)
+            {
+                Vector3 animatedOffset = neckBone != null
+                    ? transform.InverseTransformPoint(neckBone.position) - initialNeckLocalPosition
+                    : Vector3.zero;
+                return transform.TransformPoint(napeAnchorLocalPosition + animatedOffset);
+            }
+
             if (neckBone != null)
                 return neckBone.position + NapeHeadwardDirection * napeHeadwardOffset -
                        transform.forward * napeBackOffset;
@@ -75,6 +87,13 @@ public class TitanHealth : MonoBehaviour
         {
             neckBone = animator.GetBoneTransform(HumanBodyBones.Neck);
             headBone = animator.GetBoneTransform(HumanBodyBones.Head);
+        }
+        if (napePoint != null)
+        {
+            hasNapeAnchor = true;
+            napeAnchorLocalPosition = transform.InverseTransformPoint(napePoint.position);
+            if (neckBone != null)
+                initialNeckLocalPosition = transform.InverseTransformPoint(neckBone.position);
         }
 
         mainCamera = Camera.main;
@@ -165,21 +184,60 @@ public class TitanHealth : MonoBehaviour
         fillRect.offsetMax = new Vector2(-0.02f, -0.02f);
     }
 
-    public void TakeDamage(int damage)
+    public void TakeDamage(int damage) => TakeDamage((float)damage);
+
+    public void TakeDamage(float damage)
+    {
+        AOTNetworkTitan networkTitan = GetComponent<AOTNetworkTitan>();
+        if (networkManaged && networkTitan != null && networkTitan.IsSpawned)
+        {
+            networkTitan.RequestDamage(damage);
+            return;
+        }
+
+        ApplyDamage(damage, false);
+    }
+
+    public void SetNetworkAuthority(bool enabled)
+    {
+        networkManaged = enabled;
+    }
+
+    public void SetNetworkMaximumHealth(int value)
+    {
+        maxHealth = Mathf.Max(1, value);
+        currentHealth = Mathf.Clamp(currentHealth, 0f, maxHealth);
+        UpdateHealthBar();
+    }
+
+    public void SetReplicatedHealth(float health)
+    {
+        currentHealth = Mathf.Clamp(health, 0f, maxHealth);
+        if (currentHealth <= 0f) deathHandled = true;
+        UpdateHealthBar();
+    }
+
+    public void ApplyNetworkDamage(float damage)
+    {
+        ApplyDamage(damage, true);
+    }
+
+    void ApplyDamage(float damage, bool networkDamage)
     {
         if (currentHealth <= 0 || damage <= 0)
             return;
 
-        currentHealth = Mathf.Max(0, currentHealth - damage);
+        currentHealth = Mathf.Max(0f, currentHealth - damage);
         FlashRed();
 
-        Debug.Log("Titan canı: " + currentHealth);
+        Debug.Log("Titan canı: " + currentHealth.ToString("0.##"));
 
         UpdateHealthBar();
 
         if (currentHealth <= 0)
         {
             deathHandled = true;
+            if (networkDamage) return;
             AOTProgression.RecordTitanKilled();
 
             // Titan yok edilmeden önce ona bağlı kancaları bırak.
@@ -257,9 +315,9 @@ public class TitanHealth : MonoBehaviour
             -0.04f
         );
 
-        if (currentHealth >= 3)
+        if (currentHealth >= 3f)
             healthFill.color = Color.green;
-        else if (currentHealth == 2)
+        else if (currentHealth > 1.5f)
             healthFill.color = Color.yellow;
         else
             healthFill.color = Color.red;

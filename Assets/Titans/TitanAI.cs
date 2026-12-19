@@ -55,6 +55,11 @@ public class TitanAI : MonoBehaviour
     private GameObject obstructingHouse;
     private GameObject housePunchTarget;
 
+    public void SetNetworkAuthority(bool serverAuthority)
+    {
+        enabled = serverAuthority;
+    }
+
     void Awake()
     {
         // Give the player time to circle behind a Titan while preserving its chase logic.
@@ -75,16 +80,7 @@ public class TitanAI : MonoBehaviour
 
     void Start()
     {
-        GameObject playerObject = GameObject.Find("Player");
-
-        if (playerObject != null)
-        {
-            player = playerObject.transform;
-            playerController =
-                playerObject.GetComponent<TitanPlayerController>();
-            playerCharacterController =
-                playerObject.GetComponent<CharacterController>();
-        }
+        FindNearestPlayer();
 
         if (animator == null)
             animator = GetComponentInChildren<Animator>();
@@ -94,6 +90,8 @@ public class TitanAI : MonoBehaviour
 
     void Update()
     {
+        if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
+        FindNearestPlayer();
         if (player == null)
         {
             SetWalking(false);
@@ -166,6 +164,25 @@ public class TitanAI : MonoBehaviour
 
             ApplyGravity();
         }
+    }
+
+    void FindNearestPlayer()
+    {
+        TitanPlayerController[] players = FindObjectsByType<TitanPlayerController>();
+        TitanPlayerController nearest = null;
+        float nearestDistance = float.MaxValue;
+        foreach (TitanPlayerController candidate in players)
+        {
+            if (candidate == null || !candidate.gameObject.activeInHierarchy || candidate.isDead) continue;
+            float distance = (candidate.transform.position - transform.position).sqrMagnitude;
+            if (distance >= nearestDistance) continue;
+            nearestDistance = distance;
+            nearest = candidate;
+        }
+
+        playerController = nearest;
+        player = nearest != null ? nearest.transform : null;
+        playerCharacterController = nearest != null ? nearest.GetComponent<CharacterController>() : null;
     }
 
     void ApplyGravity()

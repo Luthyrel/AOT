@@ -1,10 +1,11 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
 /// <summary>Connects the existing Eren, ODM and Titan components to the mission flow.</summary>
 public sealed class AOTGameRuntime : MonoBehaviour
 {
-    enum Page { Main, Missions, Equipment, Settings, Stats, Profile, Results }
+    enum Page { Main, Missions, Party, Equipment, Settings, Stats, Profile, Leaderboards, Results }
     static AOTGameRuntime instance;
     public static bool IsRunning => instance != null;
     public static bool IsMenuOpen => instance != null && instance.menuScene;
@@ -39,6 +40,9 @@ public sealed class AOTGameRuntime : MonoBehaviour
     AudioSource musicSource;
     AudioClip menuOpeningMusic;
     AudioClip gameplayMusic;
+    long missionPresenceStartUnix;
+    bool editingNickname;
+    string nicknameDraft = string.Empty;
 
     static readonly AOTMissionRank[] Ranks = {
         AOTMissionRank.Easy, AOTMissionRank.Normal, AOTMissionRank.Hard,
@@ -64,6 +68,8 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (instance != null && instance != this) { Destroy(gameObject); return; }
         instance = this;
         DontDestroyOnLoad(gameObject);
+        AOTDiscordPresence.EnsureStarted(gameObject);
+        AOTCloudProfileService.EnsureStarted();
         TitanKeybinds.Load();
         AOTProgression.ResumeSavedMissionSelection();
         selectedRank = AOTProgression.SelectedMission;
@@ -94,11 +100,17 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
-        player = FindAnyObjectByType<TitanPlayerController>();
+        player = AOTMultiplayer.IsConnected ? AOTMultiplayer.LocalPlayer : null;
+        if (player == null) player = FindAnyObjectByType<TitanPlayerController>();
+        if (AOTMultiplayer.IsConnected) AOTMultiplayer.HideScenePlayerCopies();
         odm = player != null ? player.odmController : null;
         menuScene = scene.name == "AOTMenu" || player == null;
         sceneReady = player != null;
         resultShown = false;
+        if (AOTProgression.MissionActive)
+            missionPresenceStartUnix = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds() -
+                                       Mathf.FloorToInt(AOTProgression.MissionElapsed);
+        UpdateDiscordPresence();
 
         if (!sceneReady)
         {
@@ -199,6 +211,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void ConfigureTitans(string sceneName)
     {
+        if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
         TitanHealth[] placed = FindObjectsByType<TitanHealth>();
         int targetCount = AOTProgression.MissionTitanTarget;
         int active = 0;
@@ -209,6 +222,11 @@ public sealed class AOTGameRuntime : MonoBehaviour
             if (active >= targetCount) { titan.gameObject.SetActive(false); continue; }
             active++;
             titan.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
+            if (AOTMultiplayer.IsConnected)
+            {
+                Unity.Netcode.NetworkObject networkObject = titan.GetComponent<Unity.Netcode.NetworkObject>();
+                if (networkObject != null && !networkObject.IsSpawned) networkObject.Spawn();
+            }
             TitanAI ai = titan.GetComponent<TitanAI>();
             if (ai != null)
             {
@@ -230,6 +248,11 @@ public sealed class AOTGameRuntime : MonoBehaviour
             if (health != null) health.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
             TitanAI ai = spawned.GetComponent<TitanAI>();
             if (ai != null) ai.moveSpeed = AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission);
+            if (AOTMultiplayer.IsConnected)
+            {
+                Unity.Netcode.NetworkObject networkObject = spawned.GetComponent<Unity.Netcode.NetworkObject>();
+                if (networkObject != null) networkObject.Spawn();
+            }
         }
     }
 
@@ -331,6 +354,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void Update()
     {
+        UpdateDiscordPresence();
         if (menuScene)
         {
             Cursor.lockState = CursorLockMode.None;
@@ -348,8 +372,12 @@ public sealed class AOTGameRuntime : MonoBehaviour
     {
         if (resultShown) return;
         missionSuccess = success;
+        AOTCloudProfileService.ReportMission(AOTProgression.MissionCloudReportId,
+            AOTProgression.MissionPersonalTitanKills, AOTProgression.MissionOdmDamage,
+            success, AOTProgression.MissionBestKillStreak);
         missionReward = AOTProgression.FinishMission(success);
         resultShown = true;
+        UpdateDiscordPresence();
         page = Page.Results;
         Time.timeScale = 0f;
         Cursor.lockState = CursorLockMode.None;
@@ -402,10 +430,12 @@ public sealed class AOTGameRuntime : MonoBehaviour
         {
             case Page.Main: DrawMainMenu(scale); break;
             case Page.Missions: DrawMissions(scale); break;
+            case Page.Party: AOTMultiplayer.DrawPartyMenu(scale); break;
             case Page.Equipment: DrawEquipment(scale); break;
             case Page.Settings: DrawSettings(scale); break;
             case Page.Stats: DrawStats(scale); break;
             case Page.Profile: DrawProfile(scale); break;
+            case Page.Leaderboards: DrawLeaderboards(scale); break;
         }
     }
 
@@ -419,7 +449,123 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (MenuButton("STATS", new Rect(x, y + 138f * scale, 168f * scale, 48f * scale), false, scale)) page = Page.Stats;
         if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 138f * scale, 168f * scale, 48f * scale), false, scale)) page = Page.Profile;
         if (MenuButton("SETTINGS", new Rect(x, y + 204f * scale, 350f * scale, 48f * scale), false, scale)) page = Page.Settings;
-        GUI.Label(new Rect(x - 100f * scale, y + 280f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
+        if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 264f * scale, 350f * scale, 48f * scale), false, scale)) page = Page.Party;
+        GUI.Label(new Rect(x - 100f * scale, y + 326f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
+        DrawOnlineProfile(scale);
+    }
+
+    void DrawOnlineProfile(float scale)
+    {
+        AOTCloudProfileService online = AOTCloudProfileService.Instance;
+        float x = Screen.width * 0.65f;
+        float y = Screen.height * 0.31f;
+        float width = Screen.width * 0.27f;
+        float height = 205f * scale;
+        DrawCard(new Rect(x, y, width, height));
+        GUI.Label(new Rect(x + 18f * scale, y + 12f * scale, width - 36f * scale, 30f * scale),
+            "ONLINE SCOUT PROFILE", headingStyle);
+
+        if (online == null || !online.IsConfigured)
+        {
+            GUI.Label(new Rect(x + 18f * scale, y + 49f * scale, width - 36f * scale, 65f * scale),
+                "Cloud profile is not configured. You can still play missions offline.", mutedStyle);
+            GUI.Label(new Rect(x + 18f * scale, y + 110f * scale, width - 36f * scale, 48f * scale),
+                "No local-only leaderboard is shown.", mutedStyle);
+        }
+        else if (!online.IsReady)
+        {
+            GUI.Label(new Rect(x + 18f * scale, y + 49f * scale, width - 36f * scale, 90f * scale),
+                online.Status, mutedStyle);
+        }
+        else if (online.NeedsNickname || editingNickname)
+        {
+            GUI.Label(new Rect(x + 18f * scale, y + 48f * scale, width - 36f * scale, 28f * scale),
+                online.NeedsNickname ? "Choose your unique nickname" : "Change nickname (old names stay reserved)", bodyStyle);
+            nicknameDraft = GUI.TextField(new Rect(x + 18f * scale, y + 83f * scale, width - 36f * scale, 34f * scale),
+                nicknameDraft ?? string.Empty, 16);
+            if (MenuButton(online.IsBusy ? "SAVING…" : "SAVE ONLINE NICKNAME",
+                new Rect(x + 18f * scale, y + 126f * scale, width - 36f * scale, 34f * scale), true, scale,
+                !online.IsBusy))
+                SaveNicknameAsync(online);
+            GUI.Label(new Rect(x + 18f * scale, y + 165f * scale, width - 36f * scale, 32f * scale),
+                online.Status, mutedStyle);
+        }
+        else
+        {
+            GUI.Label(new Rect(x + 18f * scale, y + 50f * scale, width - 36f * scale, 30f * scale),
+                "SCOUT  /  " + online.Nickname, bodyStyle);
+            if (MenuButton("CHANGE NICKNAME", new Rect(x + 18f * scale, y + 86f * scale, width - 36f * scale, 34f * scale), false, scale))
+            {
+                editingNickname = true;
+                nicknameDraft = online.Nickname;
+            }
+            if (MenuButton("ONLINE LEADERBOARDS", new Rect(x + 18f * scale, y + 130f * scale, width - 36f * scale, 34f * scale), true, scale))
+            {
+                page = Page.Leaderboards;
+                _ = online.RefreshLeaderboardsAsync();
+            }
+            GUI.Label(new Rect(x + 18f * scale, y + 169f * scale, width - 36f * scale, 28f * scale), online.Status, mutedStyle);
+        }
+        if (online.IsReady && online.NeedsNickname && !editingNickname)
+        {
+            // The first-run name prompt stays available until a unique cloud name is saved.
+            editingNickname = true;
+            nicknameDraft = string.Empty;
+        }
+    }
+
+    async void SaveNicknameAsync(AOTCloudProfileService online)
+    {
+        if (online == null) return;
+        bool saved = await online.SaveNicknameAsync(nicknameDraft);
+        if (saved) editingNickname = false;
+    }
+
+    void DrawLeaderboards(float scale)
+    {
+        float x = Screen.width * 0.12f;
+        float y = Screen.height * 0.24f;
+        GUI.Label(new Rect(x, y - 45f * scale, 650f * scale, 36f * scale), "ONLINE SCOUT LEADERBOARDS", headingStyle);
+        AOTCloudProfileService online = AOTCloudProfileService.Instance;
+        if (MenuButton(online != null && online.IsBusy ? "LOADING…" : "REFRESH",
+            new Rect(Screen.width * 0.76f, y - 48f * scale, 160f * scale, 38f * scale), false, scale,
+            online != null && online.IsReady && !online.IsBusy))
+            _ = online.RefreshLeaderboardsAsync();
+
+        if (online == null || !online.IsConfigured || !online.IsReady)
+        {
+            DrawCard(new Rect(x, y, Screen.width * 0.76f, Screen.height * 0.45f));
+            GUI.Label(new Rect(x + 24f * scale, y + 24f * scale, Screen.width * 0.72f, 60f * scale),
+                online != null ? online.Status : "Online profile is not configured.", bodyStyle);
+        }
+        else
+        {
+            string[] headings = { "MOST TITAN KILLS", "MOST ODM DAMAGE", "MOST MISSIONS", "BEST KILL STREAK" };
+            float gap = 12f * scale;
+            float cardWidth = (Screen.width * 0.76f - gap * 3f) / 4f;
+            for (int column = 0; column < 4; column++)
+            {
+                float cardX = x + column * (cardWidth + gap);
+                DrawCard(new Rect(cardX, y, cardWidth, Screen.height * 0.48f));
+                GUI.Label(new Rect(cardX + 12f * scale, y + 14f * scale, cardWidth - 24f * scale, 52f * scale), headings[column], headingStyle);
+                IReadOnlyList<AOTCloudProfileService.LeaderboardEntry> entries = online.GetLeaderboard(column);
+                for (int row = 0; row < entries.Count && row < 10; row++)
+                {
+                    AOTCloudProfileService.LeaderboardEntry entry = entries[row];
+                    float rowY = y + (71f + row * 32f) * scale;
+                    GUI.Label(new Rect(cardX + 12f * scale, rowY, cardWidth - 82f * scale, 27f * scale),
+                        (row + 1) + ".  " + entry.nickname, bodyStyle);
+                    GUI.Label(new Rect(cardX + cardWidth - 76f * scale, rowY, 66f * scale, 27f * scale),
+                        entry.score.ToString(), headingStyle);
+                }
+                if (entries.Count == 0)
+                    GUI.Label(new Rect(cardX + 12f * scale, y + 75f * scale, cardWidth - 24f * scale, 40f * scale),
+                        online.IsBusy ? "Loading…" : "No online scores yet.", mutedStyle);
+            }
+        }
+        if (online != null && online.IsConfigured)
+            GUI.Label(new Rect(x, Screen.height * 0.76f, Screen.width * 0.75f, 30f * scale), online.Status, mutedStyle);
+        if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
     }
 
     void DrawMissions(float scale)
@@ -446,8 +592,12 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(rx + 24f * scale, y + 193f * scale, 430f * scale, 36f * scale), "RESUPPLY  /  " + AOTProgression.GetSupplyCount(selectedRank), bodyStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 234f * scale, 450f * scale, 54f * scale),
             "REQUIRED GEAR  /  " + AOTProgression.GetGradeName(AOTProgression.GetRequiredGrade(selectedRank)), mutedStyle);
-        if (MenuButton("DEPLOY", new Rect(rx, y + 320f * scale, 250f * scale, 56f * scale), true, scale,
-            AOTProgression.IsMissionUnlocked(selectedRank)))
+        AOTMultiplayer.DrawMissionPartyHint(scale,
+            new Rect(rx, y + 275f * scale, Screen.width * 0.34f, 34f * scale));
+        bool canDeploy = AOTProgression.IsMissionUnlocked(selectedRank) &&
+                         (!AOTMultiplayer.IsConnected || AOTMultiplayer.IsHost);
+        if (MenuButton(AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost ? "WAIT FOR LEADER" : "DEPLOY",
+            new Rect(rx, y + 320f * scale, 250f * scale, 56f * scale), true, scale, canDeploy))
             StartMission();
         if (MenuButton("BACK", new Rect(Screen.width * 0.13f, Screen.height * 0.82f, 170f * scale, 45f * scale), false, scale)) page = Page.Main;
     }
@@ -568,7 +718,9 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(x, y - 48f * scale, 700f * scale, 42f * scale), "SCOUT PROFILE", headingStyle);
         DrawCard(new Rect(x, y, Screen.width * 0.58f, Screen.height * 0.4f));
         // Keep the long identity line from wrapping and clipping inside the profile card.
-        GUI.Label(new Rect(x + 35f * scale, y + 28f * scale, 650f * scale, 48f * scale), "EREN YEAGER", titleStyle);
+        AOTCloudProfileService online = AOTCloudProfileService.Instance;
+        GUI.Label(new Rect(x + 35f * scale, y + 28f * scale, 650f * scale, 48f * scale),
+            online != null && online.IsReady && !string.IsNullOrEmpty(online.Nickname) ? online.Nickname : "EREN YEAGER", titleStyle);
         GUI.Label(new Rect(x + 35f * scale, y + 75f * scale, 600f * scale, 30f * scale), "SCOUT REGIMENT", headingStyle);
         GUI.Label(new Rect(x + 35f * scale, y + 119f * scale, 600f * scale, 36f * scale), "GEAR CLASS  /  " + AOTProgression.OverallGradeName, headingStyle);
         GUI.Label(new Rect(x + 35f * scale, y + 165f * scale, 600f * scale, 36f * scale), "CREDITS  /  " + AOTProgression.Currency, bodyStyle);
@@ -621,10 +773,15 @@ public sealed class AOTGameRuntime : MonoBehaviour
         {
             string reloadKey = Application.isMobilePlatform ? "R" : TitanKeybinds.Get(TitanKeybinds.Action.Reload).ToString();
             string supplyStatus = AOTProgression.MissionSuppliesRemaining > 0
-                ? "RESUPPLY  •  RESTORES GAS AND BLADES, NEVER HEALTH"
-                : "NO RESUPPLY CHARGES REMAIN";
-            GUI.Label(new Rect(Screen.width * 0.35f, Screen.height * 0.69f, Screen.width * 0.3f, 32f * scale),
-                reloadKey + "  /  " + supplyStatus, headingStyle);
+                ? reloadKey + "  /  RESUPPLY"
+                : "NO SUPPLIES";
+            float promptWidth = Mathf.Min(280f * scale, Screen.width * 0.7f);
+            Rect promptRect = new Rect((Screen.width - promptWidth) * 0.5f,
+                y + 88f * scale, promptWidth, 30f * scale);
+            DrawCard(promptRect);
+            combatNoticeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(18f * scale));
+            combatNoticeStyle.normal.textColor = new Color(0.9f, 0.8f, 0.58f);
+            GUI.Label(promptRect, supplyStatus, combatNoticeStyle);
         }
         string combatNotice = player.CombatNotice;
         if (!string.IsNullOrEmpty(combatNotice))
@@ -687,10 +844,84 @@ public sealed class AOTGameRuntime : MonoBehaviour
     void StartMission()
     {
         if (!AOTProgression.IsMissionUnlocked(selectedRank)) return;
+        if (AOTMultiplayer.StartSharedMission(selectedRank))
+        {
+            missionPresenceStartUnix = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return;
+        }
         AOTProgression.BeginMission(selectedRank);
+        missionPresenceStartUnix = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        UpdateDiscordPresence();
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
         SceneManager.LoadScene("ShiganshinaDistrict");
+    }
+
+    public static void SetMenuPageToMain()
+    {
+        if (instance != null) instance.page = Page.Main;
+    }
+
+    public static void RefreshRuntimeReferences()
+    {
+        if (instance == null) return;
+        instance.player = AOTMultiplayer.IsConnected
+            ? AOTMultiplayer.LocalPlayer
+            : FindAnyObjectByType<TitanPlayerController>();
+        if (instance.player == null) instance.player = FindAnyObjectByType<TitanPlayerController>();
+        instance.odm = instance.player != null ? instance.player.odmController : null;
+        instance.sceneReady = instance.player != null;
+    }
+
+    public static void HandlePartyDisconnected()
+    {
+        if (instance == null) return;
+        AOTProgression.CancelMission();
+        instance.player = FindAnyObjectByType<TitanPlayerController>();
+        instance.odm = instance.player != null ? instance.player.odmController : null;
+        instance.sceneReady = instance.player != null;
+        instance.menuScene = true;
+        instance.resultShown = false;
+        instance.page = Page.Party;
+        if (instance.player != null)
+        {
+            instance.player.isDead = false;
+            instance.player.currentHealth = instance.player.maxHealth;
+        }
+        Time.timeScale = 0f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        instance.SetupAmbience(false);
+        instance.SetMusicForMenu(true);
+    }
+
+    void UpdateDiscordPresence()
+    {
+        if (menuScene)
+        {
+            AOTDiscordPresence.SetActivity("Main Menu", "Preparing for Shiganshina", 0);
+            return;
+        }
+
+        if (resultShown)
+        {
+            AOTDiscordPresence.SetActivity(missionSuccess ? "Mission Complete" : "Mission Failed",
+                RankLabels[(int)AOTProgression.SelectedMission] + "  •  " + AOTProgression.MissionTitanKills + " Titans",
+                missionPresenceStartUnix);
+            return;
+        }
+
+        if (!AOTProgression.MissionActive)
+        {
+            AOTDiscordPresence.SetActivity("Main Menu", "Preparing for Shiganshina", 0);
+            return;
+        }
+
+        long start = missionPresenceStartUnix > 0 ? missionPresenceStartUnix :
+            System.DateTimeOffset.UtcNow.ToUnixTimeSeconds() - Mathf.FloorToInt(AOTProgression.MissionElapsed);
+        AOTDiscordPresence.SetActivity("Mission  /  " + RankLabels[(int)AOTProgression.SelectedMission],
+            "Titans " + AOTProgression.MissionTitanKills + " / " + AOTProgression.MissionTitanTarget,
+            start);
     }
 
     void CaptureRebind()

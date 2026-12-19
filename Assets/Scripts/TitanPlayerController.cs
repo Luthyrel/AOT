@@ -52,14 +52,20 @@ public class TitanPlayerController : MonoBehaviour
     private float attackDuration;
     private bool isReloading;
     private float manualReloadFinishTime;
+    private bool isStationReloading;
+    private float stationReloadFinishTime;
     private string combatNotice;
     private float combatNoticeExpiresAt;
+    private readonly RaycastHit[] groundProbeHits = new RaycastHit[8];
 
-    public bool IsReloading => isReloading;
+    public bool IsReloading => isReloading || isStationReloading;
+    public bool IsStationReloading => isStationReloading;
     public string CombatNotice
     {
         get
         {
+            if (isStationReloading)
+                return "İKMAL SÜRÜYOR...";
             if (isReloading)
                 return "KILIÇ YENİLENİYOR...";
             return Time.unscaledTime < combatNoticeExpiresAt ? combatNotice : string.Empty;
@@ -122,6 +128,9 @@ public class TitanPlayerController : MonoBehaviour
     private bool hasCameraPivotBaseLocalPosition;
     private float flightCameraSidePosition;
     private float flightCameraSideVelocity;
+    private bool networkRemoteVisualOnly;
+    private bool networkFlightPose;
+    private float networkFlightLateral;
 
     private sealed class FlightSwordMesh
     {
@@ -186,12 +195,20 @@ public class TitanPlayerController : MonoBehaviour
 
     void Update()
     {
+        if (networkRemoteVisualOnly)
+            return;
         if (Time.timeScale == 0f || isDead)
             return;
 
         Look();
-        Move();
         UpdateManualReload();
+        if (UpdateStationReload())
+        {
+            if (IsMobile && mobileControls != null)
+                mobileControls.ConsumeJumpPressed();
+            return;
+        }
+        Move();
         HandleAttack();
         HandleManualReload();
     }
@@ -354,12 +371,16 @@ public class TitanPlayerController : MonoBehaviour
             return;
         }
 
-        bool wantsFlightPose = odmController != null && odmController.IsFlightPoseActive;
+        bool wantsFlightPose = networkRemoteVisualOnly
+            ? networkFlightPose
+            : odmController != null && odmController.IsFlightPoseActive;
         float blendDuration = Mathf.Max(0.05f, flightPoseTransitionDuration);
         flightPoseWeight = Mathf.MoveTowards(flightPoseWeight,
             wantsFlightPose ? 1f : 0f, Time.deltaTime / blendDuration);
 
-        float lateralTarget = wantsFlightPose ? odmController.FlightLateralInput : 0f;
+        float lateralTarget = wantsFlightPose
+            ? (networkRemoteVisualOnly ? networkFlightLateral : odmController.FlightLateralInput)
+            : 0f;
         flightLateral = Mathf.SmoothDamp(flightLateral, lateralTarget,
             ref flightLateralVelocity, Mathf.Max(0.01f, flightLateralResponse));
 
@@ -446,6 +467,16 @@ public class TitanPlayerController : MonoBehaviour
         // angle. Each tip points down and outward so the blades do not cross.
         ApplyFlightSwordDirection(leftFlightSword, true, blend);
         ApplyFlightSwordDirection(rightFlightSword, false, blend);
+    }
+
+    /// <summary>Leaves LateUpdate flight posing active while remote input/movement stays disabled.</summary>
+    public void SetNetworkRemoteVisualOnly(bool enabled, bool flying, float lateral)
+    {
+        networkRemoteVisualOnly = enabled;
+        networkFlightPose = flying;
+        networkFlightLateral = Mathf.Clamp(lateral, -1f, 1f);
+        if (enabled && animator != null)
+            animator.SetFloat(SpeedHash, 0f);
     }
 
     void ApplyForwardFlightLean(float blend)
@@ -637,6 +668,15 @@ public class TitanPlayerController : MonoBehaviour
 
     void Move()
     {
+        if (isStationReloading)
+        {
+            if (animator != null && !isAttacking)
+                animator.SetFloat(SpeedHash, 0f);
+            if (IsMobile && mobileControls != null)
+                mobileControls.ConsumeJumpPressed();
+            return;
+        }
+
         if (controller == null || !controller.enabled)
             return;
 
@@ -677,11 +717,13 @@ public class TitanPlayerController : MonoBehaviour
         Vector3 move = transform.right * x + transform.forward * z;
         move = Vector3.ClampMagnitude(move, 1f);
 
-        bool grounded = controller.isGrounded;
+        bool grounded = IsGroundedForJump();
         if (grounded && verticalVelocity < 0f)
             verticalVelocity = -2f;
 
-        if (grounded && jumpPressed)
+        bool odmMovementActive = odmController != null &&
+            (odmController.IsGrappling || odmController.IsBoosting || odmController.IsFlightPoseActive);
+        if (grounded && jumpPressed && !odmMovementActive)
         {
             verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
             if (animator != null && !isAttacking)
@@ -701,6 +743,41 @@ public class TitanPlayerController : MonoBehaviour
         controller.Move(horizontalMovement + verticalMovement);
     }
 
+    bool IsGroundedForJump()
+    {
+        if (controller == null || !controller.enabled)
+            return false;
+        if (controller.isGrounded)
+            return true;
+
+        float radius = Mathf.Max(0.1f, controller.radius * 0.75f);
+        Vector3 feet = transform.TransformPoint(controller.center -
+            Vector3.up * (controller.height * 0.5f) + Vector3.up * 0.075f);
+        Vector3 rightOffset = transform.right * radius;
+        Vector3 forwardOffset = transform.forward * radius;
+        return HasGroundBelow(feet + rightOffset, 0.18f) ||
+               HasGroundBelow(feet - rightOffset, 0.18f) ||
+               HasGroundBelow(feet + forwardOffset, 0.18f) ||
+               HasGroundBelow(feet - forwardOffset, 0.18f);
+    }
+
+    bool HasGroundBelow(Vector3 origin, float distance)
+    {
+        int count = Physics.RaycastNonAlloc(origin, Vector3.down, groundProbeHits, distance,
+            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < count; i++)
+        {
+            RaycastHit hit = groundProbeHits[i];
+            if (hit.collider == null || hit.normal.y < 0.35f)
+                continue;
+            Transform hitTransform = hit.collider.transform;
+            if (hitTransform == transform || hitTransform.IsChildOf(transform))
+                continue;
+            return true;
+        }
+        return false;
+    }
+
     void HandleAttack()
     {
         bool attackPressed;
@@ -718,7 +795,7 @@ public class TitanPlayerController : MonoBehaviour
         if (!attackPressed)
             return;
 
-        if (isReloading)
+        if (IsReloading)
             return;
 
         if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0)
@@ -781,13 +858,34 @@ public class TitanPlayerController : MonoBehaviour
             pressed = mobileControls != null && mobileControls.ConsumeReloadPressed();
         }
         else pressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Reload);
-        if (!AOTProgression.MissionActive || !pressed || isReloading) return;
+        if (!AOTProgression.MissionActive || !pressed || IsReloading) return;
         if (AOTSupplyStation.IsAnyInRange(transform))
         {
-            AOTSupplyStation.TryUseNearby(this, odmController);
+            if (isStationReloading)
+                return;
+            if (AOTProgression.MissionSuppliesRemaining <= 0)
+            {
+                ShowCombatNotice("İKMAL HAKKI KALMADI", 2.2f);
+                return;
+            }
+            if (!AOTSupplyStation.CanBeginReload(this) || odmController == null)
+            {
+                ShowCombatNotice("İKMAL İSTASYONUNA YAKLAŞ", 2.2f);
+                return;
+            }
+
+            isStationReloading = true;
+            stationReloadFinishTime = Time.time + 2f;
+            combatNotice = string.Empty;
+            odmController.SuspendForStationReload();
             return;
         }
-        if (AOTProgression.MissionBladeUsesRemaining > 0) return;
+        int bladeCapacity = AOTProgression.GetBladeDurability();
+        if (AOTProgression.MissionBladeUsesRemaining >= bladeCapacity)
+        {
+            ShowCombatNotice("KILIÇLAR ZATEN DOLU", 1.5f);
+            return;
+        }
         if (AOTProgression.MissionReloadsRemaining <= 0)
         {
             ShowCombatNotice("MANUEL RELOAD HAKKI KALMADI", 2.2f);
@@ -809,6 +907,19 @@ public class TitanPlayerController : MonoBehaviour
             ShowCombatNotice("KILIÇLAR HAZIR", 1.2f);
         else
             ShowCombatNotice("MANUEL RELOAD HAKKI KALMADI", 2.2f);
+    }
+
+    bool UpdateStationReload()
+    {
+        if (!isStationReloading || Time.time < stationReloadFinishTime)
+            return isStationReloading;
+
+        isStationReloading = false;
+        if (AOTSupplyStation.CompleteReload(this, odmController))
+            ShowCombatNotice("İKMAL TAMAMLANDI", 1.2f);
+        else
+            ShowCombatNotice("İKMAL BAŞARISIZ", 2.2f);
+        return true;
     }
 
     void ShowCombatNotice(string message, float duration)
@@ -839,8 +950,10 @@ public class TitanPlayerController : MonoBehaviour
         if (isDead)
             return;
         isDead = true;
+        AOTProgression.RecordPlayerDeath();
         isAttacking = false;
         isReloading = false;
+        isStationReloading = false;
         if (!IsMobile)
         {
             Cursor.lockState = CursorLockMode.None;

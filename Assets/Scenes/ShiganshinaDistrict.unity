@@ -114046,7 +114046,8 @@ MonoBehaviour:
   napeDamage: 1
   bladeContactRadius: 0.12
   napeStrikeRadius: 0.35
-  napeBelowCenter: 0.45
+  napeCoreRadius: 0.12
+  napeBelowCenter: 0.6
   napeAboveCenter: 0.18
   swordSwingClip: {fileID: 0}
   titanHitClip: {fileID: 0}
@@ -114106,6 +114107,7 @@ MonoBehaviour:
   crosshairThickness: 2
   leftHookOrigin: {fileID: 1127842879}
   rightHookOrigin: {fileID: 1792838811}
+  hookReleaseCooldown: 0.25
   cableWidth: 0.035
   hookFireClip: {fileID: 0}
   hookReleaseClip: {fileID: 0}
