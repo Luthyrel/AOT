@@ -8,7 +8,7 @@ static class AOTTitanPrefabInstaller
     const string ControllerPath = "Assets/Titans/TitanAnimator.controller";
     const string PrefabPath = "Assets/Resources/AOTBasicTitan.prefab";
     const string InstalledVersionKey = "AOT.BasicTitanPrefabScaleVersion";
-    const int InstalledVersion = 2;
+    const int InstalledVersion = 3;
     const long LegacyVisualTransformId = 533193074659131909L;
 
     static AOTTitanPrefabInstaller()
@@ -54,7 +54,9 @@ static class AOTTitanPrefabInstaller
                 GameObject point = new GameObject("NapePoint");
                 nape = point.transform;
                 nape.SetParent(instance.transform, false);
-                nape.localPosition = new Vector3(-0.0052f, 1.478f, -0.1045f);
+                // The Titan root is scaled by 5, so this small local lift moves
+                // the valid strike point about 35 cm up onto the nape.
+                nape.localPosition = new Vector3(-0.0052f, 1.548f, -0.1045f);
             }
 
             TitanHealth health = instance.GetComponent<TitanHealth>();

@@ -9,6 +9,16 @@ public sealed class AOTGameRuntime : MonoBehaviour
     public static bool IsRunning => instance != null;
     public static bool IsMenuOpen => instance != null && instance.menuScene;
 
+    public static void RefreshAudioSettings()
+    {
+        AOTAudioSettings.Apply();
+        if (instance == null) return;
+        if (instance.musicSource != null)
+            instance.musicSource.volume = AOTAudioSettings.Music;
+        if (instance.ambienceSource != null)
+            instance.ambienceSource.volume = 0.1f * AOTAudioSettings.Effects;
+    }
+
     TitanPlayerController player;
     TitanODMController odm;
     Page page = Page.Main;
@@ -23,7 +33,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
     int resolutionIndex;
     TitanKeybinds.Action waitingAction;
     int qualityIndex;
-    GUIStyle titleStyle, headingStyle, bodyStyle, mutedStyle, buttonStyle, selectedButtonStyle, cardStyle;
+    GUIStyle titleStyle, headingStyle, bodyStyle, mutedStyle, buttonStyle, selectedButtonStyle, cardStyle, combatNoticeStyle;
     Texture2D darkTexture, panelTexture, buttonTexture, buttonHoverTexture, selectedTexture, goldTexture;
     AudioSource ambienceSource;
     AudioSource musicSource;
@@ -110,7 +120,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             Time.timeScale = 0f;
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
-            SetupAmbience(scene.name == "ShiganshinaDistrict");
+            SetupAmbience(false);
             SetMusicForMenu(true);
             return;
         }
@@ -129,7 +139,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         ConfigureTitans(scene.name);
         if (scene.name == "ShiganshinaDistrict") AOTSupplyStation.EnsureInScene();
         AOTAudioSettings.Apply();
-        SetupAmbience(scene.name == "ShiganshinaDistrict");
+        SetupAmbience(false);
         SetMusicForMenu(false);
     }
 
@@ -225,14 +235,98 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     Vector3 GetTitanSpawnPoint(int index, int count)
     {
-        float angle = index * 2.39996323f;
-        float radius = Mathf.Lerp(78f, 235f, (index + 0.5f) / Mathf.Max(1f, count));
-        Vector3 point = new Vector3(Mathf.Sin(angle) * radius, 180f, Mathf.Cos(angle) * radius);
-        if (Physics.Raycast(point, Vector3.down, out RaycastHit hit, 240f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
-            point.y = hit.point.y + 0.15f;
-        else
-            point.y = 0f;
-        return point;
+        float baseAngle = index * 2.39996323f;
+        float baseRadius = Mathf.Lerp(78f, 220f, (index + 0.5f) / Mathf.Max(1f, count));
+
+        // Try nearby points in a deterministic spiral. Roof/body colliders are
+        // rejected so Titans are never placed on top of residential houses.
+        for (int attempt = 0; attempt < 32; attempt++)
+        {
+            float radiusOffset = attempt == 0 ? 0f :
+                ((attempt + 1) / 2) * (attempt % 2 == 1 ? 4f : -4f);
+            float angle = baseAngle + attempt * 0.37f;
+            float radius = Mathf.Clamp(baseRadius + radiusOffset, 72f, 220f);
+            Vector3 candidate = new Vector3(Mathf.Sin(angle) * radius, 0f, Mathf.Cos(angle) * radius);
+            if (TryGetTitanSpawnGround(candidate, out Vector3 grounded))
+                return grounded;
+        }
+
+        // Outer ring is clear of both residential belts and the inside face of
+        // the district wall; scan it before using the final safe fallback.
+        for (int attempt = 0; attempt < 72; attempt++)
+        {
+            float angle = baseAngle + attempt * (Mathf.PI * 2f / 72f);
+            Vector3 candidate = new Vector3(Mathf.Sin(angle) * 220f, 0f, Mathf.Cos(angle) * 220f);
+            if (TryGetTitanSpawnGround(candidate, out Vector3 grounded))
+                return grounded;
+        }
+
+        return new Vector3(Mathf.Sin(baseAngle) * 220f, 0.15f, Mathf.Cos(baseAngle) * 220f);
+    }
+
+    static bool TryGetTitanSpawnGround(Vector3 candidate, out Vector3 grounded)
+    {
+        grounded = default;
+        Vector3 rayOrigin = new Vector3(candidate.x, 180f, candidate.z);
+        RaycastHit[] hits = Physics.RaycastAll(rayOrigin, Vector3.down, 260f,
+            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        if (hits.Length == 0) return false;
+        System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+        RaycastHit fallback = default;
+        bool hasFallback = false;
+        foreach (RaycastHit hit in hits)
+        {
+            if (hit.collider == null) continue;
+            if (IsResidentialHouse(hit.collider.transform)) return false;
+
+            if (IsTitanSpawnGroundCollider(hit))
+            {
+                grounded = hit.point + Vector3.up * 0.15f;
+                return IsSpawnClearOfHouses(grounded);
+            }
+
+            if (!hasFallback && hit.normal.y >= 0.7f)
+            {
+                fallback = hit;
+                hasFallback = true;
+            }
+        }
+
+        if (!hasFallback) return false;
+        grounded = fallback.point + Vector3.up * 0.15f;
+        return IsSpawnClearOfHouses(grounded);
+    }
+
+    static bool IsTitanSpawnGroundCollider(RaycastHit hit)
+    {
+        if (hit.collider is TerrainCollider) return true;
+        string objectName = hit.collider.gameObject.name;
+        if (objectName == "Surrounding Hills") return true;
+        return hit.normal.y >= 0.7f &&
+            (objectName.IndexOf("Ground", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+             objectName.IndexOf("Terrain", System.StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
+    static bool IsSpawnClearOfHouses(Vector3 point)
+    {
+        Collider[] nearby = Physics.OverlapSphere(point + Vector3.up * 1.5f, 1.5f,
+            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        foreach (Collider collider in nearby)
+            if (collider != null && IsResidentialHouse(collider.transform)) return false;
+        return true;
+    }
+
+    static bool IsResidentialHouse(Transform candidate)
+    {
+        for (Transform current = candidate; current != null; current = current.parent)
+        {
+            string objectName = current.name;
+            if (objectName.StartsWith("Shiganshina House ", System.StringComparison.Ordinal) ||
+                objectName.StartsWith("Existing House Model | Outer Ward ", System.StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     void Update()
@@ -532,6 +626,19 @@ public sealed class AOTGameRuntime : MonoBehaviour
             GUI.Label(new Rect(Screen.width * 0.35f, Screen.height * 0.69f, Screen.width * 0.3f, 32f * scale),
                 reloadKey + "  /  " + supplyStatus, headingStyle);
         }
+        string combatNotice = player.CombatNotice;
+        if (!string.IsNullOrEmpty(combatNotice))
+        {
+            float noticeWidth = Mathf.Min(560f * scale, Screen.width * 0.78f);
+            Rect noticeRect = new Rect((Screen.width - noticeWidth) * 0.5f,
+                y - 42f * scale, noticeWidth, 34f * scale);
+            DrawCard(noticeRect);
+            combatNoticeStyle.fontSize = Mathf.RoundToInt(17f * scale);
+            combatNoticeStyle.normal.textColor = player.IsReloading
+                ? new Color(0.92f, 0.82f, 0.58f)
+                : new Color(1f, 0.56f, 0.38f);
+            GUI.Label(noticeRect, combatNotice, combatNoticeStyle);
+        }
         GUI.Label(new Rect(Screen.width * 0.82f, 22f * scale, Screen.width * 0.15f, 32f * scale),
             FormatTime(AOTProgression.MissionElapsed), bodyStyle);
     }
@@ -549,16 +656,15 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void DrawSlider(string label, string key, float x, float y, float scale)
     {
-        float value = PlayerPrefs.GetFloat(key, 1f);
+        float defaultValue = key == "AOT_MusicVolume" ? 0.75f : 1f;
+        float value = PlayerPrefs.GetFloat(key, defaultValue);
         GUI.Label(new Rect(x, y, 150f * scale, 30f * scale), label, bodyStyle);
         float next = GUI.HorizontalSlider(new Rect(x + 160f * scale, y + 8f * scale, 300f * scale, 22f * scale), value, 0f, 1f);
         GUI.Label(new Rect(x + 480f * scale, y, 90f * scale, 30f * scale), Mathf.RoundToInt(next * 100f) + "%", bodyStyle);
         if (Mathf.Approximately(next, value)) return;
         PlayerPrefs.SetFloat(key, next);
         PlayerPrefs.Save();
-        AOTAudioSettings.Apply();
-        if (key == "AOT_MusicVolume" && musicSource != null)
-            musicSource.volume = AOTAudioSettings.Music;
+        RefreshAudioSettings();
     }
 
     void DrawCard(Rect rect)
@@ -660,6 +766,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             headingStyle.fontSize = Mathf.RoundToInt(21f * scale);
             bodyStyle.fontSize = Mathf.RoundToInt(16f * scale);
             mutedStyle.fontSize = Mathf.RoundToInt(13f * scale);
+            combatNoticeStyle.fontSize = Mathf.RoundToInt(17f * scale);
             return;
         }
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
@@ -667,6 +774,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         headingStyle = NewStyle(font, 21, FontStyle.Bold, new Color(0.86f, 0.7f, 0.43f), TextAnchor.MiddleLeft);
         bodyStyle = NewStyle(font, 16, FontStyle.Normal, new Color(0.88f, 0.9f, 0.88f), TextAnchor.MiddleLeft);
         mutedStyle = NewStyle(font, 13, FontStyle.Normal, new Color(0.62f, 0.68f, 0.67f), TextAnchor.MiddleLeft);
+        combatNoticeStyle = NewStyle(font, 17, FontStyle.Bold, new Color(1f, 0.56f, 0.38f), TextAnchor.MiddleCenter);
         buttonStyle = NewStyle(font, 16, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
         buttonStyle.normal.background = buttonTexture;
         buttonStyle.hover.background = buttonHoverTexture;

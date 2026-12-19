@@ -117,11 +117,60 @@ public class TitanODMController : MonoBehaviour
     private float rightHookTargetDistance;
     private float nextHookQueryTime;
     private AudioSource odmAudioSource;
+    private AudioSource gasFlowAudioSource;
+    private AudioSource boostAudioSource;
+    private AudioClip normalBoostAudioClip;
+    private AudioClip doubleTapBoostAudioClip;
+    private float suppressNormalBoostSoundUntil;
+    private bool gasFlowRequested;
+    private float gasFlowVolume;
 
     private bool IsMobile => Application.isMobilePlatform;
 
     public bool IsGrappling => leftHookActive || rightHookActive;
     public bool IsBoosting { get; private set; }
+    public bool IsFlightPoseActive
+    {
+        get
+        {
+            if (characterController == null || characterController.isGrounded)
+                return false;
+
+            return IsGrappling || IsBoosting || backJumpTimer > 0f ||
+                   forwardBoostTimer > 0f || sideJumpTimer > 0f || odmVelocity.sqrMagnitude > 36f;
+        }
+    }
+
+    public float FlightLateralInput
+    {
+        get
+        {
+            if (sideJumpTimer > 0f && sideJumpDirection.sqrMagnitude > 0.001f)
+                return Mathf.Clamp(Vector3.Dot(sideJumpDirection.normalized, transform.right), -1f, 1f);
+
+            float lateralInput = 0f;
+            if (IsMobile)
+            {
+                if (mobileControls == null)
+                    mobileControls = TitanMobileControls.Instance;
+                if (mobileControls != null)
+                    lateralInput = mobileControls.MovementInput.x;
+            }
+            else
+            {
+                lateralInput = (TitanKeybinds.GetKey(TitanKeybinds.Action.Right) ? 1f : 0f) -
+                               (TitanKeybinds.GetKey(TitanKeybinds.Action.Left) ? 1f : 0f);
+            }
+
+            if (Mathf.Abs(lateralInput) > 0.01f)
+                return Mathf.Clamp(lateralInput, -1f, 1f);
+
+            if (odmVelocity.sqrMagnitude > 1f)
+                return Mathf.Clamp(Vector3.Dot(odmVelocity.normalized, transform.right), -1f, 1f);
+
+            return 0f;
+        }
+    }
 
     void Awake()
     {
@@ -137,14 +186,42 @@ public class TitanODMController : MonoBehaviour
         odmAudioSource.playOnAwake = false;
         odmAudioSource.spatialBlend = 0f;
 
+        normalBoostAudioClip = Resources.Load<AudioClip>("AOTAudio/ODM_BoostNormal");
+        doubleTapBoostAudioClip = Resources.Load<AudioClip>("AOTAudio/ODM_BoostDoubleTap");
+        GameObject boostAudioObject = new GameObject("ODM Boost Audio");
+        boostAudioObject.transform.SetParent(transform, false);
+        boostAudioSource = boostAudioObject.AddComponent<AudioSource>();
+        boostAudioSource.playOnAwake = false;
+        boostAudioSource.loop = false;
+        boostAudioSource.spatialBlend = 0f;
+        boostAudioSource.priority = 96;
+
+        AudioClip gasFlowClip = Resources.Load<AudioClip>("AOTAudio/ODM_GasFlowSmoothLoop");
+        if (gasFlowClip != null)
+        {
+            GameObject gasAudioObject = new GameObject("ODM Gas Flow Audio");
+            gasAudioObject.transform.SetParent(transform, false);
+            gasFlowAudioSource = gasAudioObject.AddComponent<AudioSource>();
+            gasFlowAudioSource.clip = gasFlowClip;
+            gasFlowAudioSource.loop = true;
+            gasFlowAudioSource.playOnAwake = false;
+            gasFlowAudioSource.spatialBlend = 0f;
+            gasFlowAudioSource.volume = 0f;
+            gasFlowAudioSource.priority = 128;
+        }
+
         // The original scene values allowed abrupt acceleration and excessive speed.
         hookRange = Mathf.Clamp(hookRange, 40f, 120f);
         pullSpeed = Mathf.Min(pullSpeed, 24f);
         acceleration = Mathf.Min(acceleration, 18f);
-        steeringStrength = Mathf.Min(steeringStrength, 3.5f);
+        // Keep lateral steering strong enough to counter the hook pull while still
+        // preserving the full velocity toward the anchor.
+        steeringStrength = Mathf.Clamp(steeringStrength, 7f, 10f);
         momentumDamping = Mathf.Max(momentumDamping, 13f);
         spaceBoostMultiplier = Mathf.Clamp(spaceBoostMultiplier, 1.2f, 1.8f);
         boostAcceleration = Mathf.Min(boostAcceleration, 42f);
+        sideJumpDistance = Mathf.Max(sideJumpDistance, 9f);
+        sideJumpDuration = Mathf.Clamp(sideJumpDuration, 0.35f, 0.6f);
         GasCapacity = 100f * AOTProgression.GetGasCapacityMultiplier();
         CurrentGas = GasCapacity;
 
@@ -234,10 +311,22 @@ public class TitanODMController : MonoBehaviour
     void Update()
     {
         if (AOTGameRuntime.IsMenuOpen)
+        {
+            gasFlowRequested = false;
+            UpdateGasFlowAudio();
             return;
+        }
 
         if (playerCamera == null)
+        {
+            gasFlowRequested = false;
+            UpdateGasFlowAudio();
             return;
+        }
+
+        // Recomputed below from actual movement this frame, so stopped, blocked,
+        // or disabled movement cannot leave the loop running.
+        gasFlowRequested = false;
 
         if (Time.unscaledTime >= nextHookQueryTime)
         {
@@ -275,6 +364,7 @@ public class TitanODMController : MonoBehaviour
         HandleSideJumpInput();
         PullPlayer();
         UpdateCables();
+        UpdateGasFlowAudio();
     }
 
     void HandleBackJumpInput()
@@ -485,7 +575,7 @@ public class TitanODMController : MonoBehaviour
         forwardBoostPreviousProgress = 0f;
         forwardBoostTimer = forwardBoostDuration;
         odmVelocity = Vector3.zero;
-        PlayODMOneShot(boostClip, AOTSoundEvent.Boost, 0.42f);
+        PlayBoostSound(true);
     }
 
     void StartSideJump(int direction)
@@ -498,7 +588,7 @@ public class TitanODMController : MonoBehaviour
         sideJumpDistanceTravelled = 0f;
         sideJumpPreviousProgress = 0f;
         sideJumpTimer = sideJumpDuration;
-        odmVelocity = Vector3.zero;
+        PlayBoostSound(true);
     }
 
     void UpdateCables()
@@ -579,6 +669,10 @@ public class TitanODMController : MonoBehaviour
             return;
         }
 
+        // Side boosts add a lateral displacement on top of the existing ODM pull.
+        // This keeps forward travel toward the hook instead of replacing it with a
+        // pure sideways dash when A/D is double-tapped.
+        Vector3 sideJumpMovement = Vector3.zero;
         if (sideJumpTimer > 0f)
         {
             float nextTimer = Mathf.Max(0f, sideJumpTimer - dt);
@@ -587,22 +681,21 @@ public class TitanODMController : MonoBehaviour
             float step = nextDistance - sideJumpDistanceTravelled;
             float previousHeight = JumpHeight(sideJumpPreviousProgress, activeSideJumpHeight);
             float nextHeight = JumpHeight(progress, activeSideJumpHeight);
-            Vector3 movement = sideJumpDirection * step;
-            movement.y += nextHeight - previousHeight;
-            Vector3 before = transform.position;
-            characterController.Move(movement);
-            ConsumeGasForDistance(Vector3.Distance(before, transform.position), false);
+            sideJumpMovement = sideJumpDirection * step;
+            sideJumpMovement.y += nextHeight - previousHeight;
             sideJumpDistanceTravelled = nextDistance;
             sideJumpPreviousProgress = progress;
             sideJumpTimer = nextTimer;
             if (sideJumpTimer <= 0f) sideJumpCooldownTimer = sideJumpCooldown;
-            UpdateCables();
-            return;
         }
 
         if (!IsGrappling)
         {
             odmVelocity = Vector3.MoveTowards(odmVelocity, Vector3.zero, momentumDamping * dt);
+            Vector3 before = transform.position;
+            characterController.Move(odmVelocity * dt + sideJumpMovement);
+            ConsumeGasForDistance(Vector3.Distance(before, transform.position), false);
+            UpdateCables();
             return;
         }
 
@@ -612,43 +705,51 @@ public class TitanODMController : MonoBehaviour
         Vector3 toTarget = target - transform.position;
         float distance = toTarget.magnitude;
 
-        if (distance <= stopDistance)
+        bool boosting;
+        float horizontalInput;
+        if (IsMobile)
         {
-            odmVelocity = Vector3.MoveTowards(odmVelocity, Vector3.zero, acceleration * dt);
+            if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
+            boosting = mobileControls != null && mobileControls.IsJumpHeld;
+            horizontalInput = mobileControls != null ? mobileControls.MovementInput.x : 0f;
         }
         else
         {
-            float speedFactor = Mathf.Clamp01((distance - stopDistance) / 8f);
-            float targetSpeed = pullSpeed * speedFactor;
-            bool boosting;
-            float horizontalInput;
-            if (IsMobile)
-            {
-                if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
-                boosting = mobileControls != null && mobileControls.IsJumpHeld;
-                horizontalInput = mobileControls != null ? mobileControls.MovementInput.x : 0f;
-            }
-            else
-            {
-                boosting = TitanKeybinds.GetKey(TitanKeybinds.Action.Jump);
-                horizontalInput = (Input.GetKey(TitanKeybinds.right) ? 1f : 0f) -
-                                  (Input.GetKey(TitanKeybinds.left) ? 1f : 0f);
-            }
-
-            IsBoosting = boosting && CurrentGas > 0f;
-            if (IsBoosting) targetSpeed *= spaceBoostMultiplier;
-            Vector3 desiredVelocity = toTarget.normalized * targetSpeed;
-            desiredVelocity += transform.right * horizontalInput * steeringStrength;
-            desiredVelocity = Vector3.ClampMagnitude(desiredVelocity,
-                pullSpeed * (IsBoosting ? spaceBoostMultiplier : 1f));
-            odmVelocity = Vector3.MoveTowards(odmVelocity, desiredVelocity,
-                (IsBoosting ? boostAcceleration : acceleration) * dt);
-            if (IsBoosting && !wasBoosting)
-                PlayODMOneShot(boostClip, AOTSoundEvent.Boost, 0.42f);
+            boosting = TitanKeybinds.GetKey(TitanKeybinds.Action.Jump);
+            horizontalInput = (Input.GetKey(TitanKeybinds.right) ? 1f : 0f) -
+                              (Input.GetKey(TitanKeybinds.left) ? 1f : 0f);
         }
 
+        IsBoosting = boosting && CurrentGas > 0f;
+        if (IsBoosting && !wasBoosting)
+            PlayBoostSound(false);
+
+        // Keep the pull toward the anchor intact and add strafing beside it.
+        // The additive lateral component also remains available at the end of
+        // the pull, where movement previously stopped completely.
+        Vector3 desiredVelocity = Vector3.zero;
+        if (distance > stopDistance)
+        {
+            float speedFactor = Mathf.Clamp01((distance - stopDistance) / 8f);
+            float targetSpeed = pullSpeed * speedFactor;
+            if (IsBoosting) targetSpeed *= spaceBoostMultiplier;
+            desiredVelocity = toTarget.normalized * targetSpeed;
+        }
+
+        Vector3 lateralDirection = transform.right;
+        lateralDirection.y = 0f;
+        if (lateralDirection.sqrMagnitude > 0.001f)
+            lateralDirection.Normalize();
+        float lateralMultiplier = IsBoosting ? spaceBoostMultiplier : 1f;
+        desiredVelocity += lateralDirection * horizontalInput * steeringStrength * lateralMultiplier;
+
+        float movementAcceleration = IsBoosting ? boostAcceleration : acceleration;
+        if (horizontalInput != 0f)
+            movementAcceleration = Mathf.Max(movementAcceleration, 32f);
+        odmVelocity = Vector3.MoveTowards(odmVelocity, desiredVelocity, movementAcceleration * dt);
+
         Vector3 movementBefore = transform.position;
-        characterController.Move(odmVelocity * dt);
+        characterController.Move(odmVelocity * dt + sideJumpMovement);
         ConsumeGasForDistance(Vector3.Distance(movementBefore, transform.position), IsBoosting);
     }
 
@@ -687,7 +788,13 @@ public class TitanODMController : MonoBehaviour
 
     void ConsumeGasForDistance(float distance, bool boosted)
     {
-        if (distance <= 0.0001f) return;
+        if (distance <= 0.0001f || CurrentGas <= 0f)
+        {
+            gasFlowRequested = false;
+            return;
+        }
+
+        gasFlowRequested = true;
         // Gas is charged per metre. Holding boost moves farther each second, so it
         // drains faster in real time while an identical route costs the same gas.
         // The gear-scaled coefficient records the small 2%-to-1% boost share;
@@ -702,11 +809,44 @@ public class TitanODMController : MonoBehaviour
 
     void StopAllODM()
     {
+        gasFlowRequested = false;
         if (leftHookActive) ReleaseHook(true);
         if (rightHookActive) ReleaseHook(false);
         backJumpTimer = forwardBoostTimer = sideJumpTimer = 0f;
         odmVelocity = Vector3.zero;
         IsBoosting = false;
+    }
+
+    void UpdateGasFlowAudio()
+    {
+        if (gasFlowAudioSource == null)
+            return;
+
+        bool shouldPlay = gasFlowRequested && CurrentGas > 0f;
+        if (shouldPlay && !gasFlowAudioSource.isPlaying)
+            gasFlowAudioSource.Play();
+
+        float targetVolume = shouldPlay ? 0.40f * AOTAudioSettings.EffectGain : 0f;
+        float fadeSpeed = shouldPlay ? 6f : 8f;
+        gasFlowVolume = Mathf.MoveTowards(gasFlowVolume, targetVolume, fadeSpeed * Time.unscaledDeltaTime);
+        gasFlowAudioSource.volume = gasFlowVolume;
+
+        if (!shouldPlay && gasFlowVolume <= 0.001f && gasFlowAudioSource.isPlaying)
+        {
+            gasFlowAudioSource.Stop();
+            gasFlowVolume = 0f;
+        }
+    }
+
+    void OnDisable()
+    {
+        gasFlowRequested = false;
+        gasFlowVolume = 0f;
+        if (gasFlowAudioSource != null)
+        {
+            gasFlowAudioSource.Stop();
+            gasFlowAudioSource.volume = 0f;
+        }
     }
 
     public void RefillGas()
@@ -722,6 +862,32 @@ public class TitanODMController : MonoBehaviour
         if (odmAudioSource == null) return;
         AudioClip clip = assignedClip != null ? assignedClip : AOTAudioSynthesis.Get(fallback);
         if (clip != null) odmAudioSource.PlayOneShot(clip, volume * AOTAudioSettings.EffectGain);
+    }
+
+    void PlayBoostSound(bool doubleTap)
+    {
+        if (!doubleTap && Time.unscaledTime < suppressNormalBoostSoundUntil)
+            return;
+
+        if (boostAudioSource == null)
+            return;
+
+        AudioClip clip = doubleTap ? doubleTapBoostAudioClip : normalBoostAudioClip;
+        if (clip == null) clip = boostClip;
+        if (clip == null) clip = AOTAudioSynthesis.Get(AOTSoundEvent.Boost);
+        if (clip == null)
+            return;
+
+        // Use a dedicated, non-looping source so normal and double-tap boost
+        // sounds replace each other instead of stacking on top of each other.
+        boostAudioSource.Stop();
+        boostAudioSource.clip = clip;
+        boostAudioSource.loop = false;
+        boostAudioSource.volume = 0.40f * AOTAudioSettings.EffectGain;
+        boostAudioSource.Play();
+
+        if (doubleTap)
+            suppressNormalBoostSoundUntil = Time.unscaledTime + clip.length;
     }
 
     float JumpHeight(float progress, float height)

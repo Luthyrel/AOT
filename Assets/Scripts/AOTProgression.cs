@@ -99,6 +99,18 @@ public static class AOTProgression
         PlayerPrefs.Save();
     }
 
+    public static void CancelMission()
+    {
+        MissionActive = false;
+        MissionTitanKills = 0;
+        MissionDamageTaken = 0;
+        MissionElapsed = 0f;
+        MissionTitanTarget = 0;
+        MissionSuppliesRemaining = 0;
+        MissionReloadsRemaining = 0;
+        MissionBladeUsesRemaining = 0;
+    }
+
     public static void ResumeSavedMissionSelection()
     {
         SelectedMission = (AOTMissionRank)Mathf.Clamp(PlayerPrefs.GetInt("AOT_SelectedMission", (int)AOTMissionRank.Easy), 0, 4);

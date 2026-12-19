@@ -12,6 +12,12 @@ public class TitanPauseMenu : MonoBehaviour
     private Canvas menuCanvas;
     private Text sensitivityText;
     private Slider sensitivitySlider;
+    private Text masterVolumeText;
+    private Text musicVolumeText;
+    private Text effectsVolumeText;
+    private Slider masterVolumeSlider;
+    private Slider musicVolumeSlider;
+    private Slider effectsVolumeSlider;
     private TitanPlayerController player;
     private EventSystem eventSystem;
     private Font uiFont;
@@ -120,29 +126,46 @@ public class TitanPauseMenu : MonoBehaviour
         CreateButton(menuPanel.transform, "Devam Et", new Vector2(0, 150), ResumeGame);
         CreateButton(menuPanel.transform, "Ayarlar", new Vector2(0, 55), OpenSettings);
         CreateButton(menuPanel.transform, "Yeniden Başlat", new Vector2(0, -40), RestartGame);
-        CreateButton(menuPanel.transform, "Oyundan Çık", new Vector2(0, -135), QuitGame);
+        CreateButton(menuPanel.transform, "Ana Menüye Dön", new Vector2(0, -135), ReturnToMainMenu);
+        CreateButton(menuPanel.transform, "Oyundan Çık", new Vector2(0, -230), QuitGame);
     }
 
     void CreateSettings()
     {
         settingsPanel = CreatePanel(menuCanvas.transform, "Settings Panel", new Color(0.04f, 0.05f, 0.08f, 0.97f));
         CreateText(settingsPanel.transform, "AYARLAR", new Vector2(0, 450), new Vector2(600, 70), 42);
-        CreateText(settingsPanel.transform, isMobile ? "Kamera Hassasiyeti" : "Fare Hassasiyeti", new Vector2(0, 375), new Vector2(500, 45), 26);
-        sensitivitySlider = CreateSlider(settingsPanel.transform, new Vector2(0, 325));
-        sensitivityText = CreateText(settingsPanel.transform, "", new Vector2(0, 285), new Vector2(400, 35), 22);
 
         if (isMobile)
         {
+            masterVolumeSlider = CreateVolumeControl(settingsPanel.transform, "GENEL SES",
+                new Vector2(0, 365), new Vector2(0, 320), AOTAudioSettings.Master, ApplyMasterVolume, 500f, out masterVolumeText);
+            musicVolumeSlider = CreateVolumeControl(settingsPanel.transform, "MÜZİK SESİ",
+                new Vector2(0, 260), new Vector2(0, 215), AOTAudioSettings.Music, ApplyMusicVolume, 500f, out musicVolumeText);
+            effectsVolumeSlider = CreateVolumeControl(settingsPanel.transform, "EFEKT SESİ",
+                new Vector2(0, 155), new Vector2(0, 110), AOTAudioSettings.Effects, ApplyEffectsVolume, 500f, out effectsVolumeText);
+            CreateText(settingsPanel.transform, "Kamera Hassasiyeti", new Vector2(0, 55), new Vector2(500, 35), 22);
+            sensitivitySlider = CreateSlider(settingsPanel.transform, new Vector2(0, 10));
+            sensitivityText = CreateText(settingsPanel.transform, "", new Vector2(0, -30), new Vector2(400, 30), 18);
             CreateText(settingsPanel.transform,
                 "Ekrandaki kontrol butonlarının yerini değiştirebilirsin.",
-                new Vector2(0, 175), new Vector2(1000, 50), 22);
-            CreateButton(settingsPanel.transform, "Mobil Tuş Yerleşimini Düzenle", new Vector2(0, 80), BeginMobileLayoutEditing);
+                new Vector2(0, -100), new Vector2(1000, 45), 18);
+            CreateButton(settingsPanel.transform, "Mobil Tuş Yerleşimini Düzenle", new Vector2(0, -160), BeginMobileLayoutEditing);
             CreateText(settingsPanel.transform,
                 "Düzenleme ekranında butonları sürükle, ardından Kaydet'e bas.",
-                new Vector2(0, 20), new Vector2(1000, 50), 18);
-            CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -220), BackToMenu);
+                new Vector2(0, -215), new Vector2(1000, 40), 16);
+            CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -285), BackToMenu);
             return;
         }
+
+        masterVolumeSlider = CreateVolumeControl(settingsPanel.transform, "GENEL SES",
+            new Vector2(-570, 375), new Vector2(-570, 325), AOTAudioSettings.Master, ApplyMasterVolume, 340f, out masterVolumeText);
+        musicVolumeSlider = CreateVolumeControl(settingsPanel.transform, "MÜZİK SESİ",
+            new Vector2(-190, 375), new Vector2(-190, 325), AOTAudioSettings.Music, ApplyMusicVolume, 340f, out musicVolumeText);
+        effectsVolumeSlider = CreateVolumeControl(settingsPanel.transform, "EFEKT SESİ",
+            new Vector2(190, 375), new Vector2(190, 325), AOTAudioSettings.Effects, ApplyEffectsVolume, 340f, out effectsVolumeText);
+        CreateText(settingsPanel.transform, "Fare Hassasiyeti", new Vector2(570, 375), new Vector2(340, 35), 20);
+        sensitivitySlider = CreateSlider(settingsPanel.transform, new Vector2(570, 325), 0.2f, 10f, 340f);
+        sensitivityText = CreateText(settingsPanel.transform, "", new Vector2(570, 280), new Vector2(340, 30), 18);
 
         CreateText(settingsPanel.transform, "TUŞ ATAMALARI", new Vector2(0, 220), new Vector2(500, 45), 28);
         CreateText(settingsPanel.transform, "Butona tıkla, ardından yeni tuşa bas. İptal: ESC", new Vector2(0, 175), new Vector2(1000, 35), 18);
@@ -304,15 +327,32 @@ public class TitanPauseMenu : MonoBehaviour
         }
     }
 
-    Slider CreateSlider(Transform parent, Vector2 position)
+    Slider CreateVolumeControl(Transform parent, string label, Vector2 labelPosition, Vector2 sliderPosition,
+        float initialValue, UnityAction<float> onChanged, float width, out Text valueText)
     {
-        GameObject obj = new GameObject("Sensitivity Slider");
+        Text labelText = CreateText(parent, label + "  " + Mathf.RoundToInt(initialValue * 100f) + "%",
+            labelPosition, new Vector2(width, 34f), 20);
+        valueText = labelText;
+        Slider slider = CreateSlider(parent, sliderPosition, 0f, 1f, width, label + " Slider");
+        slider.SetValueWithoutNotify(Mathf.Clamp01(initialValue));
+        slider.onValueChanged.AddListener(value =>
+        {
+            labelText.text = label + "  " + Mathf.RoundToInt(value * 100f) + "%";
+            onChanged.Invoke(value);
+        });
+        return slider;
+    }
+
+    Slider CreateSlider(Transform parent, Vector2 position, float minValue = 0.2f,
+        float maxValue = 10f, float width = 420f, string sliderName = "Sensitivity Slider")
+    {
+        GameObject obj = new GameObject(sliderName);
         obj.transform.SetParent(parent, false);
         RectTransform rect = obj.AddComponent<RectTransform>();
         rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
         rect.pivot = new Vector2(0.5f, 0.5f);
         rect.anchoredPosition = position;
-        rect.sizeDelta = new Vector2(420, 30);
+        rect.sizeDelta = new Vector2(width, 30);
 
         GameObject background = new GameObject("Background");
         background.transform.SetParent(obj.transform, false);
@@ -343,7 +383,7 @@ public class TitanPauseMenu : MonoBehaviour
         Image handleImage = handle.AddComponent<Image>(); handleImage.color = Color.white;
 
         Slider slider = obj.AddComponent<Slider>();
-        slider.minValue = 0.2f; slider.maxValue = 10f; slider.wholeNumbers = false;
+        slider.minValue = minValue; slider.maxValue = maxValue; slider.wholeNumbers = false;
         slider.direction = Slider.Direction.LeftToRight;
         slider.fillRect = fillRect; slider.handleRect = handleRect;
         slider.targetGraphic = handleImage; slider.transition = Selectable.Transition.None;
@@ -356,6 +396,17 @@ public class TitanPauseMenu : MonoBehaviour
         if (player != null) player.mouseSensitivity = value;
         PlayerPrefs.SetFloat(SensitivityKey, value);
         UpdateSensitivityText(value);
+    }
+
+    void ApplyMasterVolume(float value) => SaveAudioVolume("AOT_MasterVolume", value);
+    void ApplyMusicVolume(float value) => SaveAudioVolume("AOT_MusicVolume", value);
+    void ApplyEffectsVolume(float value) => SaveAudioVolume("AOT_EffectsVolume", value);
+
+    void SaveAudioVolume(string key, float value)
+    {
+        PlayerPrefs.SetFloat(key, Mathf.Clamp01(value));
+        PlayerPrefs.Save();
+        AOTGameRuntime.RefreshAudioSettings();
     }
 
     void UpdateSensitivityText(float value)
@@ -440,6 +491,15 @@ public class TitanPauseMenu : MonoBehaviour
         waitingForKey = false;
         settingsPanel.SetActive(false);
         menuPanel.SetActive(true);
+    }
+
+    void ReturnToMainMenu()
+    {
+        waitingForKey = false;
+        AOTProgression.CancelMission();
+        PlayerPrefs.Save();
+        Time.timeScale = 1f;
+        SceneManager.LoadScene("AOTMenu");
     }
 
     void RestartGame()

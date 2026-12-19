@@ -1,6 +1,7 @@
+using System.Collections.Generic;
 using UnityEngine;
 
-/// <summary>Resolves one sword swing against Titan napes in the space swept in front of the player.</summary>
+/// <summary>Resolves a sword swing from the animated blade meshes against Titan napes.</summary>
 public class TitanCombat : MonoBehaviour
 {
     [Header("Legacy scene reference retained for compatibility; attacks use player facing")]
@@ -9,10 +10,14 @@ public class TitanCombat : MonoBehaviour
     [Header("Attack area")]
     public float attackRange = 4.8f;
     public Vector3 swingBox = new Vector3(2.8f, 2.6f, 4.8f);
-    public float swingForwardOffset = 1.65f;
+    public float swingForwardOffset = 0.65f;
     public float swingHeight = 1.25f;
     [Range(0f, 180f)] public float backAngle = 70f;
     public int napeDamage = 1;
+    [Min(0.02f)] public float bladeContactRadius = 0.12f;
+    [Min(0.05f)] public float napeStrikeRadius = 0.35f;
+    [Min(0f)] public float napeBelowCenter = 0.45f;
+    [Min(0f)] public float napeAboveCenter = 0.18f;
 
     [Header("Audio (optional clips; generated fallback used when empty)")]
     public AudioClip swordSwingClip;
@@ -23,7 +28,24 @@ public class TitanCombat : MonoBehaviour
     private AudioSource audioSource;
     private AudioClip fallbackSwing;
     private AudioClip fallbackHit;
+    private readonly Collider[] swordContactHits = new Collider[64];
     private readonly RaycastHit[] occlusionHits = new RaycastHit[32];
+    private readonly BladeProbe[] bladeProbes = new BladeProbe[2];
+    private readonly Vector3[] bladeStarts = new Vector3[2];
+    private readonly Vector3[] bladeTips = new Vector3[2];
+    private readonly Vector3[] previousBladeStarts = new Vector3[2];
+    private readonly Vector3[] previousBladeTips = new Vector3[2];
+    private bool hasPreviousBladeSample;
+    private bool bladeUseConsumedThisSwing;
+    private bool damageAppliedThisSwing;
+
+    private sealed class BladeProbe
+    {
+        public SkinnedMeshRenderer renderer;
+        public Transform hand;
+        public Mesh bakedMesh;
+        public List<Vector3> vertices;
+    }
 
     void Awake()
     {
@@ -33,6 +55,7 @@ public class TitanCombat : MonoBehaviour
         audioSource.spatialBlend = 0f;
         if (swordSwingClip == null) fallbackSwing = AOTAudioSynthesis.Get(AOTSoundEvent.SwordSwing);
         if (titanHitClip == null) fallbackHit = AOTAudioSynthesis.Get(AOTSoundEvent.TitanImpact);
+        InitializeBladeProbes();
     }
 
     /// <summary>Called as soon as the attack animation starts, whether or not it connects.</summary>
@@ -41,62 +64,224 @@ public class TitanCombat : MonoBehaviour
         PlayOneShot(swordSwingClip != null ? swordSwingClip : fallbackSwing, swingVolume);
     }
 
-    /// <summary>Returns true only when a single valid rear nape has been hit.</summary>
+    public void BeginSwing()
+    {
+        hasPreviousBladeSample = false;
+        bladeUseConsumedThisSwing = false;
+        damageAppliedThisSwing = false;
+    }
+
+    /// <summary>
+    /// Spends one blade use when an animated blade physically contacts a Titan.
+    /// Damage is limited to the animated neck capsule while the player is behind
+    /// the Titan. The sword pose is sampled through the swing window.
+    /// </summary>
     public bool Attack()
     {
-        Vector3 forward = transform.forward;
-        forward.y = 0f;
-        if (forward.sqrMagnitude < 0.001f) return false;
-        forward.Normalize();
+        if (damageAppliedThisSwing) return false;
 
-        Vector3 center = transform.position + Vector3.up * swingHeight + forward * swingForwardOffset;
-        Quaternion orientation = Quaternion.LookRotation(forward, Vector3.up);
-        Vector3 halfExtents = new Vector3(
-            Mathf.Max(0.1f, swingBox.x * 0.5f),
-            Mathf.Max(0.1f, swingBox.y * 0.5f),
-            Mathf.Min(Mathf.Max(0.1f, swingBox.z * 0.5f), Mathf.Max(0.1f, attackRange * 0.5f)));
+        int bladeCount = UpdateBladeSegments();
+        if (bladeCount == 0) return false;
 
-        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
-        TitanHealth bestTarget = null;
-        float bestDistance = float.MaxValue;
-        foreach (TitanHealth titan in titans)
+        TitanHealth contactedTitan = null;
+        float closestContactDistance = float.MaxValue;
+        TitanHealth napeTarget = null;
+        float closestNapeDistance = float.MaxValue;
+        float contactRadius = Mathf.Max(0.02f, bladeContactRadius);
+        float napeRadius = Mathf.Max(0.05f, napeStrikeRadius);
+        float napeRadiusSqr = (napeRadius + contactRadius) * (napeRadius + contactRadius);
+        float rearDotLimit = -Mathf.Cos(backAngle * Mathf.Deg2Rad);
+
+        for (int bladeIndex = 0; bladeIndex < bladeCount; bladeIndex++)
         {
-            if (titan == null || titan.napePoint == null || titan.IsDead) continue;
-
-            Vector3 toPlayer = transform.position - titan.transform.position;
-            toPlayer.y = 0f;
-            Vector3 titanForward = titan.transform.forward;
-            titanForward.y = 0f;
-            if (toPlayer.sqrMagnitude < 0.001f || titanForward.sqrMagnitude < 0.001f) continue;
-
-            // Keep the rear-only rule independent of the camera and the nape's visible placement.
-            float rearDotLimit = -Mathf.Cos(backAngle * Mathf.Deg2Rad);
-            if (Vector3.Dot(titanForward.normalized, toPlayer.normalized) > rearDotLimit) continue;
-
-            Vector3 napeOffset = titan.napePoint.position - center;
-            Vector3 localNape = Quaternion.Inverse(orientation) * napeOffset;
-            if (Mathf.Abs(localNape.x) > halfExtents.x ||
-                Mathf.Abs(localNape.y) > halfExtents.y ||
-                Mathf.Abs(localNape.z) > halfExtents.z) continue;
-
-            if (IsOccludedByWorld(titan, center, titan.napePoint.position)) continue;
-
-            float distance = (titan.napePoint.position - transform.position).sqrMagnitude;
-            if (distance < bestDistance)
+            int sampleCount = hasPreviousBladeSample ? 3 : 1;
+            for (int sampleIndex = 0; sampleIndex < sampleCount; sampleIndex++)
             {
-                bestDistance = distance;
-                bestTarget = titan;
+                float interpolation = sampleCount == 1 ? 1f : sampleIndex * 0.5f;
+                Vector3 bladeStart = hasPreviousBladeSample
+                    ? Vector3.Lerp(previousBladeStarts[bladeIndex], bladeStarts[bladeIndex], interpolation)
+                    : bladeStarts[bladeIndex];
+                Vector3 bladeTip = hasPreviousBladeSample
+                    ? Vector3.Lerp(previousBladeTips[bladeIndex], bladeTips[bladeIndex], interpolation)
+                    : bladeTips[bladeIndex];
+                int contactCount = Physics.OverlapCapsuleNonAlloc(bladeStart, bladeTip, contactRadius,
+                    swordContactHits, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+
+                for (int contactIndex = 0; contactIndex < contactCount; contactIndex++)
+                {
+                    Collider contact = swordContactHits[contactIndex];
+                    if (contact == null) continue;
+
+                    TitanHealth titan = contact.GetComponentInParent<TitanHealth>();
+                    if (titan == null || titan.IsDead) continue;
+
+                    Vector3 bladeMidpoint = (bladeStart + bladeTip) * 0.5f;
+                    Vector3 closestPoint = contact.ClosestPoint(bladeMidpoint);
+                    if (IsOccludedByWorld(titan, bladeMidpoint, closestPoint)) continue;
+
+                    float contactDistance = (closestPoint - transform.position).sqrMagnitude;
+                    if (contactDistance < closestContactDistance)
+                    {
+                        closestContactDistance = contactDistance;
+                        contactedTitan = titan;
+                    }
+
+                    Vector3 toPlayer = transform.position - titan.transform.position;
+                    toPlayer.y = 0f;
+                    Vector3 titanForward = titan.transform.forward;
+                    titanForward.y = 0f;
+                    if (toPlayer.sqrMagnitude < 0.001f || titanForward.sqrMagnitude < 0.001f) continue;
+                    if (Vector3.Dot(titanForward.normalized, toPlayer.normalized) > rearDotLimit) continue;
+
+                    Vector3 napePosition = titan.NapeWorldPosition;
+                    Vector3 napeHeadward = titan.NapeHeadwardDirection;
+                    Vector3 napeLow = napePosition - napeHeadward * napeBelowCenter;
+                    Vector3 napeHigh = napePosition + napeHeadward * napeAboveCenter;
+                    float closestNapePointDistance = float.MaxValue;
+                    Vector3 bladePoint = bladeStart;
+                    Vector3 targetPoint = napePosition;
+                    // Sweep along the neck capsule so hits just below the nape are
+                    // accepted while shoulders and the upper back remain outside it.
+                    for (int napeStep = 0; napeStep <= 4; napeStep++)
+                    {
+                        Vector3 axisPoint = Vector3.Lerp(napeLow, napeHigh, napeStep * 0.25f);
+                        Vector3 bladeAxisPoint = ClosestPointOnSegment(axisPoint, bladeStart, bladeTip);
+                        float distanceSqr = (axisPoint - bladeAxisPoint).sqrMagnitude;
+                        if (distanceSqr >= closestNapePointDistance) continue;
+                        closestNapePointDistance = distanceSqr;
+                        bladePoint = bladeAxisPoint;
+                        targetPoint = axisPoint;
+                    }
+
+                    if (closestNapePointDistance > napeRadiusSqr) continue;
+                    if (IsOccludedByWorld(titan, bladePoint, targetPoint)) continue;
+
+                    float distance = (napePosition - transform.position).sqrMagnitude;
+                    if (distance < closestNapeDistance)
+                    {
+                        closestNapeDistance = distance;
+                        napeTarget = titan;
+                    }
+                }
             }
         }
 
-        if (bestTarget == null) return false;
-        if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0) return false;
-        if (!AOTProgression.ConsumeBladeUse()) return false;
+        // Keep the previous animated blade pose so the next frame checks the
+        // short swept path too; fast slashes can cross the nape between frames.
+        for (int i = 0; i < bladeCount; i++)
+        {
+            previousBladeStarts[i] = bladeStarts[i];
+            previousBladeTips[i] = bladeTips[i];
+        }
+        hasPreviousBladeSample = true;
+
+        if (contactedTitan == null) return false;
+        if (!bladeUseConsumedThisSwing)
+        {
+            if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0) return false;
+            if (!AOTProgression.ConsumeBladeUse()) return false;
+            bladeUseConsumedThisSwing = true;
+        }
+
+        if (napeTarget == null) return false;
 
         int damage = Mathf.Max(1, Mathf.RoundToInt(napeDamage * AOTProgression.GetDamageMultiplier()));
-        bestTarget.TakeDamage(damage);
+        napeTarget.TakeDamage(damage);
+        damageAppliedThisSwing = true;
         PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
         return true;
+    }
+
+    void InitializeBladeProbes()
+    {
+        Animator animator = GetComponentInChildren<Animator>();
+        if (animator == null) return;
+
+        Transform leftHand = animator.GetBoneTransform(HumanBodyBones.LeftHand);
+        Transform rightHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+        SkinnedMeshRenderer[] renderers = GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            SkinnedMeshRenderer candidate = renderers[i];
+            if (bladeProbes[0] == null && candidate.name.Contains("SwordL"))
+                bladeProbes[0] = CreateBladeProbe(candidate, leftHand);
+            else if (bladeProbes[1] == null && candidate.name.Contains("SwordR"))
+                bladeProbes[1] = CreateBladeProbe(candidate, rightHand);
+        }
+    }
+
+    static BladeProbe CreateBladeProbe(SkinnedMeshRenderer renderer, Transform hand)
+    {
+        if (renderer == null || hand == null || renderer.sharedMesh == null)
+            return null;
+
+        return new BladeProbe
+        {
+            renderer = renderer,
+            hand = hand,
+            bakedMesh = new Mesh { name = renderer.name + "_CombatProbeRuntime", hideFlags = HideFlags.DontSave },
+            vertices = new List<Vector3>(renderer.sharedMesh.vertexCount)
+        };
+    }
+
+    int UpdateBladeSegments()
+    {
+        int segmentCount = 0;
+        for (int i = 0; i < bladeProbes.Length; i++)
+        {
+            BladeProbe probe = bladeProbes[i];
+            if (probe == null || probe.renderer == null || probe.hand == null || probe.bakedMesh == null)
+                continue;
+
+            probe.renderer.BakeMesh(probe.bakedMesh);
+            probe.bakedMesh.GetVertices(probe.vertices);
+            Vector3 grip = probe.hand.position;
+            Vector3 tip = grip;
+            float closestSqrDistance = float.MaxValue;
+            float farthestSqrDistance = 0f;
+            for (int vertexIndex = 0; vertexIndex < probe.vertices.Count; vertexIndex++)
+            {
+                Vector3 worldVertex = probe.renderer.transform.TransformPoint(probe.vertices[vertexIndex]);
+                float distance = (worldVertex - probe.hand.position).sqrMagnitude;
+                if (distance < closestSqrDistance)
+                {
+                    closestSqrDistance = distance;
+                    grip = worldVertex;
+                }
+                if (distance > farthestSqrDistance)
+                {
+                    farthestSqrDistance = distance;
+                    tip = worldVertex;
+                }
+            }
+
+            if (farthestSqrDistance < 0.01f)
+                continue;
+
+            bladeStarts[segmentCount] = grip;
+            bladeTips[segmentCount] = tip;
+            segmentCount++;
+        }
+
+        return segmentCount;
+    }
+
+    static Vector3 ClosestPointOnSegment(Vector3 point, Vector3 start, Vector3 end)
+    {
+        Vector3 segment = end - start;
+        float lengthSquared = segment.sqrMagnitude;
+        if (lengthSquared < 0.0001f) return start;
+        float amount = Mathf.Clamp01(Vector3.Dot(point - start, segment) / lengthSquared);
+        return start + segment * amount;
+    }
+
+    void OnDestroy()
+    {
+        for (int i = 0; i < bladeProbes.Length; i++)
+        {
+            if (bladeProbes[i] != null && bladeProbes[i].bakedMesh != null)
+                Destroy(bladeProbes[i].bakedMesh);
+        }
     }
 
     void PlayOneShot(AudioClip clip, float volume)

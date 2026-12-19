@@ -808,14 +808,12 @@ public static class ShiganshinaSceneBuilder
     static Mesh CreateLandmarkMesh()
     {
         MeshBuilder b = new MeshBuilder();
-        // Split both plinth courses around the entrance so the opening reaches
-        // ground level instead of being a doorway painted above a solid base.
+        // Split both plinth courses around the entrance so the raised stair
+        // approach leads into a real open doorway instead of a painted one.
         b.Box(new Vector3(-20.75f, 1.4f, 0), new Vector3(24.5f, 2.8f, 44f), 0);
         b.Box(new Vector3(20.75f, 1.4f, 0), new Vector3(24.5f, 2.8f, 44f), 0);
         b.Box(new Vector3(-19.5f, 3.25f, 0), new Vector3(22f, .9f, 40f), 1);
         b.Box(new Vector3(19.5f, 3.25f, 0), new Vector3(22f, .9f, 40f), 1);
-        // Leave the center of the plinth open all the way into the hall. A rear
-        // infill here reads as a blank wall from the approach even when walkable.
         // Four separate walls leave a genuine walk-through entrance and an empty hall.
         b.Box(new Vector3(0, 15f, 15.8f), new Vector3(43f, 22f, 2f), 0);
         b.Box(new Vector3(-20.5f, 15f, 0), new Vector3(2f, 22f, 32f), 0);
@@ -898,6 +896,9 @@ public static class ShiganshinaSceneBuilder
         b.Box(new Vector3(0, 52f, 5f), new Vector3(9.5f, 8f, 9.5f), 0);
         b.Cone(new Vector3(0, 56f, 5f), 7.5f, 16f, 14, 3);
         b.Cone(new Vector3(0, 71.2f, 5f), .55f, 7f, 10, 1);
+        // Solid stone core closes the hollow space under the raised hall; the
+        // stair treads meet its top at the same 3.8 m approach height.
+        b.Box(new Vector3(0, 1.9f, -3.5f), new Vector3(39f, 3.8f, 37f), 0);
         return b.Save("Central_Commandery", MeshPath + "/Central_Commandery.asset");
     }
 
@@ -1135,13 +1136,31 @@ public static class ShiganshinaSceneBuilder
         GameObject fountain = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
         fountain.name = "Civic Fountain"; fountain.transform.SetParent(root, false);
         fountain.transform.localPosition = new Vector3(38f, .55f, -20f); fountain.transform.localScale = new Vector3(10f, .55f, 10f);
-        fountain.GetComponent<MeshRenderer>().sharedMaterial = mats.cobble; SetStatic(fountain);
+        fountain.GetComponent<MeshRenderer>().sharedMaterial = mats.cobble;
+        UseExactPrimitiveMeshCollider(fountain);
+        SetStatic(fountain);
         GameObject water = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
         water.name = "Fountain Basin Water"; water.transform.SetParent(root, false);
         water.transform.localPosition = new Vector3(38f, 1.07f, -20f); water.transform.localScale = new Vector3(7.8f, .045f, 7.8f);
-        water.GetComponent<MeshRenderer>().sharedMaterial = mats.water; water.GetComponent<Collider>().enabled = false;
+        water.GetComponent<MeshRenderer>().sharedMaterial = mats.water;
+        UseExactPrimitiveMeshCollider(water);
         CreateLandmarkLight(root);
         SetStatic(root.gameObject);
+    }
+
+    static void UseExactPrimitiveMeshCollider(GameObject target)
+    {
+        Collider primitiveCollider = target.GetComponent<Collider>();
+        if (primitiveCollider != null)
+            UnityEngine.Object.DestroyImmediate(primitiveCollider);
+
+        MeshFilter meshFilter = target.GetComponent<MeshFilter>();
+        if (meshFilter == null || meshFilter.sharedMesh == null)
+            return;
+
+        MeshCollider meshCollider = target.AddComponent<MeshCollider>();
+        meshCollider.sharedMesh = meshFilter.sharedMesh;
+        meshCollider.convex = false;
     }
 
     static void ConfigureLandmarkColliders(GameObject building)
@@ -1152,6 +1171,7 @@ public static class ShiganshinaSceneBuilder
         foreach (Transform child in building.transform)
             if (child.name.StartsWith("Commandery Climbable Roof") ||
                 child.name.StartsWith("Commandery Foundation Collider") ||
+                child.name == "Commandery Lower Foundation Collider" ||
                 child.name.StartsWith("Commandery Upper Plinth Collider") ||
                 child.name.StartsWith("Commandery Stair Collider") ||
                 child.name.StartsWith("Commandery Entry Landing Collider") ||
@@ -1160,10 +1180,11 @@ public static class ShiganshinaSceneBuilder
                 obsoleteRoofColliders.Add(child.gameObject);
         foreach (GameObject old in obsoleteRoofColliders) UnityEngine.Object.DestroyImmediate(old);
 
-        // Match the split stone base exactly, preserving a walkable tunnel from
-        // ground level through the raised facade and into the empty hall.
+        // Match the masonry and solid lower core, closing the under-building
+        // passage while keeping the stair approach and elevated entry walkable.
         AddBoxCollider(building.transform, "Commandery Foundation Collider Left", new Vector3(-20.75f, 1.4f, 0), new Vector3(24.5f, 2.8f, 44f), Quaternion.identity);
         AddBoxCollider(building.transform, "Commandery Foundation Collider Right", new Vector3(20.75f, 1.4f, 0), new Vector3(24.5f, 2.8f, 44f), Quaternion.identity);
+        AddBoxCollider(building.transform, "Commandery Lower Foundation Collider", new Vector3(0f, 1.9f, -3.5f), new Vector3(39f, 3.8f, 37f), Quaternion.identity);
         AddBoxCollider(building.transform, "Commandery Upper Plinth Collider Left", new Vector3(-19.5f, 3.25f, 0), new Vector3(22f, .9f, 40f), Quaternion.identity);
         AddBoxCollider(building.transform, "Commandery Upper Plinth Collider Right", new Vector3(19.5f, 3.25f, 0), new Vector3(22f, .9f, 40f), Quaternion.identity);
         for (int i = 0; i < 16; i++)
@@ -1257,7 +1278,7 @@ public static class ShiganshinaSceneBuilder
     static void BuildMarkets(Transform parent, MeshSet meshes, MaterialSet mats)
     {
         Transform root = new GameObject("Markets, Inns and Street Furnishings").transform; root.SetParent(parent, false);
-        Vector3[] stalls = { new Vector3(-39,0,-12), new Vector3(39,0,-12), new Vector3(-42,0,16), new Vector3(42,0,16), new Vector3(-75,0,75), new Vector3(75,0,75) };
+        Vector3[] stalls = { new Vector3(-39,-1.42f,-12), new Vector3(39,-1.42f,-12), new Vector3(-42,-1.42f,16), new Vector3(42,-1.42f,16), new Vector3(-75,-1.42f,75), new Vector3(75,-1.42f,75) };
         for (int i = 0; i < stalls.Length; i++)
         {
             GameObject stall = MeshObject("Covered Market Stall " + (i + 1), meshes.stall, root, new[] { mats.timber, mats.stone, mats.roofPalette[i % mats.roofPalette.Length] }, false);
@@ -1269,7 +1290,7 @@ public static class ShiganshinaSceneBuilder
         {
             float angle = (float)random.NextDouble() * Mathf.PI * 2;
             float radius = random.Next(48, 184);
-            Vector3 p = new Vector3(Mathf.Cos(angle) * radius, .6f, Mathf.Sin(angle) * radius);
+            Vector3 p = new Vector3(Mathf.Cos(angle) * radius, .061f, Mathf.Sin(angle) * radius);
             GameObject barrel = MeshObject("Roadside Oak Barrel", meshes.barrel, root, new[] { mats.timber, mats.cobble, mats.stone }, false);
             barrel.transform.SetPositionAndRotation(p, Quaternion.Euler(0, random.Next(0, 360), 0));
             barrel.AddComponent<CapsuleCollider>().height = 1.35f;

@@ -17,8 +17,22 @@ public class TitanPlayerController : MonoBehaviour
 
     [Header("Sword Attack")]
     [Range(0.1f, 0.95f)]
-    public float damageMoment = 0.75f;
+    public float damageMoment = 0.5f;
+    [Range(0.05f, 0.45f)] public float damageWindowHalfWidth = 0.25f;
     public float attackFailsafeTime = 5f;
+
+    [Header("Manual Blade Reload")]
+    [Min(0.1f)] public float manualReloadDuration = 1f;
+
+    [Header("ODM Flight Pose")]
+    [Min(0.05f)] public float flightPoseTransitionDuration = 0.3f;
+    [Min(0.01f)] public float flightLateralResponse = 0.14f;
+    [Range(0f, 0.35f)] public float flightBankAmount = 0.18f;
+    [Range(-1f, 1f)] public float flightTorsoLean = -0.42f;
+    [Range(-1f, 1f)] public float flightLegTrail = 0.2f;
+    [Min(0f)] public float flightForwardLeanDegrees = 36f;
+    [Min(0.01f)] public float flightCameraTransition = 0.22f;
+    [Range(0f, 0.5f)] public float flightCameraSideOffset = 0.5f;
 
     [Header("Health")]
     public int maxHealth = 100;
@@ -32,9 +46,100 @@ public class TitanPlayerController : MonoBehaviour
 
     private bool isAttacking;
     private bool damageApplied;
+    private bool swingSoundPlayed;
     private float attackStartTime;
     private float attackUnlockTime;
     private float attackDuration;
+    private bool isReloading;
+    private float manualReloadFinishTime;
+    private string combatNotice;
+    private float combatNoticeExpiresAt;
+
+    public bool IsReloading => isReloading;
+    public string CombatNotice
+    {
+        get
+        {
+            if (isReloading)
+                return "KILIÇ YENİLENİYOR...";
+            return Time.unscaledTime < combatNoticeExpiresAt ? combatNotice : string.Empty;
+        }
+    }
+
+    private enum FlightMuscle
+    {
+        SpineFrontBack,
+        ChestFrontBack,
+        UpperChestFrontBack,
+        SpineLeftRight,
+        ChestLeftRight,
+        UpperChestLeftRight,
+        LeftLegFrontBack,
+        RightLegFrontBack,
+        LeftLowerLegStretch,
+        RightLowerLegStretch,
+        Count
+    }
+
+    private static readonly string[] FlightMuscleNames =
+    {
+        "Spine Front-Back",
+        "Chest Front-Back",
+        "UpperChest Front-Back",
+        "Spine Left-Right",
+        "Chest Left-Right",
+        "UpperChest Left-Right",
+        "Left Upper Leg Front-Back",
+        "Right Upper Leg Front-Back",
+        "Left Lower Leg Stretch",
+        "Right Lower Leg Stretch"
+    };
+
+    private static readonly float[] FlightMuscleTargets =
+    {
+        -0.2f, -0.16f, -0.1f,
+        0f, 0f, 0f,
+        0.2f, 0.2f,
+        0.04f, 0.04f
+    };
+
+    private HumanPoseHandler flightPoseHandler;
+    private HumanPose flightPose;
+    private Transform flightHips;
+    private Transform flightSpine;
+    private Transform flightChest;
+    private Transform flightUpperChest;
+    private FlightSwordMesh leftFlightSword;
+    private FlightSwordMesh rightFlightSword;
+    private readonly int[] flightMuscleIndices = new int[(int)FlightMuscle.Count];
+    private int[] flightGripMuscleIndices = new int[0];
+    private float[] flightGripMuscleTargets = new float[0];
+    private float flightPoseWeight;
+    private float flightLateral;
+    private float flightLateralVelocity;
+    private Vector3 cameraPivotBaseLocalPosition;
+    private float cameraLensBaseSideOffset;
+    private bool hasCameraPivotBaseLocalPosition;
+    private float flightCameraSidePosition;
+    private float flightCameraSideVelocity;
+
+    private sealed class FlightSwordMesh
+    {
+        public SkinnedMeshRenderer renderer;
+        public Transform hand;
+        public Transform indexBase;
+        public Mesh sourceMesh;
+        public Mesh correctedMesh;
+        public Mesh bakedMesh;
+        public Transform[] bones;
+        public Matrix4x4[] sourceBindposes;
+        public Matrix4x4[] correctedBindposes;
+        public Bounds sourceLocalBounds;
+        public Bounds correctedLocalBounds;
+        public Vector3 gripOffsetInHandSpace;
+        public Vector3 tipOffsetInHandSpace;
+        public bool hasGripAndTip;
+    }
 
     private static readonly int SpeedHash = Animator.StringToHash("Speed");
     private static readonly int SwordAttackHash = Animator.StringToHash("SwordAttack");
@@ -53,8 +158,18 @@ public class TitanPlayerController : MonoBehaviour
             animator = GetComponentInChildren<Animator>();
         if (animator == null)
             Debug.LogError("Animator bulunamadı!");
+        else
+            InitializeFlightPose();
         if (cameraPivot == null)
             Debug.LogWarning("Camera Pivot atanmamış!");
+        else
+        {
+            cameraPivotBaseLocalPosition = cameraPivot.localPosition;
+            Camera playerCamera = cameraPivot.GetComponentInChildren<Camera>(true);
+            if (playerCamera != null)
+                cameraLensBaseSideOffset = cameraPivot.InverseTransformPoint(playerCamera.transform.position).x;
+            hasCameraPivotBaseLocalPosition = true;
+        }
         if (odmController == null)
             odmController = GetComponent<TitanODMController>();
 
@@ -76,30 +191,397 @@ public class TitanPlayerController : MonoBehaviour
 
         Look();
         Move();
+        UpdateManualReload();
         HandleAttack();
         HandleManualReload();
     }
 
     void LateUpdate()
     {
-        if (!isAttacking || animator == null)
+        if (isAttacking && animator != null)
+        {
+            AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
+            bool inSwordAttack = state.IsName("SwordAttack");
+            float hitWindowStart = Mathf.Clamp01(damageMoment - damageWindowHalfWidth);
+            float hitWindowEnd = Mathf.Clamp01(damageMoment + damageWindowHalfWidth);
+            if (!damageApplied && inSwordAttack && state.normalizedTime >= hitWindowStart &&
+                state.normalizedTime <= hitWindowEnd)
+            {
+                damageApplied = titanCombat != null && titanCombat.Attack();
+            }
+
+            bool strikeWindowEnded = inSwordAttack
+                ? state.normalizedTime > hitWindowEnd
+                : Time.time - attackStartTime >= attackDuration * hitWindowEnd;
+            if (!damageApplied && !swingSoundPlayed && strikeWindowEnded && titanCombat != null)
+            {
+                titanCombat.PlaySwingSound();
+                swingSoundPlayed = true;
+            }
+
+            if (Time.time >= attackUnlockTime ||
+                Time.time - attackStartTime >= Mathf.Max(attackFailsafeTime, 1f))
+            {
+                FinishAttack();
+            }
+        }
+
+        UpdateFlightPose();
+    }
+
+    void InitializeFlightPose()
+    {
+        if (animator == null || animator.avatar == null || !animator.avatar.isValid || !animator.isHuman)
             return;
 
-        AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
-        if (!damageApplied && state.IsName("SwordAttack") && state.normalizedTime >= damageMoment)
+        string[] availableMuscles = HumanTrait.MuscleName;
+        int gripMuscleCount = 0;
+        for (int muscle = 0; muscle < availableMuscles.Length; muscle++)
         {
-            damageApplied = true;
-            bool hitTitan = titanCombat != null && titanCombat.Attack();
-            // A hit already plays the impact clip; only misses get the swing clip.
-            if (!hitTitan && titanCombat != null)
-                titanCombat.PlaySwingSound();
+            if (IsGripFingerMuscle(availableMuscles[muscle]))
+                gripMuscleCount++;
+        }
+        flightGripMuscleIndices = new int[gripMuscleCount];
+        flightGripMuscleTargets = new float[gripMuscleCount];
+        int gripMuscleIndex = 0;
+        for (int muscle = 0; muscle < availableMuscles.Length; muscle++)
+        {
+            string muscleName = availableMuscles[muscle];
+            if (!IsGripFingerMuscle(muscleName))
+                continue;
+
+            flightGripMuscleIndices[gripMuscleIndex] = muscle;
+            flightGripMuscleTargets[gripMuscleIndex] = muscleName.Contains("Thumb") ? -0.25f : -0.45f;
+            gripMuscleIndex++;
         }
 
-        if (Time.time >= attackUnlockTime ||
-            Time.time - attackStartTime >= Mathf.Max(attackFailsafeTime, 1f))
+        for (int i = 0; i < flightMuscleIndices.Length; i++)
         {
-            FinishAttack();
+            flightMuscleIndices[i] = -1;
+            for (int muscle = 0; muscle < availableMuscles.Length; muscle++)
+            {
+                if (availableMuscles[muscle] != FlightMuscleNames[i])
+                    continue;
+                flightMuscleIndices[i] = muscle;
+                break;
+            }
         }
+
+        flightPose.muscles = new float[HumanTrait.MuscleCount];
+        flightPoseHandler = new HumanPoseHandler(animator.avatar, animator.transform);
+        flightHips = animator.GetBoneTransform(HumanBodyBones.Hips);
+        flightSpine = animator.GetBoneTransform(HumanBodyBones.Spine);
+        flightChest = animator.GetBoneTransform(HumanBodyBones.Chest);
+        flightUpperChest = animator.GetBoneTransform(HumanBodyBones.UpperChest);
+
+        Transform leftHand = animator.GetBoneTransform(HumanBodyBones.LeftHand);
+        Transform rightHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+        Transform leftIndexBase = animator.GetBoneTransform(HumanBodyBones.LeftIndexProximal);
+        Transform rightIndexBase = animator.GetBoneTransform(HumanBodyBones.RightIndexProximal);
+        SkinnedMeshRenderer[] characterRenderers = animator.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        for (int i = 0; i < characterRenderers.Length; i++)
+        {
+            SkinnedMeshRenderer candidate = characterRenderers[i];
+            if (leftFlightSword == null && candidate.name.Contains("SwordL"))
+                leftFlightSword = CreateFlightSwordMesh(candidate, leftHand, leftIndexBase);
+            else if (rightFlightSword == null && candidate.name.Contains("SwordR"))
+                rightFlightSword = CreateFlightSwordMesh(candidate, rightHand, rightIndexBase);
+        }
+    }
+
+    static bool IsGripFingerMuscle(string muscleName)
+    {
+        if (string.IsNullOrEmpty(muscleName) || !muscleName.EndsWith("Stretched"))
+            return false;
+
+        return muscleName.Contains("Thumb") || muscleName.Contains("Index") ||
+               muscleName.Contains("Middle") || muscleName.Contains("Ring") ||
+               muscleName.Contains("Little");
+    }
+
+    FlightSwordMesh CreateFlightSwordMesh(SkinnedMeshRenderer swordRenderer, Transform hand, Transform indexBase)
+    {
+        if (swordRenderer == null || hand == null || swordRenderer.sharedMesh == null)
+            return null;
+
+        Mesh source = swordRenderer.sharedMesh;
+        Matrix4x4[] bindposes = source.bindposes;
+        if (bindposes == null || bindposes.Length == 0)
+            return null;
+
+        Bounds sourceBounds = swordRenderer.localBounds;
+        Bounds correctedBounds = sourceBounds;
+        correctedBounds.Expand(Vector3.one * sourceBounds.extents.magnitude);
+
+        Mesh corrected = Instantiate(source);
+        corrected.name = source.name + "_FlightPoseRuntime";
+        corrected.hideFlags = HideFlags.DontSave;
+
+        Mesh baked = new Mesh
+        {
+            name = source.name + "_FlightPoseBakeRuntime",
+            hideFlags = HideFlags.DontSave
+        };
+
+        return new FlightSwordMesh
+        {
+            renderer = swordRenderer,
+            hand = hand,
+            indexBase = indexBase,
+            sourceMesh = source,
+            correctedMesh = corrected,
+            bakedMesh = baked,
+            bones = swordRenderer.bones,
+            sourceBindposes = bindposes,
+            correctedBindposes = new Matrix4x4[bindposes.Length],
+            sourceLocalBounds = sourceBounds,
+            correctedLocalBounds = correctedBounds
+        };
+    }
+
+    void UpdateFlightPose()
+    {
+        if (flightPoseHandler == null)
+            return;
+
+        // Keep attack and death animations fully under the Animator's control.
+        if (isAttacking || isDead)
+        {
+            flightPoseWeight = 0f;
+            flightLateral = 0f;
+            flightLateralVelocity = 0f;
+            RestoreFlightSwordMeshes();
+            return;
+        }
+
+        bool wantsFlightPose = odmController != null && odmController.IsFlightPoseActive;
+        float blendDuration = Mathf.Max(0.05f, flightPoseTransitionDuration);
+        flightPoseWeight = Mathf.MoveTowards(flightPoseWeight,
+            wantsFlightPose ? 1f : 0f, Time.deltaTime / blendDuration);
+
+        float lateralTarget = wantsFlightPose ? odmController.FlightLateralInput : 0f;
+        flightLateral = Mathf.SmoothDamp(flightLateral, lateralTarget,
+            ref flightLateralVelocity, Mathf.Max(0.01f, flightLateralResponse));
+
+        if (flightPoseWeight <= 0f)
+        {
+            RestoreFlightSwordMeshes();
+            return;
+        }
+
+        flightPoseHandler.GetHumanPose(ref flightPose);
+        float blend = flightPoseWeight * flightPoseWeight * (3f - 2f * flightPoseWeight);
+        for (int i = 0; i < flightMuscleIndices.Length; i++)
+        {
+            int muscleIndex = flightMuscleIndices[i];
+            if (muscleIndex < 0 || muscleIndex >= flightPose.muscles.Length)
+                continue;
+
+            float target;
+            switch ((FlightMuscle)i)
+            {
+                case FlightMuscle.SpineLeftRight:
+                case FlightMuscle.ChestLeftRight:
+                case FlightMuscle.UpperChestLeftRight:
+                    target = flightLateral * flightBankAmount;
+                    break;
+                case FlightMuscle.SpineFrontBack:
+                case FlightMuscle.ChestFrontBack:
+                case FlightMuscle.UpperChestFrontBack:
+                    // Forward bend is applied to the torso bones below. Keep the
+                    // Humanoid muscle neutral so the old backward lean cannot fight it.
+                    target = 0f;
+                    break;
+                case FlightMuscle.LeftLegFrontBack:
+                case FlightMuscle.RightLegFrontBack:
+                    target = flightLegTrail;
+                    break;
+                default:
+                    target = FlightMuscleTargets[i];
+                    break;
+            }
+
+            flightPose.muscles[muscleIndex] = Mathf.Lerp(
+                flightPose.muscles[muscleIndex], target, blend);
+        }
+
+        for (int i = 0; i < flightGripMuscleIndices.Length; i++)
+        {
+            int muscleIndex = flightGripMuscleIndices[i];
+            if (muscleIndex >= 0 && muscleIndex < flightPose.muscles.Length)
+            {
+                flightPose.muscles[muscleIndex] = Mathf.Lerp(
+                    flightPose.muscles[muscleIndex], flightGripMuscleTargets[i], blend);
+            }
+        }
+
+        // Raise the rig into a streamlined, sword-out flying posture. The smoothstep
+        // blend above lets the Animator's current pose transition in and out cleanly.
+        // HumanPoseHandler can adjust the avatar root to match its body center.
+        // This effect changes pose only, so preserve the current player/model/hip
+        // positions and let the ODM controller remain the source of movement.
+        Vector3 playerPosition = transform.position;
+        Quaternion playerRotation = transform.rotation;
+        Transform avatarRoot = animator.transform;
+        Vector3 avatarRootLocalPosition = avatarRoot.localPosition;
+        Quaternion avatarRootLocalRotation = avatarRoot.localRotation;
+        Vector3 hipsLocalPosition = flightHips != null ? flightHips.localPosition : Vector3.zero;
+
+        flightPoseHandler.SetHumanPose(ref flightPose);
+
+        if (transform.position != playerPosition || transform.rotation != playerRotation)
+            transform.SetPositionAndRotation(playerPosition, playerRotation);
+        if (avatarRoot != transform &&
+            (avatarRoot.localPosition != avatarRootLocalPosition || avatarRoot.localRotation != avatarRootLocalRotation))
+        {
+            avatarRoot.localPosition = avatarRootLocalPosition;
+            avatarRoot.localRotation = avatarRootLocalRotation;
+        }
+        if (flightHips != null && flightHips.localPosition != hipsLocalPosition)
+            flightHips.localPosition = hipsLocalPosition;
+
+        ApplyForwardFlightLean(blend);
+
+        // Aim the sword meshes themselves; blade direction is not driven by wrist
+        // angle. Each tip points down and outward so the blades do not cross.
+        ApplyFlightSwordDirection(leftFlightSword, true, blend);
+        ApplyFlightSwordDirection(rightFlightSword, false, blend);
+    }
+
+    void ApplyForwardFlightLean(float blend)
+    {
+        // Add the bend to the torso bones after the Animator evaluates its pose.
+        // Local X is the humanoid rig's forward/back bend axis; this never changes
+        // the player root or the character's world position.
+        float totalLean = Mathf.Max(0f, flightForwardLeanDegrees) * blend;
+        ApplyBonePitch(flightSpine, totalLean * 0.34f);
+        ApplyBonePitch(flightChest, totalLean * 0.38f);
+        ApplyBonePitch(flightUpperChest, totalLean * 0.28f);
+    }
+
+    static void ApplyBonePitch(Transform bone, float degrees)
+    {
+        if (bone != null && Mathf.Abs(degrees) > 0.001f)
+            bone.localRotation = bone.localRotation * Quaternion.AngleAxis(degrees, Vector3.right);
+    }
+
+    void ApplyFlightSwordDirection(FlightSwordMesh sword, bool isLeft, float blend)
+    {
+        if (sword == null || sword.renderer == null || sword.hand == null ||
+            sword.sourceMesh == null || sword.correctedMesh == null)
+            return;
+
+        if (!sword.hasGripAndTip)
+        {
+            sword.renderer.sharedMesh = sword.sourceMesh;
+            sword.renderer.BakeMesh(sword.bakedMesh);
+
+            Vector3[] vertices = sword.bakedMesh.vertices;
+            float nearestSqrDistance = float.PositiveInfinity;
+            float farthestSqrDistance = 0f;
+            Vector3 gripWorld = sword.hand.position;
+            Vector3 tipWorld = sword.hand.position;
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                Vector3 vertexWorld = sword.renderer.transform.TransformPoint(vertices[i]);
+                float distance = (vertexWorld - sword.hand.position).sqrMagnitude;
+                if (distance < nearestSqrDistance)
+                {
+                    nearestSqrDistance = distance;
+                    gripWorld = vertexWorld;
+                }
+                if (distance <= farthestSqrDistance)
+                    continue;
+
+                farthestSqrDistance = distance;
+                tipWorld = vertexWorld;
+            }
+
+            if (farthestSqrDistance < 0.0001f || nearestSqrDistance > 0.1225f)
+                return;
+
+            Quaternion handWorldToLocal = Quaternion.Inverse(sword.hand.rotation);
+            sword.gripOffsetInHandSpace = handWorldToLocal * (gripWorld - sword.hand.position);
+            sword.tipOffsetInHandSpace = handWorldToLocal * (tipWorld - sword.hand.position);
+            sword.hasGripAndTip = true;
+        }
+
+        Vector3 originalGrip = sword.hand.position + sword.hand.rotation * sword.gripOffsetInHandSpace;
+        Vector3 originalTip = sword.hand.position + sword.hand.rotation * sword.tipOffsetInHandSpace;
+        Vector3 originalTipDirection = (originalTip - originalGrip).normalized;
+        Vector3 outward = isLeft ? -transform.right : transform.right;
+        Vector3 desiredTipDirection = (outward * 0.5f - transform.up * 0.8660254f).normalized;
+        Quaternion fullRotation = Quaternion.FromToRotation(originalTipDirection, desiredTipDirection);
+        Quaternion blendedRotation = Quaternion.Slerp(Quaternion.identity, fullRotation, blend);
+        Vector3 desiredGrip = sword.hand.position;
+        if (sword.indexBase != null)
+        {
+            Vector3 palmDirection = sword.indexBase.position - sword.hand.position;
+            if (palmDirection.sqrMagnitude > 0.0001f)
+                desiredGrip += palmDirection.normalized * Mathf.Min(palmDirection.magnitude * 0.5f, 0.045f);
+        }
+        Vector3 blendedGrip = Vector3.Lerp(originalGrip, desiredGrip, blend);
+        Matrix4x4 worldCorrection = Matrix4x4.TRS(blendedGrip, blendedRotation, Vector3.one) *
+                                    Matrix4x4.Translate(-originalGrip);
+
+        int boneCount = sword.bones != null ? sword.bones.Length : 0;
+        int bindposeCount = Mathf.Min(sword.sourceBindposes.Length, boneCount);
+        for (int i = 0; i < sword.sourceBindposes.Length; i++)
+        {
+            if (i >= bindposeCount || sword.bones[i] == null)
+            {
+                sword.correctedBindposes[i] = sword.sourceBindposes[i];
+                continue;
+            }
+
+            Transform bone = sword.bones[i];
+            sword.correctedBindposes[i] = bone.worldToLocalMatrix * worldCorrection *
+                                           bone.localToWorldMatrix * sword.sourceBindposes[i];
+        }
+
+        sword.correctedMesh.bindposes = sword.correctedBindposes;
+        sword.renderer.sharedMesh = sword.correctedMesh;
+        sword.renderer.localBounds = sword.correctedLocalBounds;
+    }
+
+    void RestoreFlightSwordMeshes()
+    {
+        RestoreFlightSwordMesh(leftFlightSword);
+        RestoreFlightSwordMesh(rightFlightSword);
+    }
+
+    static void RestoreFlightSwordMesh(FlightSwordMesh sword)
+    {
+        if (sword != null && sword.renderer != null && sword.sourceMesh != null &&
+            sword.renderer.sharedMesh != sword.sourceMesh)
+        {
+            sword.renderer.sharedMesh = sword.sourceMesh;
+            sword.renderer.localBounds = sword.sourceLocalBounds;
+        }
+    }
+
+    void OnDestroy()
+    {
+        RestoreFlightSwordMeshes();
+        DestroyFlightSwordMesh(leftFlightSword);
+        DestroyFlightSwordMesh(rightFlightSword);
+
+        if (flightPoseHandler == null)
+            return;
+
+        flightPoseHandler.Dispose();
+        flightPoseHandler = null;
+    }
+
+    static void DestroyFlightSwordMesh(FlightSwordMesh sword)
+    {
+        if (sword == null)
+            return;
+
+        if (sword.correctedMesh != null)
+            UnityEngine.Object.Destroy(sword.correctedMesh);
+        if (sword.bakedMesh != null)
+            UnityEngine.Object.Destroy(sword.bakedMesh);
     }
 
     void Look()
@@ -111,13 +593,13 @@ public class TitanPlayerController : MonoBehaviour
         {
             if (mobileControls == null)
                 mobileControls = TitanMobileControls.Instance;
-            if (mobileControls == null)
-                return;
-
-            Vector2 swipe = mobileControls.ConsumeLookDelta();
-            float touchSensitivity = mouseSensitivity * 0.08f;
-            transform.Rotate(Vector3.up * swipe.x * touchSensitivity);
-            cameraPitch -= swipe.y * touchSensitivity;
+            if (mobileControls != null)
+            {
+                Vector2 swipe = mobileControls.ConsumeLookDelta();
+                float touchSensitivity = mouseSensitivity * 0.08f;
+                transform.Rotate(Vector3.up * swipe.x * touchSensitivity);
+                cameraPitch -= swipe.y * touchSensitivity;
+            }
         }
         else
         {
@@ -128,6 +610,28 @@ public class TitanPlayerController : MonoBehaviour
         }
 
         cameraPitch = Mathf.Clamp(cameraPitch, -50f, 85f);
+        bool flightActive = odmController != null && odmController.IsFlightPoseActive;
+        float lateralInput = flightActive
+            ? Mathf.Clamp(odmController.FlightLateralInput, -1f, 1f)
+            : 0f;
+        float desiredCameraSide = -lateralInput * Mathf.Clamp(flightCameraSideOffset, 0f, 0.5f);
+        float sideBlend = Mathf.Abs(lateralInput);
+        float targetCameraPivotOffset = Mathf.Lerp(
+            0f, desiredCameraSide - cameraLensBaseSideOffset, sideBlend);
+        flightCameraSidePosition = Mathf.SmoothDamp(flightCameraSidePosition,
+            targetCameraPivotOffset, ref flightCameraSideVelocity,
+            Mathf.Max(0.01f, flightCameraTransition));
+
+        if (!hasCameraPivotBaseLocalPosition)
+        {
+            cameraPivotBaseLocalPosition = cameraPivot.localPosition;
+            hasCameraPivotBaseLocalPosition = true;
+        }
+
+        // Translate the camera rig sideways for a side view while keeping its yaw
+        // fixed. The reticle and the camera's forward viewing direction stay put.
+        cameraPivot.localPosition = cameraPivotBaseLocalPosition +
+                                    Vector3.right * flightCameraSidePosition;
         cameraPivot.localRotation = Quaternion.Euler(cameraPitch, 0f, 0f);
     }
 
@@ -186,7 +690,11 @@ public class TitanPlayerController : MonoBehaviour
 
         verticalVelocity += gravity * Time.deltaTime;
         if (animator != null && !isAttacking)
-            animator.SetFloat(SpeedHash, move.magnitude);
+        {
+            bool suppressGroundLocomotion = !grounded ||
+                (odmController != null && (odmController.IsFlightPoseActive || odmController.IsBoosting));
+            animator.SetFloat(SpeedHash, suppressGroundLocomotion ? 0f : move.magnitude);
+        }
 
         Vector3 horizontalMovement = move * moveSpeed * Time.deltaTime;
         Vector3 verticalMovement = Vector3.up * verticalVelocity * Time.deltaTime;
@@ -207,7 +715,26 @@ public class TitanPlayerController : MonoBehaviour
             attackPressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Attack);
         }
 
-        if (!attackPressed || isAttacking || animator == null)
+        if (!attackPressed)
+            return;
+
+        if (isReloading)
+            return;
+
+        if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0)
+        {
+            string reloadPrompt = IsMobile
+                ? "YENİLE TUŞUNA BAS"
+                : TitanKeybinds.Get(TitanKeybinds.Action.Reload) + " İLE YENİLE";
+            if (AOTProgression.MissionReloadsRemaining <= 0)
+                reloadPrompt = AOTSupplyStation.IsAnyInRange(transform)
+                    ? "YAKIN İKMAL NOKTASINI KULLAN"
+                    : "MANUEL RELOAD HAKKI KALMADI";
+            ShowCombatNotice("KILIÇ BİTTİ  •  " + reloadPrompt, 2.2f);
+            return;
+        }
+
+        if (isAttacking || animator == null)
             return;
 
         if (titanCombat == null)
@@ -215,7 +742,9 @@ public class TitanPlayerController : MonoBehaviour
 
         isAttacking = true;
         damageApplied = false;
+        swingSoundPlayed = false;
         attackStartTime = Time.time;
+        titanCombat?.BeginSwing();
         animator.ResetTrigger("Attack");
         animator.Play(SwordAttackHash, 0, 0f);
         animator.Update(0f);
@@ -235,6 +764,11 @@ public class TitanPlayerController : MonoBehaviour
     {
         if (!isAttacking)
             return;
+        if (!damageApplied && !swingSoundPlayed && titanCombat != null)
+        {
+            titanCombat.PlaySwingSound();
+            swingSoundPlayed = true;
+        }
         isAttacking = false;
     }
 
@@ -247,14 +781,40 @@ public class TitanPlayerController : MonoBehaviour
             pressed = mobileControls != null && mobileControls.ConsumeReloadPressed();
         }
         else pressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Reload);
-        if (!AOTProgression.MissionActive || !pressed) return;
+        if (!AOTProgression.MissionActive || !pressed || isReloading) return;
         if (AOTSupplyStation.IsAnyInRange(transform))
         {
             AOTSupplyStation.TryUseNearby(this, odmController);
             return;
         }
         if (AOTProgression.MissionBladeUsesRemaining > 0) return;
-        AOTProgression.TryUseManualReload();
+        if (AOTProgression.MissionReloadsRemaining <= 0)
+        {
+            ShowCombatNotice("MANUEL RELOAD HAKKI KALMADI", 2.2f);
+            return;
+        }
+
+        isReloading = true;
+        combatNotice = string.Empty;
+        manualReloadFinishTime = Time.time + Mathf.Max(0.1f, manualReloadDuration);
+    }
+
+    void UpdateManualReload()
+    {
+        if (!isReloading || Time.time < manualReloadFinishTime)
+            return;
+
+        isReloading = false;
+        if (AOTProgression.TryUseManualReload())
+            ShowCombatNotice("KILIÇLAR HAZIR", 1.2f);
+        else
+            ShowCombatNotice("MANUEL RELOAD HAKKI KALMADI", 2.2f);
+    }
+
+    void ShowCombatNotice(string message, float duration)
+    {
+        combatNotice = message;
+        combatNoticeExpiresAt = Time.unscaledTime + Mathf.Max(0.1f, duration);
     }
 
     public void StopAutomaticJump()
@@ -280,6 +840,7 @@ public class TitanPlayerController : MonoBehaviour
             return;
         isDead = true;
         isAttacking = false;
+        isReloading = false;
         if (!IsMobile)
         {
             Cursor.lockState = CursorLockMode.None;

@@ -7,6 +7,9 @@ public class TitanHealth : MonoBehaviour
     [Header("Health")]
     public int maxHealth = 3;
     public Transform napePoint;
+    [Header("Nape Target")]
+    [Min(0f)] public float napeBackOffset = 0.35f;
+    [Min(0f)] public float napeHeadwardOffset = 0.05f;
 
     [Header("Health Bar")]
     public float barHeight = 3.5f;
@@ -28,9 +31,34 @@ public class TitanHealth : MonoBehaviour
     private float flashTimer;
     private bool isFlashing;
     private bool deathHandled;
+    private Transform neckBone;
+    private Transform headBone;
 
     public int CurrentHealth => currentHealth;
     public bool IsDead => deathHandled || currentHealth <= 0;
+    public Vector3 NapeHeadwardDirection
+    {
+        get
+        {
+            if (neckBone == null || headBone == null)
+                return transform.up;
+
+            Vector3 direction = headBone.position - neckBone.position;
+            return direction.sqrMagnitude < 0.0001f ? transform.up : direction.normalized;
+        }
+    }
+
+    public Vector3 NapeWorldPosition
+    {
+        get
+        {
+            if (neckBone != null)
+                return neckBone.position + NapeHeadwardDirection * napeHeadwardOffset -
+                       transform.forward * napeBackOffset;
+
+            return napePoint != null ? napePoint.position : transform.position;
+        }
+    }
 
     public void ConfigureForMission(int health)
     {
@@ -42,6 +70,13 @@ public class TitanHealth : MonoBehaviour
     void Awake()
     {
         currentHealth = maxHealth;
+        Animator animator = GetComponentInChildren<Animator>();
+        if (animator != null && animator.isHuman && animator.avatar != null && animator.avatar.isValid)
+        {
+            neckBone = animator.GetBoneTransform(HumanBodyBones.Neck);
+            headBone = animator.GetBoneTransform(HumanBodyBones.Head);
+        }
+
         mainCamera = Camera.main;
         titanRenderers = GetComponentsInChildren<Renderer>();
         originalPropertyBlocks = new MaterialPropertyBlock[titanRenderers.Length];
