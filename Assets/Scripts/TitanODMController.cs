@@ -387,8 +387,7 @@ public class TitanODMController : MonoBehaviour
         if ((isLeft && leftHookActive) || (!isLeft && rightHookActive))
             return;
         if (CurrentGas <= 0f || playerCamera == null) return;
-        PlayODMOneShot(hookFireClip, AOTSoundEvent.HookFire, 0.65f);
-        PlayODMOneShot(gasReleaseClip, AOTSoundEvent.GasRelease, 0.24f);
+        // Only play launch/gas audio after a valid surface has actually caught the hook.
         if (!TryFindHookTarget(out RaycastHit hit)) return;
 
         Transform target = hit.collider.transform;
@@ -408,6 +407,9 @@ public class TitanODMController : MonoBehaviour
             rightHookPoint = point;
             rightHookActive = true;
         }
+
+        PlayODMOneShot(hookFireClip, AOTSoundEvent.HookFire, 0.65f);
+        PlayODMOneShot(gasReleaseClip, AOTSoundEvent.GasRelease, 0.24f);
     }
 
     Vector3 GetHookPosition(bool isLeft)

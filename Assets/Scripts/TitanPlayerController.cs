@@ -89,8 +89,10 @@ public class TitanPlayerController : MonoBehaviour
         if (!damageApplied && state.IsName("SwordAttack") && state.normalizedTime >= damageMoment)
         {
             damageApplied = true;
-            if (titanCombat != null)
-                titanCombat.Attack();
+            bool hitTitan = titanCombat != null && titanCombat.Attack();
+            // A hit already plays the impact clip; only misses get the swing clip.
+            if (!hitTitan && titanCombat != null)
+                titanCombat.PlaySwingSound();
         }
 
         if (Time.time >= attackUnlockTime ||
@@ -214,8 +216,6 @@ public class TitanPlayerController : MonoBehaviour
         isAttacking = true;
         damageApplied = false;
         attackStartTime = Time.time;
-        if (titanCombat != null)
-            titanCombat.PlaySwingSound();
         animator.ResetTrigger("Attack");
         animator.Play(SwordAttackHash, 0, 0f);
         animator.Update(0f);
