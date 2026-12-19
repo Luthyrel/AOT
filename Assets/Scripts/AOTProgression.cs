@@ -31,6 +31,19 @@ public static class AOTProgression
     public static bool MissionActive { get; private set; }
     public static int Currency => PlayerPrefs.GetInt(CurrencyKey, 0);
 
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetTransientMissionState()
+    {
+        MissionTitanKills = 0;
+        MissionDamageTaken = 0;
+        MissionElapsed = 0f;
+        MissionTitanTarget = 0;
+        MissionSuppliesRemaining = 0;
+        MissionReloadsRemaining = 0;
+        MissionBladeUsesRemaining = 0;
+        MissionActive = false;
+    }
+
     public static int GetGrade(AOTGearStat stat) => Mathf.Clamp(PlayerPrefs.GetInt(StatKeys[(int)stat], LowestGrade), LowestGrade, HighestGrade);
     public static int GetOverallGrade() => Mathf.Min(GetGrade(AOTGearStat.ODMdamage), GetGrade(AOTGearStat.ODMrange), GetGrade(AOTGearStat.ODMgas), GetGrade(AOTGearStat.BladeDurability));
     public static string GetGradeName(int grade) => GradeNames[Mathf.Clamp(grade, 0, HighestGrade)];
