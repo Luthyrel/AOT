@@ -1013,10 +1013,15 @@ public static class ShiganshinaSceneBuilder
         float[] widths = { 8.8f, 11.5f, 10f, 13f }, depths = { 10.5f, 12f, 10.8f, 11.2f }, heights = { 7f, 9.2f, 8f, 8.2f }, roof = { 3.4f, 4.3f, 4f, 4.1f };
         body.center = new Vector3(0, heights[archetype] * .5f, 0);
         body.size = new Vector3(widths[archetype], heights[archetype], depths[archetype]);
-        float angle = Mathf.Atan2(roof[archetype] * 2, widths[archetype]) * Mathf.Rad2Deg;
-        float slope = Mathf.Sqrt(widths[archetype] * widths[archetype] * .25f + roof[archetype] * roof[archetype]) * 1.16f;
-        AddRoofCollider(house.transform, -1, widths[archetype], depths[archetype], heights[archetype], roof[archetype], slope, angle);
-        AddRoofCollider(house.transform, 1, widths[archetype], depths[archetype], heights[archetype], roof[archetype], slope, angle);
+        // Match each collider to the roof mesh, which overhangs the walls by 16%
+        // in width and 12% in depth. The previous calculation used wall width
+        // for the slope and left the collider shifted off the visible roof.
+        float roofRun = widths[archetype] * 1.16f * .5f;
+        float roofDepth = depths[archetype] * 1.12f;
+        float angle = Mathf.Atan2(roof[archetype], roofRun) * Mathf.Rad2Deg;
+        float slope = Mathf.Sqrt(roofRun * roofRun + roof[archetype] * roof[archetype]);
+        AddRoofCollider(house.transform, -1, roofRun, roofDepth, heights[archetype], roof[archetype], slope, angle);
+        AddRoofCollider(house.transform, 1, roofRun, roofDepth, heights[archetype], roof[archetype], slope, angle);
         GameObject low = new GameObject("Distant House LOD");
         low.transform.SetParent(house.transform, false);
         low.transform.localPosition = Vector3.zero;
@@ -1032,13 +1037,17 @@ public static class ShiganshinaSceneBuilder
         SetStatic(house);
     }
 
-    static void AddRoofCollider(Transform parent, int side, float width, float depth, float wallHeight, float roofHeight, float slope, float angle)
+    static void AddRoofCollider(Transform parent, int side, float roofRun, float roofDepth, float wallHeight, float roofHeight, float slope, float angle)
     {
         GameObject roof = new GameObject("Walkable Pitched Roof"); roof.transform.SetParent(parent, false);
-        roof.transform.localPosition = new Vector3(side * width * .25f, wallHeight + roofHeight * .50f, 0);
+        roof.transform.localPosition = new Vector3(side * roofRun * .5f, wallHeight + roofHeight * .50f, 0);
         roof.transform.localRotation = Quaternion.Euler(0, 0, side < 0 ? angle : -angle);
         BoxCollider collider = roof.AddComponent<BoxCollider>();
-        collider.size = new Vector3(slope, .34f, depth * 1.14f);
+        const float thickness = .12f;
+        collider.size = new Vector3(slope, thickness, roofDepth);
+        // Put the upper face on the rendered plane so the player does not float
+        // above it and ODM raycasts hit the same surface the player can stand on.
+        collider.center = new Vector3(0, -thickness * .5f, 0);
     }
 
     static void CreateCourtyard(Transform parent, MaterialSet mats, MeshSet meshes, float x, float z, System.Random random)
