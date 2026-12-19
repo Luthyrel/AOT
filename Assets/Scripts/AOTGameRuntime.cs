@@ -168,8 +168,14 @@ public sealed class AOTGameRuntime : MonoBehaviour
     void SetMusicForMenu(bool showMenu)
     {
         if (musicSource == null) return;
-        AudioClip target = showMenu && menuOpeningMusic != null ? menuOpeningMusic : gameplayMusic;
-        if (target == null) target = menuOpeningMusic;
+        if (!showMenu)
+        {
+            musicSource.Stop();
+            musicSource.clip = null;
+            return;
+        }
+
+        AudioClip target = menuOpeningMusic != null ? menuOpeningMusic : gameplayMusic;
         if (target == null) return;
         if (musicSource.clip == target && musicSource.isPlaying) return;
 
