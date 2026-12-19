@@ -200,11 +200,11 @@ public static class ShiganshinaSceneBuilder
                 float minY = Mathf.Min(a.y, Mathf.Min(b.y, c.y));
                 float maxY = Mathf.Max(a.y, Mathf.Max(b.y, c.y));
                 // Only flip the broad roof faces, leaving plinths, doors and eaves untouched.
-                if (minY >= eaves[m] - .015f && maxY > eaves[m] + .35f)
-                {
-                    int swap = triangles[i + 1]; triangles[i + 1] = triangles[i + 2]; triangles[i + 2] = swap;
-                    repaired++;
-                }
+                if (minY < eaves[m] - .015f || maxY <= eaves[m] + .35f) continue;
+                Vector3 normal = Vector3.Cross(b - a, c - a);
+                if (normal.y >= 0f) continue;
+                int swap = triangles[i + 1]; triangles[i + 1] = triangles[i + 2]; triangles[i + 2] = swap;
+                repaired++;
             }
             mesh.SetTriangles(triangles, 1, true);
             mesh.RecalculateNormals(); mesh.RecalculateBounds();
@@ -478,6 +478,21 @@ public static class ShiganshinaSceneBuilder
             Quad(lbf, ltf, rtf, rbf, mat, new Vector2(size.x, size.y));
         }
 
+        public void RoofFittedBox(Vector3 center, Vector3 size, float wallHeight, float roofHeight,
+            float roofRun, float embed, int mat)
+        {
+            int firstVertex = vertices.Count;
+            float bottom = center.y - size.y * .5f;
+            Box(center, size, mat);
+            for (int i = firstVertex; i < vertices.Count; i++)
+            {
+                Vector3 vertex = vertices[i];
+                if (Mathf.Abs(vertex.y - bottom) > .0001f) continue;
+                vertex.y = wallHeight + roofHeight * (1f - Mathf.Abs(vertex.x) / roofRun) - embed;
+                vertices[i] = vertex;
+            }
+        }
+
         public void SlopedBox(Vector3 center, Vector3 size, float angleDegrees, int mat)
         {
             int firstVertex = vertices.Count;
@@ -607,8 +622,10 @@ public static class ShiganshinaSceneBuilder
         Vector3 leftF = new Vector3(-roofW * .5f, eave, -roofD * .5f), leftB = new Vector3(-roofW * .5f, eave, roofD * .5f);
         Vector3 rightF = new Vector3(roofW * .5f, eave, -roofD * .5f), rightB = new Vector3(roofW * .5f, eave, roofD * .5f);
         float slopeLength = Mathf.Sqrt(roofW * roofW * .25f + roofHeight * roofHeight);
-        b.QuadSurface(leftF, ridgeF, ridgeB, leftB, 1, slopeLength, roofD);
-        b.QuadSurface(ridgeF, rightF, rightB, ridgeB, 1, slopeLength, roofD);
+        // Wind the rendered outside faces upward so roof surfaces shade and
+        // render correctly in the URP scene without a post-import repair step.
+        b.QuadSurface(leftF, leftB, ridgeB, ridgeF, 1, slopeLength, roofD);
+        b.QuadSurface(ridgeF, ridgeB, rightB, rightF, 1, slopeLength, roofD);
         b.Triangle(new Vector3(-w * .5f, wallHeight, -d * .5f), new Vector3(0, ridgeY, -d * .5f), new Vector3(w * .5f, wallHeight, -d * .5f), 2);
         b.Triangle(new Vector3(w * .5f, wallHeight, d * .5f), new Vector3(0, ridgeY, d * .5f), new Vector3(-w * .5f, wallHeight, d * .5f), 2);
         b.Box(new Vector3(-roofW * .5f, eave, 0), new Vector3(.42f, .52f, roofD), 0);
@@ -650,8 +667,14 @@ public static class ShiganshinaSceneBuilder
         }
         for (int side = -1; side <= 1; side += 2)
         {
-            Vector3 chimney = new Vector3(side * w * .30f, ridgeY - .2f, d * .12f);
-            b.Box(chimney + Vector3.up * 1.8f, new Vector3(.9f, 3.8f, .9f), 0);
+            float chimneyX = side * w * .30f;
+            float roofRun = roofW * .5f;
+            float roofSurfaceY = wallHeight + roofHeight * (1f - Mathf.Abs(chimneyX) / roofRun);
+            // Start the stack at the sloping roof surface. Its base follows the
+            // pitch so there is no visible gap and the stack stays embedded.
+            Vector3 chimney = new Vector3(chimneyX, roofSurfaceY + .02f, d * .12f);
+            b.RoofFittedBox(chimney + Vector3.up * 1.8f, new Vector3(.9f, 3.8f, .9f),
+                wallHeight, roofHeight, roofRun, .08f, 0);
             b.Box(chimney + Vector3.up * 3.8f, new Vector3(1.2f, .30f, 1.2f), 0);
         }
         return b.Save(name, MeshPath + "/" + name + ".asset");
@@ -949,7 +972,7 @@ public static class ShiganshinaSceneBuilder
 
     static void BuildDistrictBlocks(Scene scene, Transform parent, MeshSet meshes, MaterialSet mats)
     {
-        Transform district = new GameObject("Residential Quarters | 300+ Climbable Roofs").transform;
+        Transform district = new GameObject("Residential Quarters | Clear Streets and Walkable Roofs").transform;
         district.SetParent(parent, false);
         System.Random random = new System.Random(4816);
         int buildings = 0;
@@ -957,27 +980,38 @@ public static class ShiganshinaSceneBuilder
         {
             float cx = ix * BlockPitch, cz = iz * BlockPitch;
             if (Mathf.Abs(cx) <= 50 && Mathf.Abs(cz) <= 50) continue;
-            int sides = 0;
-            for (int side = 0; side < 4; side++) for (int slot = -1; slot <= 1; slot += 2)
+            // One centered house on each block face leaves the corners clear.
+            // The former paired corner placement put adjacent roofs almost on
+            // top of each other, producing the large crossing roof planes.
+            const float blockInset = 17.5f;
+            for (int side = 0; side < 4; side++)
             {
-                // A few open corner lots form pocket squares and keep the street rhythm varied.
-                if (random.NextDouble() < .11 && sides > 3) continue;
                 int archetype = random.Next(meshes.houses.Length);
-                float lateral = slot * (11f + (float)random.NextDouble() * 1.2f);
                 Vector3 pos; Quaternion rotation;
                 switch (side)
                 {
-                    case 0: pos = new Vector3(cx + lateral, 0, cz + 14.2f); rotation = Quaternion.identity; break;
-                    case 1: pos = new Vector3(cx + 14.2f, 0, cz + lateral); rotation = Quaternion.Euler(0, 90, 0); break;
-                    case 2: pos = new Vector3(cx + lateral, 0, cz - 14.2f); rotation = Quaternion.Euler(0, 180, 0); break;
-                    default: pos = new Vector3(cx - 14.2f, 0, cz + lateral); rotation = Quaternion.Euler(0, 270, 0); break;
+                    case 0: pos = new Vector3(cx, 0, cz + blockInset); rotation = Quaternion.identity; break;
+                    case 1: pos = new Vector3(cx + blockInset, 0, cz); rotation = Quaternion.Euler(0, 90, 0); break;
+                    case 2: pos = new Vector3(cx, 0, cz - blockInset); rotation = Quaternion.Euler(0, 180, 0); break;
+                    default: pos = new Vector3(cx - blockInset, 0, cz); rotation = Quaternion.Euler(0, 270, 0); break;
                 }
-                if (Vector2.Distance(new Vector2(pos.x, pos.z), new Vector2(0, 0)) < 44f) continue;
+                if (Vector2.Distance(new Vector2(pos.x, pos.z), Vector2.zero) < 44f) continue;
                 AddHouse(district, meshes, mats, pos, rotation, archetype, random.Next(mats.plasterPalette.Length));
                 buildings++;
-                sides++;
             }
-            if ((ix + iz) % 3 == 0) CreateCourtyard(district, mats, meshes, cx, cz, random);
+            if ((ix + iz) % 3 == 0)
+            {
+                CreateCourtyard(district, mats, meshes, cx, cz, random);
+            }
+            else
+            {
+                // Keep residential blocks full without filling their corners.
+                int archetype = random.Next(meshes.houses.Length);
+                int yaw = ((ix - iz + 12) % 4) * 90;
+                AddHouse(district, meshes, mats, new Vector3(cx, 0, cz), Quaternion.Euler(0, yaw, 0),
+                    archetype, random.Next(mats.plasterPalette.Length));
+                buildings++;
+            }
         }
 
         // Reuse the project's existing house prefab in a smaller outer residential belt.
@@ -1054,10 +1088,12 @@ public static class ShiganshinaSceneBuilder
     static void AddHouseChimneyColliders(Transform house, float width, float depth, float wallHeight, float roofHeight)
     {
         float chimneyZ = depth * .12f;
-        float chimneyBase = wallHeight + roofHeight - .2f;
+        float roofRun = width * 1.16f * .5f;
         for (int side = -1; side <= 1; side += 2)
         {
             float chimneyX = side * width * .30f;
+            float roofSurfaceY = wallHeight + roofHeight * (1f - Mathf.Abs(chimneyX) / roofRun);
+            float chimneyBase = roofSurfaceY + .02f;
             BoxCollider stack = house.gameObject.AddComponent<BoxCollider>();
             stack.center = new Vector3(chimneyX, chimneyBase + 1.8f, chimneyZ);
             stack.size = new Vector3(.9f, 3.8f, .9f);
