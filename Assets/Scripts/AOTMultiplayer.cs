@@ -23,12 +23,51 @@ public sealed class AOTMultiplayer : MonoBehaviour
     bool busy;
     bool disconnectHandling;
     bool rosterVisible;
+    bool partyMissionSpawnPending;
+    bool partyMissionSpawnApplied;
     int sharedTitanKills;
 
     public static AOTMultiplayer Instance => instance;
     public static bool IsConnected => instance != null && instance.networkManager != null &&
                                       instance.networkManager.IsListening && instance.networkManager.IsClient;
     public static bool IsHost => IsConnected && instance.networkManager.IsHost;
+    public static string PingStatus
+    {
+        get
+        {
+            if (!IsConnected) return string.Empty;
+
+            NetworkManager manager = instance.networkManager;
+            NetworkTransport networkTransport = manager.NetworkConfig != null
+                ? manager.NetworkConfig.NetworkTransport : null;
+            if (networkTransport == null) return "PING: CONNECTED";
+
+            ulong totalRtt = 0;
+            int measuredPeers = 0;
+            if (manager.IsHost)
+            {
+                foreach (NetworkClient client in manager.ConnectedClientsList)
+                {
+                    if (client.ClientId == manager.LocalClientId) continue;
+                    ulong rtt = networkTransport.GetCurrentRtt(client.ClientId);
+                    if (rtt == 0) continue;
+                    totalRtt += rtt;
+                    measuredPeers++;
+                }
+                if (measuredPeers == 0) return manager.ConnectedClientsList.Count > 1
+                    ? "PING: CONNECTED" : "PING: WAITING FOR PLAYERS";
+            }
+            else
+            {
+                ulong rtt = networkTransport.GetCurrentRtt(NetworkManager.ServerClientId);
+                if (rtt == 0) return "PING: CONNECTED";
+                totalRtt = rtt;
+                measuredPeers = 1;
+            }
+
+            return "PING: " + (totalRtt / (ulong)measuredPeers) + " ms";
+        }
+    }
     public static string JoinCode => instance != null ? instance.joinCode : string.Empty;
     public static string Status => instance != null ? instance.status : string.Empty;
     public static bool IsBusy => instance != null && instance.busy;
@@ -62,6 +101,8 @@ public sealed class AOTMultiplayer : MonoBehaviour
     {
         if (networkManager != null)
         {
+            if (networkManager.SceneManager != null)
+                networkManager.SceneManager.OnLoadEventCompleted -= OnNetworkLoadEventCompleted;
             networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
             networkManager.OnClientConnectedCallback -= OnClientConnected;
         }
@@ -245,6 +286,8 @@ public sealed class AOTMultiplayer : MonoBehaviour
         GameObject managerObject = new GameObject("AOT Network Manager");
         DontDestroyOnLoad(managerObject);
         networkManager = managerObject.AddComponent<NetworkManager>();
+        // NetworkManager is created at runtime, so no serialized NetworkConfig exists yet.
+        networkManager.NetworkConfig = new NetworkConfig();
         transport = managerObject.AddComponent<UnityTransport>();
         networkManager.NetworkConfig.NetworkTransport = transport;
         networkManager.NetworkConfig.PlayerPrefab = playerPrefab;
@@ -264,6 +307,53 @@ public sealed class AOTMultiplayer : MonoBehaviour
         response.Position = new Vector3(existing * 1.4f, 1.05f, -50f);
         response.Rotation = Quaternion.identity;
         response.Pending = false;
+    }
+
+    public static void BeginPartyMissionSpawn()
+    {
+        if (!IsHost || instance == null) return;
+
+        // NGO creates SceneManager as StartHost initializes; register only after
+        // that point and keep the subscription idempotent across later missions.
+        if (instance.networkManager.SceneManager != null)
+        {
+            instance.networkManager.SceneManager.OnLoadEventCompleted -= instance.OnNetworkLoadEventCompleted;
+            instance.networkManager.SceneManager.OnLoadEventCompleted += instance.OnNetworkLoadEventCompleted;
+        }
+        instance.partyMissionSpawnPending = true;
+        instance.partyMissionSpawnApplied = false;
+        foreach (NetworkClient client in instance.networkManager.ConnectedClientsList)
+        {
+            if (client.PlayerObject != null && client.PlayerObject.TryGetComponent(out AOTNetworkPlayer player))
+                player.LockForMissionSpawnClientRpc();
+        }
+    }
+
+    void OnNetworkLoadEventCompleted(string sceneName,
+        UnityEngine.SceneManagement.LoadSceneMode loadSceneMode,
+        List<ulong> clientsCompleted, List<ulong> clientsTimedOut)
+    {
+        if (networkManager == null || !networkManager.IsServer || !partyMissionSpawnPending ||
+            partyMissionSpawnApplied || sceneName != "ShiganshinaDistrict")
+            return;
+
+        // The server assigns deterministic, separated positions once, after the
+        // synchronized district load has completed for the party.
+        partyMissionSpawnApplied = true;
+        partyMissionSpawnPending = false;
+        List<NetworkClient> clients = new List<NetworkClient>(networkManager.ConnectedClientsList);
+        clients.Sort((a, b) => a.ClientId.CompareTo(b.ClientId));
+
+        int spawnIndex = 0;
+        foreach (NetworkClient client in clients)
+        {
+            if (client.PlayerObject == null || !client.PlayerObject.TryGetComponent(out AOTNetworkPlayer player))
+                continue;
+
+            Vector3 spawnPosition = new Vector3(spawnIndex * 1.4f, 1.05f, -50f);
+            player.ApplyMissionSpawnClientRpc(spawnPosition, Quaternion.identity);
+            spawnIndex++;
+        }
     }
 
     void OnClientConnected(ulong clientId)

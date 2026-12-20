@@ -210,9 +210,11 @@ public class TitanHealth : MonoBehaviour
         UpdateHealthBar();
     }
 
-    public void SetReplicatedHealth(float health)
+    public void SetReplicatedHealth(float health, bool showDamageFlash = false)
     {
         currentHealth = Mathf.Clamp(health, 0f, maxHealth);
+        if (showDamageFlash)
+            FlashRed();
         if (currentHealth <= 0f) deathHandled = true;
         UpdateHealthBar();
     }

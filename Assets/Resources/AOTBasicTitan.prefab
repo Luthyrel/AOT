@@ -292,6 +292,8 @@ MonoBehaviour:
   RotAngleThreshold: 0.1
   InLocalSpace: 0
   Interpolate: 1
+  AuthorityMode: 0
+  UseUnreliableDeltas: 1
   FixedSendsPerSecond: 30
 --- !u!114 &912345678902003
 MonoBehaviour:

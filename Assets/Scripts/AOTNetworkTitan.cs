@@ -77,7 +77,8 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
 
     void OnHealthChanged(float oldValue, float newValue)
     {
-        if (titanHealth != null) titanHealth.SetReplicatedHealth(newValue);
+        if (titanHealth != null)
+            titanHealth.SetReplicatedHealth(newValue, !IsServer && newValue < oldValue);
     }
 
     void OnMaxHealthChanged(int oldValue, int newValue)
@@ -94,7 +95,9 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         else RequestDamageServerRpc(damage);
     }
 
-    [ServerRpc]
+    // Titan NetworkObjects are server-owned. Join clients may request damage
+    // after their local blade/nape test; ownership must not block that request.
+    [ServerRpc(RequireOwnership = false)]
     void RequestDamageServerRpc(float damage, ServerRpcParams rpcParams = default)
     {
         // Friend-group co-op only: clamp requests and require the source to be near the Titan.

@@ -248,6 +248,9 @@ public class TitanODMController : MonoBehaviour
     void CreateCable(ref LineRenderer cable, string cableName)
     {
         GameObject obj = new GameObject(cableName);
+        // Keep runtime-created cable renderers with the network player so they
+        // follow its lifetime and are not left as unrelated scene objects.
+        obj.transform.SetParent(transform, false);
         cable = obj.AddComponent<LineRenderer>();
         cable.positionCount = 2;
         cable.useWorldSpace = true;

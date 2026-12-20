@@ -6,6 +6,7 @@ public class TitanAnimationController : MonoBehaviour
     public Animator animator;
     public CharacterController characterController;
     private TitanODMController odmController;
+    private AOTNetworkPlayer networkPlayer;
 
     void Awake()
     {
@@ -16,11 +17,18 @@ public class TitanAnimationController : MonoBehaviour
             characterController = GetComponent<CharacterController>();
 
         odmController = GetComponent<TitanODMController>();
+        networkPlayer = GetComponentInParent<AOTNetworkPlayer>();
     }
 
     void Update()
     {
         if (animator == null || characterController == null)
+            return;
+
+        // Remote player roots are moved by NetworkTransform, not CharacterController.Move.
+        // Their animation parameters are supplied by AOTNetworkPlayer; deriving them
+        // from this local CharacterController would overwrite the replicated values.
+        if (networkPlayer != null && networkPlayer.IsSpawned && !networkPlayer.IsOwner)
             return;
 
         bool odmMovementActive = odmController != null &&

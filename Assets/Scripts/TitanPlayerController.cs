@@ -129,6 +129,7 @@ public class TitanPlayerController : MonoBehaviour
     private float flightCameraSidePosition;
     private float flightCameraSideVelocity;
     private bool networkRemoteVisualOnly;
+    private bool networkSpawnLocked;
     private bool networkFlightPose;
     private float networkFlightLateral;
 
@@ -195,7 +196,7 @@ public class TitanPlayerController : MonoBehaviour
 
     void Update()
     {
-        if (networkRemoteVisualOnly)
+        if (networkSpawnLocked || networkRemoteVisualOnly)
             return;
         if (Time.timeScale == 0f || isDead)
             return;
@@ -469,13 +470,29 @@ public class TitanPlayerController : MonoBehaviour
         ApplyFlightSwordDirection(rightFlightSword, false, blend);
     }
 
+    /// <summary>Locks network movement while a party player waits for its mission spawn.</summary>
+    public void SetNetworkSpawnLocked(bool locked)
+    {
+        networkSpawnLocked = locked;
+        if (locked)
+        {
+            verticalVelocity = 0f;
+            if (animator != null && !isAttacking)
+                animator.SetFloat(SpeedHash, 0f);
+        }
+    }
+
     /// <summary>Leaves LateUpdate flight posing active while remote input/movement stays disabled.</summary>
     public void SetNetworkRemoteVisualOnly(bool enabled, bool flying, float lateral)
     {
+        bool wasRemoteVisualOnly = networkRemoteVisualOnly;
         networkRemoteVisualOnly = enabled;
         networkFlightPose = flying;
         networkFlightLateral = Mathf.Clamp(lateral, -1f, 1f);
-        if (enabled && animator != null)
+        // This method is refreshed every frame by AOTNetworkPlayer. Reset the
+        // locomotion parameter only on entry, otherwise it overwrites the
+        // replicated Speed value before the Animator can enter Walking.
+        if (enabled && !wasRemoteVisualOnly && animator != null)
             animator.SetFloat(SpeedHash, 0f);
     }
 

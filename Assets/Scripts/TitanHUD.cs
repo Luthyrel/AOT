@@ -65,7 +65,9 @@ public class TitanHUD : MonoBehaviour
         );
 
         float width = 250f;
-        float height = 70f;
+        bool showPing = AOTMultiplayer.IsConnected;
+        float height = showPing ? 100f : 70f;
+        string pingLine = showPing ? "\n" + AOTMultiplayer.PingStatus : string.Empty;
 
         GUI.Label(
             new Rect(
@@ -74,7 +76,7 @@ public class TitanHUD : MonoBehaviour
                 width,
                 height
             ),
-            $"FPS: {Mathf.RoundToInt(fps)}\nTitan: {killedTitans}/{totalTitans}",
+            $"FPS: {Mathf.RoundToInt(fps)}\nTitan: {killedTitans}/{totalTitans}{pingLine}",
             hudStyle
         );
     }

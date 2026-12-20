@@ -15,6 +15,8 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
 
     readonly NetworkVariable<int> animatorState = new();
     readonly NetworkVariable<float> animatorSpeed = new();
+    readonly NetworkVariable<float> animatorHorizontal = new();
+    readonly NetworkVariable<float> animatorVertical = new();
     readonly NetworkVariable<bool> flightPose = new();
     readonly NetworkVariable<float> flightLateral = new();
     readonly NetworkVariable<bool> leftCable = new();
@@ -24,6 +26,8 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
 
     TitanPlayerController controller;
     TitanODMController odm;
+    CharacterController characterController;
+    CapsuleCollider bodyCollider;
     Animator animator;
     Camera[] playerCameras;
     TitanCombat combat;
@@ -34,6 +38,11 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     int lastPartyKillCount = -1;
     int lastMissionKills = -1;
     bool wasDead;
+    bool missionSpawnLocked;
+    bool characterControllerWasEnabled;
+    bool bodyColliderWasEnabled;
+    bool odmWasEnabled;
+    bool combatWasEnabled;
 
     public string DisplayName => Nickname.Value.ToString();
 
@@ -41,6 +50,8 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     {
         controller = GetComponent<TitanPlayerController>();
         odm = GetComponent<TitanODMController>();
+        characterController = GetComponent<CharacterController>();
+        bodyCollider = GetComponent<CapsuleCollider>();
         combat = GetComponent<TitanCombat>();
         pauseMenu = GetComponent<TitanPauseMenu>();
         healthUi = GetComponent<PlayerHealthUI>();
@@ -66,6 +77,56 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             foreach (AudioListener listener in GetComponentsInChildren<AudioListener>(true))
                 listener.enabled = false;
         }
+
+        LockForMissionSpawn();
+    }
+
+    void LockForMissionSpawn()
+    {
+        if (missionSpawnLocked) return;
+        missionSpawnLocked = true;
+        characterControllerWasEnabled = characterController != null && characterController.enabled;
+        bodyColliderWasEnabled = bodyCollider != null && bodyCollider.enabled;
+        odmWasEnabled = odm != null && odm.enabled;
+        combatWasEnabled = combat != null && combat.enabled;
+
+        if (controller != null) controller.SetNetworkSpawnLocked(true);
+        if (characterController != null) characterController.enabled = false;
+        if (bodyCollider != null) bodyCollider.enabled = false;
+        if (odm != null) odm.enabled = false;
+        if (combat != null) combat.enabled = false;
+    }
+
+    void UnlockAfterMissionSpawn()
+    {
+        if (!missionSpawnLocked) return;
+        missionSpawnLocked = false;
+
+        if (controller != null) controller.SetNetworkSpawnLocked(false);
+        if (characterController != null) characterController.enabled = characterControllerWasEnabled;
+        if (bodyCollider != null) bodyCollider.enabled = bodyColliderWasEnabled;
+        if (odm != null) odm.enabled = odmWasEnabled;
+        if (combat != null) combat.enabled = combatWasEnabled;
+    }
+
+    [ClientRpc]
+    public void LockForMissionSpawnClientRpc()
+    {
+        LockForMissionSpawn();
+    }
+
+    [ClientRpc]
+    public void ApplyMissionSpawnClientRpc(Vector3 position, Quaternion rotation)
+    {
+        LockForMissionSpawn();
+
+        AOTOwnerNetworkTransform networkTransform = GetComponent<AOTOwnerNetworkTransform>();
+        if (networkTransform != null && networkTransform.CanCommitToTransform)
+            networkTransform.Teleport(position, rotation, transform.localScale);
+        else
+            transform.SetPositionAndRotation(position, rotation);
+
+        UnlockAfterMissionSpawn();
     }
 
     void HideScenePlayerCopies()
@@ -129,15 +190,24 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             animator.Play(lastRemoteAnimatorState, 0, 0f);
         }
         if (animator != null && animator.isActiveAndEnabled)
+        {
             animator.SetFloat(Animator.StringToHash("Speed"), animatorSpeed.Value);
+            if (animator.HasParameterOfType("Horizontal", AnimatorControllerParameterType.Float))
+                animator.SetFloat(Animator.StringToHash("Horizontal"), animatorHorizontal.Value);
+            if (animator.HasParameterOfType("Vertical", AnimatorControllerParameterType.Float))
+                animator.SetFloat(Animator.StringToHash("Vertical"), animatorVertical.Value);
+        }
         if (controller != null)
             controller.SetNetworkRemoteVisualOnly(true, flightPose.Value, flightLateral.Value);
-        if (odm != null)
-            odm.SetRemoteCableVisual(leftCable.Value, leftCableEnd.Value, rightCable.Value, rightCableEnd.Value);
     }
 
     void LateUpdate()
     {
+        // Draw after NetworkTransform interpolation so cable origins follow the
+        // latest rendered player pose on every receiving client.
+        if (!IsOwner && odm != null)
+            odm.SetRemoteCableVisual(leftCable.Value, leftCableEnd.Value, rightCable.Value, rightCableEnd.Value);
+
         if (controller != null && Health.Value >= 0 && controller.currentHealth != Health.Value)
         {
             controller.currentHealth = Health.Value;
@@ -149,12 +219,18 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     {
         int state = 0;
         float speed = 0f;
+        float horizontal = 0f;
+        float vertical = 0f;
         if (animator != null && animator.isActiveAndEnabled)
         {
             AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
             state = info.fullPathHash;
             if (animator.HasParameterOfType("Speed", AnimatorControllerParameterType.Float))
                 speed = animator.GetFloat("Speed");
+            if (animator.HasParameterOfType("Horizontal", AnimatorControllerParameterType.Float))
+                horizontal = animator.GetFloat("Horizontal");
+            if (animator.HasParameterOfType("Vertical", AnimatorControllerParameterType.Float))
+                vertical = animator.GetFloat("Vertical");
         }
         bool flying = odm != null && odm.IsFlightPoseActive;
         float lateral = odm != null ? odm.FlightLateralInput : 0f;
@@ -166,6 +242,8 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         {
             animatorState.Value = state;
             animatorSpeed.Value = Mathf.Clamp(speed, 0f, 3f);
+            animatorHorizontal.Value = Mathf.Clamp(horizontal, -1f, 1f);
+            animatorVertical.Value = Mathf.Clamp(vertical, -1f, 1f);
             flightPose.Value = flying;
             flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
             leftCable.Value = hasLeft;
@@ -175,7 +253,8 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         }
         else
         {
-            SendVisualStateServerRpc(state, speed, flying, lateral, hasLeft, leftEnd, hasRight, rightEnd);
+            SendVisualStateServerRpc(state, speed, horizontal, vertical, flying, lateral,
+                hasLeft, leftEnd, hasRight, rightEnd);
         }
     }
 
@@ -188,11 +267,14 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     }
 
     [ServerRpc]
-    void SendVisualStateServerRpc(int state, float speed, bool flying, float lateral,
+    void SendVisualStateServerRpc(int state, float speed, float horizontal, float vertical,
+        bool flying, float lateral,
         bool hasLeft, Vector3 leftEnd, bool hasRight, Vector3 rightEnd)
     {
         animatorState.Value = state;
         animatorSpeed.Value = Mathf.Clamp(speed, 0f, 3f);
+        animatorHorizontal.Value = Mathf.Clamp(horizontal, -1f, 1f);
+        animatorVertical.Value = Mathf.Clamp(vertical, -1f, 1f);
         flightPose.Value = flying;
         flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
         leftCable.Value = hasLeft;
@@ -250,6 +332,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     public void StartMissionForParty(int missionRank)
     {
         if (!IsServer) return;
+        AOTMultiplayer.BeginPartyMissionSpawn();
         AOTMultiplayer.ResetPartyMissionStats();
         Time.timeScale = 1f;
         StartMissionClientRpc(missionRank);
