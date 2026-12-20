@@ -897,30 +897,32 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void UpdateDiscordPresence()
     {
-        if (menuScene)
+        string modeLabel = AOTMultiplayer.IsConnected
+            ? (AOTMultiplayer.IsHost ? " • Host" : " • Join")
+            : string.Empty;
+
+        if (menuScene || !AOTProgression.MissionActive)
         {
-            AOTDiscordPresence.SetActivity("Main Menu", "Preparing for Shiganshina", 0);
+            string menuState = AOTMultiplayer.IsConnected
+                ? (AOTMultiplayer.IsHost ? "Multiplayer • Host" : "Multiplayer • Join")
+                : "Shiganshina için hazırlanıyor";
+            AOTDiscordPresence.SetActivity("Ana Menüde", menuState, 0);
             return;
         }
 
         if (resultShown)
         {
-            AOTDiscordPresence.SetActivity(missionSuccess ? "Mission Complete" : "Mission Failed",
-                RankLabels[(int)AOTProgression.SelectedMission] + "  •  " + AOTProgression.MissionTitanKills + " Titans",
+            AOTDiscordPresence.SetActivity(missionSuccess ? "Görev Tamamlandı" : "Görev Başarısız",
+                RankLabels[(int)AOTProgression.SelectedMission] + modeLabel + " • " + AOTProgression.MissionTitanKills + " Titan",
                 missionPresenceStartUnix);
-            return;
-        }
-
-        if (!AOTProgression.MissionActive)
-        {
-            AOTDiscordPresence.SetActivity("Main Menu", "Preparing for Shiganshina", 0);
             return;
         }
 
         long start = missionPresenceStartUnix > 0 ? missionPresenceStartUnix :
             System.DateTimeOffset.UtcNow.ToUnixTimeSeconds() - Mathf.FloorToInt(AOTProgression.MissionElapsed);
-        AOTDiscordPresence.SetActivity("Mission  /  " + RankLabels[(int)AOTProgression.SelectedMission],
-            "Titans " + AOTProgression.MissionTitanKills + " / " + AOTProgression.MissionTitanTarget,
+        AOTDiscordPresence.SetActivity("Shiganshina Bölgesinde",
+            RankLabels[(int)AOTProgression.SelectedMission] + modeLabel + " • Titan " +
+            AOTProgression.MissionTitanKills + "/" + AOTProgression.MissionTitanTarget,
             start);
     }
 

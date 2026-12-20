@@ -133,7 +133,7 @@ public sealed class AOTMultiplayer : MonoBehaviour
                 CreatePartyAsync();
 
             joinDraft = GUI.TextField(new Rect(x + 24f * scale, y + 180f * scale, 240f * scale, 38f * scale),
-                joinDraft ?? string.Empty, 12);
+                joinDraft ?? string.Empty, 12).ToUpperInvariant();
             if (GUI.Button(new Rect(x + 274f * scale, y + 180f * scale, 180f * scale, 38f * scale),
                     busy ? "JOINING…" : "JOIN PARTY") && !busy)
                 JoinPartyAsync(joinDraft);

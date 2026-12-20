@@ -198,7 +198,7 @@ public class TitanPlayerController : MonoBehaviour
     {
         if (networkSpawnLocked || networkRemoteVisualOnly)
             return;
-        if (Time.timeScale == 0f || isDead)
+        if (Time.timeScale == 0f || isDead || (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused))
             return;
 
         Look();

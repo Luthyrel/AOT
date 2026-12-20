@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: ef1f5eebc5cb48bd9336c8e8248a58ab, type: 3}
   m_Name: AOTDiscordPresenceConfig
   m_EditorClassIdentifier:
-  applicationId:
+  applicationId: 1584118617610526840
   largeImageKey: eren_yeager
   largeImageTooltip: Eren Yeager
   refreshSeconds: 15

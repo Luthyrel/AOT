@@ -14,8 +14,8 @@ public sealed class AOTDiscordPresence : MonoBehaviour
     AOTDiscordPresenceConfig config;
     Thread worker;
     volatile bool running;
-    string details = "Main Menu";
-    string state = "Ready for deployment";
+    string details = "Ana Menüde";
+    string state = "Shiganshina için hazırlanıyor";
     string applicationId;
     string largeImageKey;
     string largeImageTooltip;
@@ -73,12 +73,24 @@ public sealed class AOTDiscordPresence : MonoBehaviour
 #endif
     }
 
+    void OnApplicationQuit()
+    {
+        StopPresence();
+    }
+
     void OnDestroy()
     {
+        StopPresence();
+        if (instance == this) instance = null;
+    }
+
+    void StopPresence()
+    {
+        if (!running && worker == null) return;
         running = false;
         if (worker != null && worker.IsAlive)
-            worker.Join(150);
-        if (instance == this) instance = null;
+            worker.Join(250);
+        worker = null;
     }
 
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
@@ -116,6 +128,11 @@ public sealed class AOTDiscordPresence : MonoBehaviour
                             lastSend = now;
                         }
                         Thread.Sleep(200);
+                    }
+
+                    if (!running && pipe.IsConnected)
+                    {
+                        WritePacket(pipe, 1, BuildClearActivityPacket());
                     }
                 }
                 catch (IOException) { }
@@ -165,6 +182,13 @@ public sealed class AOTDiscordPresence : MonoBehaviour
         int processId = Process.GetCurrentProcess().Id;
         return "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + processId +
             ",\"activity\":" + activity + "},\"nonce\":\"aot-" + (++nonce) + "\"}";
+    }
+
+    string BuildClearActivityPacket()
+    {
+        int processId = Process.GetCurrentProcess().Id;
+        return "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + processId +
+            ",\"activity\":null},\"nonce\":\"aot-" + (++nonce) + "\"}";
     }
 
     static string Escape(string value)

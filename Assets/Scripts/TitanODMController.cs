@@ -316,7 +316,7 @@ public class TitanODMController : MonoBehaviour
 
     void Update()
     {
-        if (AOTGameRuntime.IsMenuOpen)
+        if (AOTGameRuntime.IsMenuOpen || (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused))
         {
             gasFlowRequested = false;
             UpdateGasFlowAudio();

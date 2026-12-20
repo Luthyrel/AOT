@@ -97,8 +97,8 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
 
     // Titan NetworkObjects are server-owned. Join clients may request damage
     // after their local blade/nape test; ownership must not block that request.
-    [ServerRpc(RequireOwnership = false)]
-    void RequestDamageServerRpc(float damage, ServerRpcParams rpcParams = default)
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    void RequestDamageServerRpc(float damage, RpcParams rpcParams = default)
     {
         // Friend-group co-op only: clamp requests and require the source to be near the Titan.
         ulong clientId = rpcParams.Receive.SenderClientId;

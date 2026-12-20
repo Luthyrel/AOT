@@ -7,9 +7,13 @@ using UnityEngine.Events;
 
 public class TitanPauseMenu : MonoBehaviour
 {
+    public static bool IsLocalPaused { get; private set; }
+
     private GameObject menuPanel;
     private GameObject settingsPanel;
     private Canvas menuCanvas;
+    private Button restartButton;
+    private Button mainMenuButton;
     private Text sensitivityText;
     private Slider sensitivitySlider;
     private Text masterVolumeText;
@@ -31,40 +35,72 @@ public class TitanPauseMenu : MonoBehaviour
     private readonly Dictionary<TitanKeybinds.Action, Text> bindingTexts = new Dictionary<TitanKeybinds.Action, Text>();
     private const string SensitivityKey = "TitanMouseSensitivity";
 
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStaticPauseState()
+    {
+        IsLocalPaused = false;
+    }
+
     void Start()
     {
         TitanKeybinds.Load();
         isMobile = Application.isMobilePlatform;
-        player = FindAnyObjectByType<TitanPlayerController>();
+        player = ResolveLocalPlayer();
         uiFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        EnsureEventSystem();
         if (isMobile)
             mobileControls = TitanMobileControls.EnsureCreated();
 
-        menuCanvas = CreateCanvas();
-        CreateMenu();
-        CreateSettings();
-        menuPanel.SetActive(false);
-        settingsPanel.SetActive(false);
+        EnsureMenuUi();
 
-        float sensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(SensitivityKey, 2f), 0.2f, 10f);
-        if (player != null)
-            player.mouseSensitivity = sensitivity;
-        sensitivitySlider.SetValueWithoutNotify(sensitivity);
-        UpdateSensitivityText(sensitivity);
-        sensitivitySlider.onValueChanged.AddListener(ApplySensitivity);
-
-        if (!isMobile)
+        if (!isMobile && !AOTGameRuntime.IsMenuOpen)
         {
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
         }
     }
 
+    TitanPlayerController ResolveLocalPlayer()
+    {
+        TitanPlayerController local = GetComponent<TitanPlayerController>();
+        if (local != null) return local;
+        if (AOTMultiplayer.IsConnected && AOTMultiplayer.LocalPlayer != null)
+            return AOTMultiplayer.LocalPlayer;
+        return FindAnyObjectByType<TitanPlayerController>();
+    }
+
+    void EnsureMenuUi()
+    {
+        EnsureEventSystem();
+        if (menuCanvas != null && menuPanel != null && settingsPanel != null)
+            return;
+
+        if (menuCanvas != null)
+            Destroy(menuCanvas.gameObject);
+
+        bindingTexts.Clear();
+        menuCanvas = CreateCanvas();
+        CreateMenu();
+        CreateSettings();
+        menuPanel.SetActive(false);
+        settingsPanel.SetActive(false);
+
+        if (player == null)
+            player = ResolveLocalPlayer();
+        float sensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(SensitivityKey, 2f), 0.2f, 10f);
+        if (player != null)
+            player.mouseSensitivity = sensitivity;
+        sensitivitySlider.SetValueWithoutNotify(sensitivity);
+        UpdateSensitivityText(sensitivity);
+        sensitivitySlider.onValueChanged.AddListener(ApplySensitivity);
+    }
+
     void Update()
     {
-        if (menuPanel == null || settingsPanel == null || isMobile)
+        if (isMobile || AOTGameRuntime.IsMenuOpen)
             return;
+
+        if (menuCanvas == null || menuPanel == null || settingsPanel == null)
+            EnsureMenuUi();
 
         if (waitingForKey)
         {
@@ -125,9 +161,16 @@ public class TitanPauseMenu : MonoBehaviour
         CreateText(menuPanel.transform, "DURAKLATILDI", new Vector2(0, 280), new Vector2(600, 90), 48);
         CreateButton(menuPanel.transform, "Devam Et", new Vector2(0, 150), ResumeGame);
         CreateButton(menuPanel.transform, "Ayarlar", new Vector2(0, 55), OpenSettings);
-        CreateButton(menuPanel.transform, "Yeniden Başlat", new Vector2(0, -40), RestartGame);
-        CreateButton(menuPanel.transform, "Ana Menüye Dön", new Vector2(0, -135), ReturnToMainMenu);
+        restartButton = CreateButton(menuPanel.transform, "Yeniden Başlat", new Vector2(0, -40), RestartGame).GetComponentInParent<Button>();
+        mainMenuButton = CreateButton(menuPanel.transform, "Ana Menüye Dön", new Vector2(0, -135), ReturnToMainMenu).GetComponentInParent<Button>();
         CreateButton(menuPanel.transform, "Oyundan Çık", new Vector2(0, -230), QuitGame);
+    }
+
+    void UpdateHostOnlyButtons()
+    {
+        bool canControlSession = !AOTMultiplayer.IsConnected || AOTMultiplayer.IsHost;
+        if (restartButton != null) restartButton.interactable = canControlSession;
+        if (mainMenuButton != null) mainMenuButton.interactable = canControlSession;
     }
 
     void CreateSettings()
@@ -392,7 +435,7 @@ public class TitanPauseMenu : MonoBehaviour
 
     void ApplySensitivity(float value)
     {
-        if (player == null) player = FindAnyObjectByType<TitanPlayerController>();
+        if (player == null) player = ResolveLocalPlayer();
         if (player != null) player.mouseSensitivity = value;
         PlayerPrefs.SetFloat(SensitivityKey, value);
         UpdateSensitivityText(value);
@@ -452,9 +495,15 @@ public class TitanPauseMenu : MonoBehaviour
 
     void PauseGame()
     {
+        EnsureMenuUi();
         isPaused = true;
-        previousTimeScale = Time.timeScale;
-        Time.timeScale = 0f;
+        IsLocalPaused = true;
+        if (!AOTMultiplayer.IsConnected)
+        {
+            previousTimeScale = Time.timeScale;
+            Time.timeScale = 0f;
+        }
+        UpdateHostOnlyButtons();
         settingsPanel.SetActive(false);
         menuPanel.SetActive(true);
         if (!isMobile)
@@ -469,10 +518,12 @@ public class TitanPauseMenu : MonoBehaviour
     {
         waitingForKey = false;
         isPaused = false;
-        Time.timeScale = previousTimeScale <= 0f ? 1f : previousTimeScale;
-        menuPanel.SetActive(false);
-        settingsPanel.SetActive(false);
-        if (!isMobile)
+        IsLocalPaused = false;
+        if (!AOTMultiplayer.IsConnected)
+            Time.timeScale = previousTimeScale <= 0f ? 1f : previousTimeScale;
+        if (menuPanel != null) menuPanel.SetActive(false);
+        if (settingsPanel != null) settingsPanel.SetActive(false);
+        if (!isMobile && !AOTGameRuntime.IsMenuOpen)
         {
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
@@ -495,15 +546,44 @@ public class TitanPauseMenu : MonoBehaviour
 
     void ReturnToMainMenu()
     {
+        if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost)
+            return;
+
         waitingForKey = false;
+        isPaused = false;
+        IsLocalPaused = false;
         AOTProgression.CancelMission();
         PlayerPrefs.Save();
+        if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
+        {
+            var manager = Unity.Netcode.NetworkManager.Singleton;
+            if (manager != null && manager.SceneManager != null)
+            {
+                if (menuPanel != null) menuPanel.SetActive(false);
+                if (settingsPanel != null) settingsPanel.SetActive(false);
+                manager.SceneManager.LoadScene("AOTMenu", LoadSceneMode.Single);
+                return;
+            }
+        }
         Time.timeScale = 1f;
         SceneManager.LoadScene("AOTMenu");
     }
 
     void RestartGame()
     {
+        if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost)
+            return;
+
+        waitingForKey = false;
+        isPaused = false;
+        IsLocalPaused = false;
+        if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
+        {
+            if (menuPanel != null) menuPanel.SetActive(false);
+            if (settingsPanel != null) settingsPanel.SetActive(false);
+            AOTMultiplayer.StartSharedMission(AOTProgression.SelectedMission);
+            return;
+        }
         AOTProgression.BeginMission(AOTProgression.SelectedMission);
         Time.timeScale = 1f;
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
@@ -512,7 +592,10 @@ public class TitanPauseMenu : MonoBehaviour
     void QuitGame()
     {
         PlayerPrefs.Save();
-        Time.timeScale = 1f;
+        isPaused = false;
+        IsLocalPaused = false;
+        if (!AOTMultiplayer.IsConnected)
+            Time.timeScale = 1f;
         Application.Quit();
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
@@ -521,6 +604,11 @@ public class TitanPauseMenu : MonoBehaviour
 
     void OnDestroy()
     {
-        Time.timeScale = 1f;
+        if (isPaused)
+            IsLocalPaused = false;
+        if (!AOTMultiplayer.IsConnected)
+            Time.timeScale = 1f;
+        if (menuCanvas != null)
+            Destroy(menuCanvas.gameObject);
     }
 }
