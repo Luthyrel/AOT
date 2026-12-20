@@ -96,22 +96,43 @@ public sealed class AOTDiscordPresence : MonoBehaviour
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
     void RunIpc()
     {
+        bool loggedPipeMissing = false;
         while (running)
         {
             NamedPipeClientStream pipe = ConnectToDiscord();
             if (pipe == null)
             {
+                if (!loggedPipeMissing)
+                {
+                    loggedPipeMissing = true;
+                    UnityEngine.Debug.Log("[DiscordPresence] Discord masaüstü istemcisi (discord-ipc) bulunamadı; bekleniyor.");
+                }
                 Thread.Sleep(2500);
                 continue;
             }
+            loggedPipeMissing = false;
 
             using (pipe)
             {
                 try
                 {
-                    pipe.ReadTimeout = 5000;
+                    if (pipe.CanTimeout)
+                        pipe.ReadTimeout = 5000;
+
                     WritePacket(pipe, 0, "{\"v\":1,\"client_id\":\"" + Escape(applicationId.Trim()) + "\"}");
-                    if (ReadPacket(pipe) == null) continue;
+                    string handshake = ReadPacket(pipe);
+                    if (string.IsNullOrEmpty(handshake))
+                    {
+                        UnityEngine.Debug.LogWarning("[DiscordPresence] Handshake yanıtı alınamadı.");
+                        continue;
+                    }
+                    if (handshake.IndexOf("\"evt\":\"ERROR\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        UnityEngine.Debug.LogWarning("[DiscordPresence] Handshake hata döndürdü: " + SanitizeForLog(handshake));
+                        Thread.Sleep(5000);
+                        continue;
+                    }
+                    UnityEngine.Debug.Log("[DiscordPresence] Discord IPC bağlantısı kuruldu (READY).");
 
                     string lastSnapshot = string.Empty;
                     long lastSend = 0;
@@ -123,7 +144,14 @@ public sealed class AOTDiscordPresence : MonoBehaviour
                         if (snapshot != lastSnapshot || now - lastSend >= interval)
                         {
                             WritePacket(pipe, 1, BuildActivityPacket(snapshot));
-                            if (ReadPacket(pipe) == null) break;
+                            string response = ReadPacket(pipe);
+                            if (response == null)
+                            {
+                                UnityEngine.Debug.LogWarning("[DiscordPresence] SET_ACTIVITY yanıtı alınamadı; yeniden bağlanılacak.");
+                                break;
+                            }
+                            if (response.IndexOf("\"evt\":\"ERROR\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                                UnityEngine.Debug.LogWarning("[DiscordPresence] SET_ACTIVITY hatası: " + SanitizeForLog(response));
                             lastSnapshot = snapshot;
                             lastSend = now;
                         }
@@ -135,12 +163,31 @@ public sealed class AOTDiscordPresence : MonoBehaviour
                         WritePacket(pipe, 1, BuildClearActivityPacket());
                     }
                 }
-                catch (IOException) { }
+                catch (IOException e)
+                {
+                    UnityEngine.Debug.LogWarning("[DiscordPresence] IPC IO hatası: " + e.Message);
+                }
                 catch (ObjectDisposedException) { }
-                catch (InvalidOperationException) { }
+                catch (InvalidOperationException e)
+                {
+                    UnityEngine.Debug.LogWarning("[DiscordPresence] IPC işlem hatası: " + e.Message);
+                }
+                catch (Exception e)
+                {
+                    UnityEngine.Debug.LogWarning("[DiscordPresence] Beklenmeyen IPC hatası: " + e.GetType().Name + ": " + e.Message);
+                }
             }
             if (running) Thread.Sleep(1200);
         }
+    }
+
+    string SanitizeForLog(string message)
+    {
+        if (string.IsNullOrEmpty(message)) return string.Empty;
+        string trimmedId = applicationId != null ? applicationId.Trim() : string.Empty;
+        if (trimmedId.Length > 0)
+            message = message.Replace(trimmedId, "<APP_ID>");
+        return message.Length > 240 ? message.Substring(0, 240) : message;
     }
 
     NamedPipeClientStream ConnectToDiscord()
