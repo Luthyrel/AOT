@@ -245,7 +245,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         if (!IsOwner && odm != null)
             odm.SetRemoteCableVisual(leftCable.Value, leftCableEnd.Value, rightCable.Value, rightCableEnd.Value);
 
-        if (controller != null && Health.Value >= 0 && controller.currentHealth != Health.Value)
+        if (!IsServer && controller != null && Health.Value >= 0 && controller.currentHealth != Health.Value)
         {
             controller.currentHealth = Health.Value;
             controller.isDead = Dead.Value;
@@ -328,7 +328,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
 
     public void NotifyDownedFromDamage()
     {
-        if (!IsOwner || Downed.Value || Dead.Value) return;
+        if ((!IsOwner && !IsServer) || Downed.Value || Dead.Value) return;
         if (IsServer) EnterDownedOnServer();
         else RequestEnterDownedServerRpc();
     }

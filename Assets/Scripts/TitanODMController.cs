@@ -41,9 +41,10 @@ public class TitanODMController : MonoBehaviour
 
     [Header("Forward Boost - double tap Space / mobile jump")]
     public float doubleSpacePressWindow = 0.3f;
-    public float forwardBoostDistance = 12f;
+    public float forwardBoostDistance = 26f;
     public float forwardBoostHeight = 0.5f;
-    public float forwardBoostDuration = 0.25f;
+    public float forwardBoostDuration = 0.55f;
+    public float forwardBoostSpinDuration = 0.38f;
     public float forwardBoostCooldown = 1f;
 
     [Header("Side Jump - double tap A / D or mobile joystick")]
@@ -627,7 +628,7 @@ public class TitanODMController : MonoBehaviour
         SideBoostSpinDirection = 1;
         SideBoostSpinCounter++;
         if (playerController != null)
-            playerController.TriggerSideBoostSpin(SideBoostSpinDirection, SideJumpVisualDuration);
+            playerController.TriggerSideBoostSpin(SideBoostSpinDirection, Mathf.Max(0.12f, forwardBoostSpinDuration));
         PlayBoostSound(true);
     }
 
@@ -664,8 +665,36 @@ public class TitanODMController : MonoBehaviour
         cable.SetPosition(1, GetHookPosition(isLeft));
     }
 
+    public void RefreshCables()
+    {
+        UpdateCables();
+    }
+
     Vector3 GetOrigin(bool isLeft)
     {
+        if (playerController != null && playerController.animator != null && playerController.animator.isHuman)
+        {
+            Animator anim = playerController.animator;
+            Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+            Transform leftThigh = anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            Transform rightThigh = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+            Transform modelRoot = anim.transform;
+            if (hips != null && leftThigh != null && rightThigh != null)
+            {
+                Vector3 hipPos = isLeft ? leftThigh.position : rightThigh.position;
+                Vector3 outward = hipPos - hips.position;
+                outward = outward.sqrMagnitude > 0.0001f
+                    ? outward.normalized
+                    : (isLeft ? -modelRoot.right : modelRoot.right);
+                return hipPos + outward * 0.10f + modelRoot.forward * 0.10f;
+            }
+            if (hips != null)
+            {
+                float side = isLeft ? -0.18f : 0.18f;
+                return hips.position + modelRoot.right * side + modelRoot.forward * 0.10f;
+            }
+        }
+
         Transform origin = isLeft ? leftHookOrigin : rightHookOrigin;
         return origin != null ? origin.position : transform.position;
     }
@@ -721,7 +750,15 @@ public class TitanODMController : MonoBehaviour
             forwardBoostDistanceTravelled = nextDistance;
             forwardBoostPreviousProgress = progress;
             forwardBoostTimer = nextTimer;
-            if (forwardBoostTimer <= 0f) forwardBoostCooldownTimer = forwardBoostCooldown;
+            if (forwardBoostTimer <= 0f)
+            {
+                forwardBoostCooldownTimer = forwardBoostCooldown;
+                // Carry forward momentum into odmVelocity so the boost blends smoothly
+                // instead of snapping dead from full speed to zero on the final frame.
+                float boostSpeed = forwardBoostDistance / Mathf.Max(0.01f, forwardBoostDuration);
+                float exitSpeed = Mathf.Min(boostSpeed * 0.45f, pullSpeed * 0.55f);
+                odmVelocity = forwardBoostDirection * exitSpeed;
+            }
             UpdateCables();
             return;
         }

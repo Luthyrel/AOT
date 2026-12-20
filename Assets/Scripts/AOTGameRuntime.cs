@@ -834,19 +834,72 @@ public sealed class AOTGameRuntime : MonoBehaviour
     void DrawCombatHUD(float scale)
     {
         if (player == null || odm == null) return;
-        float panelW = Mathf.Min(760f * scale, Screen.width * 0.82f);
-        float x = (Screen.width - panelW) * 0.5f;
-        float y = Screen.height - 158f * scale;
-        DrawCard(new Rect(x, y, panelW, 84f * scale));
-        float gap = panelW / 3f;
-        DrawBar("CAN", player.currentHealth, player.maxHealth, x + 16f * scale, y + 14f * scale, gap - 32f * scale, scale, new Color(0.68f, 0.12f, 0.16f));
-        DrawBar("GAZ", odm.CurrentGas, odm.GasCapacity, x + gap + 4f * scale, y + 14f * scale, gap - 32f * scale, scale, new Color(0.12f, 0.55f, 0.67f));
-        int durability = AOTProgression.MissionActive ? AOTProgression.MissionBladeUsesRemaining : AOTProgression.GetBladeDurability();
-        DrawBar("KILIÇ", durability, AOTProgression.GetBladeDurability(), x + gap * 2f - 8f * scale, y + 14f * scale, gap - 24f * scale, scale, new Color(0.73f, 0.59f, 0.3f));
-        GUI.Label(new Rect(x + 12f * scale, y + 56f * scale, panelW - 24f * scale, 22f * scale),
-            RankLabels[(int)AOTProgression.SelectedMission] + "   •   TITANS " + AOTProgression.MissionTitanKills + "/" + AOTProgression.MissionTitanTarget +
-            "   •   R RELOADS " + AOTProgression.MissionReloadsRemaining + "   •   SUPPLIES " + AOTProgression.MissionSuppliesRemaining,
-            mutedStyle);
+
+        // AOTR-style minimal bottom bar cluster: CAN (gold-trimmed crimson crest bar),
+        // GAZ (gold-trimmed deep indigo bar + %), KILIÇ (segmented blade bar + reloads).
+        float clusterW = Mathf.Min(560f * scale, Screen.width * 0.72f);
+        float cx = Screen.width * 0.5f;
+        float topY = Screen.height - 96f * scale;
+
+        Color goldTrim = new Color(0.82f, 0.70f, 0.36f, 0.96f);
+        Color darkTrack = new Color(0.08f, 0.08f, 0.11f, 0.88f);
+
+        // 1. CAN (top bar with subtle golden crest peak)
+        float hpW = clusterW;
+        float hpH = 16f * scale;
+        float hpX = cx - hpW * 0.5f;
+        float hpRatio = player.maxHealth > 0 ? Mathf.Clamp01((float)player.currentHealth / player.maxHealth) : 0f;
+        DrawGoldOrnamentPeak(cx, topY - 1f * scale, scale, goldTrim);
+        DrawGoldFramedBar(new Rect(hpX, topY, hpW, hpH), hpRatio,
+            new Color(0.56f, 0.10f, 0.12f, 0.96f), new Color(0.76f, 0.18f, 0.18f, 0.55f),
+            darkTrack, goldTrim, scale);
+
+        // Tiny centered HP readout just above the bar corners
+        GUIStyle smallHudStyle = new GUIStyle(bodyStyle)
+        {
+            fontSize = Mathf.Max(10, Mathf.RoundToInt(13f * scale)),
+            alignment = TextAnchor.MiddleCenter
+        };
+        smallHudStyle.normal.textColor = new Color(0.92f, 0.90f, 0.84f, 0.92f);
+
+        float subY = topY + hpH + 10f * scale;
+        float subGap = 24f * scale;
+        float subW = (clusterW - subGap) * 0.5f;
+        float subH = 14f * scale;
+
+        // 2. GAZ (bottom-left deep violet/indigo bar + percentage)
+        float gasX = hpX;
+        float gasRatio = odm.GasCapacity > 0f ? Mathf.Clamp01(odm.CurrentGas / odm.GasCapacity) : 0f;
+        DrawGoldFramedBar(new Rect(gasX, subY, subW, subH), gasRatio,
+            new Color(0.24f, 0.18f, 0.36f, 0.96f), new Color(0.42f, 0.32f, 0.58f, 0.55f),
+            darkTrack, goldTrim, scale);
+        smallHudStyle.alignment = TextAnchor.MiddleLeft;
+        GUI.Label(new Rect(gasX + 2f * scale, subY + subH + 2f * scale, subW * 0.5f, 18f * scale),
+            "GAZ", smallHudStyle);
+        smallHudStyle.alignment = TextAnchor.MiddleRight;
+        GUI.Label(new Rect(gasX + subW * 0.5f, subY + subH + 2f * scale, subW * 0.5f - 2f * scale, 18f * scale),
+            Mathf.RoundToInt(gasRatio * 100f) + "%", smallHudStyle);
+
+        // 3. KILIÇ (bottom-right segmented durability bar + reloads remaining)
+        int maxDurability = Mathf.Max(1, AOTProgression.GetBladeDurability());
+        int durability = AOTProgression.MissionActive ? AOTProgression.MissionBladeUsesRemaining : maxDurability;
+        float bladeX = hpX + subW + subGap;
+        DrawSegmentedBladeBar(new Rect(bladeX, subY, subW, subH), durability, maxDurability,
+            new Color(0.58f, 0.21f, 0.20f, 0.96f), new Color(0.80f, 0.34f, 0.26f, 0.55f),
+            darkTrack, goldTrim, scale);
+        smallHudStyle.alignment = TextAnchor.MiddleLeft;
+        GUI.Label(new Rect(bladeX + 2f * scale, subY + subH + 2f * scale, subW * 0.65f, 18f * scale),
+            durability + "/" + maxDurability + "  •  R:" + AOTProgression.MissionReloadsRemaining, smallHudStyle);
+        smallHudStyle.alignment = TextAnchor.MiddleRight;
+        GUI.Label(new Rect(bladeX + subW * 0.65f, subY + subH + 2f * scale, subW * 0.35f - 2f * scale, 18f * scale),
+            "KILIÇ", smallHudStyle);
+
+        // Subtle CAN label tucked centered above the crest
+        smallHudStyle.alignment = TextAnchor.MiddleCenter;
+        smallHudStyle.normal.textColor = new Color(0.92f, 0.86f, 0.68f, 0.90f);
+        GUI.Label(new Rect(cx - 70f * scale, topY - 22f * scale, 140f * scale, 18f * scale),
+            "CAN  " + player.currentHealth, smallHudStyle);
+
         if (AOTSupplyStation.IsAnyInRange(player.transform))
         {
             string reloadKey = Application.isMobilePlatform ? "R" : TitanKeybinds.Get(TitanKeybinds.Action.Reload).ToString();
@@ -855,18 +908,19 @@ public sealed class AOTGameRuntime : MonoBehaviour
                 : "NO SUPPLIES";
             float promptWidth = Mathf.Min(280f * scale, Screen.width * 0.7f);
             Rect promptRect = new Rect((Screen.width - promptWidth) * 0.5f,
-                y + 88f * scale, promptWidth, 30f * scale);
+                topY - 62f * scale, promptWidth, 30f * scale);
             DrawCard(promptRect);
             combatNoticeStyle.fontSize = Mathf.Max(10, Mathf.RoundToInt(18f * scale));
             combatNoticeStyle.normal.textColor = new Color(0.9f, 0.8f, 0.58f);
             GUI.Label(promptRect, supplyStatus, combatNoticeStyle);
         }
+
         string combatNotice = player.CombatNotice;
         if (!string.IsNullOrEmpty(combatNotice))
         {
             float noticeWidth = Mathf.Min(560f * scale, Screen.width * 0.78f);
             Rect noticeRect = new Rect((Screen.width - noticeWidth) * 0.5f,
-                y - 42f * scale, noticeWidth, 34f * scale);
+                topY - 102f * scale, noticeWidth, 34f * scale);
             DrawCard(noticeRect);
             combatNoticeStyle.fontSize = Mathf.RoundToInt(17f * scale);
             combatNoticeStyle.normal.textColor = player.IsReloading
@@ -874,19 +928,97 @@ public sealed class AOTGameRuntime : MonoBehaviour
                 : new Color(1f, 0.56f, 0.38f);
             GUI.Label(noticeRect, combatNotice, combatNoticeStyle);
         }
+
         GUI.Label(new Rect(Screen.width * 0.82f, 22f * scale, Screen.width * 0.15f, 32f * scale),
             FormatTime(AOTProgression.MissionElapsed), bodyStyle);
     }
 
-    void DrawBar(string label, float current, float maximum, float x, float y, float width, float scale, Color color)
+    static void DrawGoldOrnamentPeak(float centerX, float baseY, float scale, Color gold)
     {
-        float ratio = maximum > 0f ? Mathf.Clamp01(current / maximum) : 0f;
-        GUI.Label(new Rect(x, y, width, 22f * scale), label + "   " + Mathf.RoundToInt(current) + " / " + Mathf.RoundToInt(maximum), bodyStyle);
-        Rect bar = new Rect(x, y + 27f * scale, width, 14f * scale);
-        GUI.DrawTexture(bar, panelTexture);
-        GUI.color = color;
-        GUI.DrawTexture(new Rect(bar.x + 2f * scale, bar.y + 2f * scale, (bar.width - 4f * scale) * ratio, bar.height - 4f * scale), goldTexture);
-        GUI.color = Color.white;
+        Color prev = GUI.color;
+        GUI.color = gold;
+        Texture2D tex = Texture2D.whiteTexture;
+        GUI.DrawTexture(new Rect(centerX - 18f * scale, baseY - 2f * scale, 36f * scale, 2f * scale), tex);
+        GUI.DrawTexture(new Rect(centerX - 10f * scale, baseY - 5f * scale, 20f * scale, 3f * scale), tex);
+        GUI.DrawTexture(new Rect(centerX - 4f * scale, baseY - 9f * scale, 8f * scale, 4f * scale), tex);
+        GUI.color = prev;
+    }
+
+    static void DrawGoldFramedBar(Rect rect, float ratio, Color fillColor, Color sheenColor, Color trackColor, Color borderColor, float scale)
+    {
+        Color prev = GUI.color;
+        Texture2D tex = Texture2D.whiteTexture;
+        float b = Mathf.Max(1.5f, 2f * scale);
+
+        // Soft outer dark shadow
+        GUI.color = new Color(0f, 0f, 0f, 0.55f);
+        GUI.DrawTexture(new Rect(rect.x - b, rect.y + 1f * scale, rect.width + b * 2f, rect.height + b * 2f), tex);
+
+        // Dark track interior
+        GUI.color = trackColor;
+        GUI.DrawTexture(rect, tex);
+
+        // Main fill + top subtle sheen
+        float fillW = Mathf.Clamp01(ratio) * rect.width;
+        if (fillW > 0.5f)
+        {
+            GUI.color = fillColor;
+            GUI.DrawTexture(new Rect(rect.x, rect.y, fillW, rect.height), tex);
+            GUI.color = sheenColor;
+            GUI.DrawTexture(new Rect(rect.x, rect.y, fillW, rect.height * 0.36f), tex);
+        }
+
+        // Gold border frame (top, bottom, left, right)
+        GUI.color = borderColor;
+        GUI.DrawTexture(new Rect(rect.x - b, rect.y - b, rect.width + b * 2f, b), tex);
+        GUI.DrawTexture(new Rect(rect.x - b, rect.yMax, rect.width + b * 2f, b), tex);
+        GUI.DrawTexture(new Rect(rect.x - b, rect.y, b, rect.height), tex);
+        GUI.DrawTexture(new Rect(rect.xMax, rect.y, b, rect.height), tex);
+
+        GUI.color = prev;
+    }
+
+    static void DrawSegmentedBladeBar(Rect rect, int current, int maximum, Color fillColor, Color sheenColor, Color trackColor, Color borderColor, float scale)
+    {
+        Color prev = GUI.color;
+        Texture2D tex = Texture2D.whiteTexture;
+        float b = Mathf.Max(1.5f, 2f * scale);
+        int segments = Mathf.Clamp(maximum, 1, 12);
+        float gap = Mathf.Max(1.5f, 2.5f * scale);
+        float segW = (rect.width - gap * (segments - 1)) / segments;
+
+        // Soft outer shadow
+        GUI.color = new Color(0f, 0f, 0f, 0.55f);
+        GUI.DrawTexture(new Rect(rect.x - b, rect.y + 1f * scale, rect.width + b * 2f, rect.height + b * 2f), tex);
+
+        // Recessed track
+        GUI.color = trackColor;
+        GUI.DrawTexture(rect, tex);
+
+        for (int i = 0; i < segments; i++)
+        {
+            Rect seg = new Rect(rect.x + i * (segW + gap), rect.y, segW, rect.height);
+            if (i < current)
+            {
+                GUI.color = fillColor;
+                GUI.DrawTexture(seg, tex);
+                GUI.color = sheenColor;
+                GUI.DrawTexture(new Rect(seg.x, seg.y, seg.width, seg.height * 0.38f), tex);
+            }
+            else
+            {
+                GUI.color = new Color(0.14f, 0.12f, 0.14f, 0.72f);
+                GUI.DrawTexture(seg, tex);
+            }
+        }
+
+        // Bottom & side gold trim matching AOTR blade gauge
+        GUI.color = borderColor;
+        GUI.DrawTexture(new Rect(rect.x - b, rect.yMax, rect.width + b * 2f, b), tex);
+        GUI.DrawTexture(new Rect(rect.x - b, rect.y, b, rect.height + b), tex);
+        GUI.DrawTexture(new Rect(rect.xMax, rect.y, b, rect.height + b), tex);
+
+        GUI.color = prev;
     }
 
     void DrawSlider(string label, string key, float x, float y, float scale)

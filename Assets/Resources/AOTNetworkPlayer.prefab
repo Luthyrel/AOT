@@ -4792,9 +4792,10 @@ MonoBehaviour:
   backJumpDuration: 0.45
   backJumpCooldown: 1
   doubleSpacePressWindow: 0.3
-  forwardBoostDistance: 12
+  forwardBoostDistance: 26
   forwardBoostHeight: 0.5
-  forwardBoostDuration: 0.25
+  forwardBoostDuration: 0.55
+  forwardBoostSpinDuration: 0.38
   forwardBoostCooldown: 1
   sideJumpDistance: 6
   sideJumpHeight: 0.5

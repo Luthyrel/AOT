@@ -25,14 +25,23 @@ public class TitanPlayerController : MonoBehaviour
     [Min(0.1f)] public float manualReloadDuration = 1f;
 
     [Header("ODM Flight Pose")]
-    [Min(0.05f)] public float flightPoseTransitionDuration = 0.3f;
+    [Tooltip("False = Blender ODMFlightLeft/Straight/Right Animator kliplerini kullanır. True = eski prosedürel kemik eğimini kullanır.")]
+    public bool useProceduralFlightPose = false;
+    [Tooltip("Blender uçuş kliplerinin ekrandaki dikey hizası (HUD üstünde doğru yükseklik için Play modunda ince ayarlanabilir).")]
+    public float flightModelVerticalOffset = 1.35f;
+    [Min(0.05f)] public float flightPoseTransitionDuration = 0.35f;
     [Min(0.01f)] public float flightLateralResponse = 0.14f;
     [Range(0f, 0.35f)] public float flightBankAmount = 0.18f;
     [Range(-1f, 1f)] public float flightTorsoLean = -0.42f;
-    [Range(-1f, 1f)] public float flightLegTrail = 0.2f;
-    [Min(0f)] public float flightForwardLeanDegrees = 36f;
+    [Range(-1f, 1f)] public float flightLegTrail = 0.35f;
+    [Min(0f)] public float flightForwardLeanDegrees = 8f;
     [Min(0.01f)] public float flightCameraTransition = 0.22f;
-    [Range(0f, 0.5f)] public float flightCameraSideOffset = 0.5f;
+    [Range(0f, 1.2f)] public float flightCameraSideOffset = 0.85f;
+
+    private const float CameraZoomSpeed = 4.2f;
+    private const float CameraMinDistance = 3.3f;
+    private const float CameraMaxDistance = 4.9f;
+    private const float CameraZoomDamping = 6.5f;
 
     [Header("Health")]
     public int maxHealth = 100;
@@ -139,6 +148,11 @@ public class TitanPlayerController : MonoBehaviour
     private Vector3 cameraPivotBaseLocalPosition;
     private float cameraLensBaseSideOffset;
     private bool hasCameraPivotBaseLocalPosition;
+    private Transform playerCameraTransform;
+    private Vector3 cameraBaseLocalPosition;
+    private float cameraZoomDistance;
+    private float cameraZoomVelocity;
+    private bool hasCameraBaseLocalPosition;
     private float flightCameraSidePosition;
     private float flightCameraSideVelocity;
     private bool networkRemoteVisualOnly;
@@ -166,6 +180,10 @@ public class TitanPlayerController : MonoBehaviour
 
     private static readonly int SpeedHash = Animator.StringToHash("Speed");
     private static readonly int SwordAttackHash = Animator.StringToHash("SwordAttack");
+    private static readonly int IsFlyingHash = Animator.StringToHash("IsFlying");
+    private static readonly int FlightLateralHash = Animator.StringToHash("FlightLateral");
+    private bool hasIsFlyingParam;
+    private bool hasFlightLateralParam;
 
     private bool IsMobile => Application.isMobilePlatform;
 
@@ -190,7 +208,10 @@ public class TitanPlayerController : MonoBehaviour
             cameraPivotBaseLocalPosition = cameraPivot.localPosition;
             Camera playerCamera = cameraPivot.GetComponentInChildren<Camera>(true);
             if (playerCamera != null)
+            {
                 cameraLensBaseSideOffset = cameraPivot.InverseTransformPoint(playerCamera.transform.position).x;
+                InitializeCameraZoom(playerCamera.transform);
+            }
             hasCameraPivotBaseLocalPosition = true;
         }
         if (odmController == null)
@@ -257,12 +278,36 @@ public class TitanPlayerController : MonoBehaviour
             }
         }
 
+        Transform visual = animator != null && animator.transform != transform ? animator.transform : null;
+        if (visual != null && visualBaseCaptured)
+        {
+            // Restore the neutral child transform before HumanPoseHandler reads it,
+            // otherwise the previous frame's flight pitch/bank/spin compounds into the rig.
+            visual.localPosition = visualBaseLocalPosition;
+            visual.localRotation = visualBaseLocalRotation;
+        }
+
         UpdateFlightPose();
         UpdateProceduralVisuals();
+        if (odmController != null)
+            odmController.RefreshCables();
     }
 
     void InitializeFlightPose()
     {
+        hasIsFlyingParam = false;
+        hasFlightLateralParam = false;
+        if (animator != null && animator.runtimeAnimatorController != null)
+        {
+            foreach (AnimatorControllerParameter param in animator.parameters)
+            {
+                if (param.type == AnimatorControllerParameterType.Bool && param.name == "IsFlying")
+                    hasIsFlyingParam = true;
+                else if (param.type == AnimatorControllerParameterType.Float && param.name == "FlightLateral")
+                    hasFlightLateralParam = true;
+            }
+        }
+
         if (animator == null || animator.avatar == null || !animator.avatar.isValid || !animator.isHuman)
             return;
 
@@ -373,15 +418,19 @@ public class TitanPlayerController : MonoBehaviour
 
     void UpdateFlightPose()
     {
-        if (flightPoseHandler == null)
-            return;
-
-        // Keep attack and death animations fully under the Animator's control.
-        if (isAttacking || isDead)
+        // Keep attack, downed, and death animations fully under their own control.
+        if (isAttacking || isDead || isDowned)
         {
             flightPoseWeight = 0f;
             flightLateral = 0f;
             flightLateralVelocity = 0f;
+            if (animator != null && animator.runtimeAnimatorController != null)
+            {
+                if (hasIsFlyingParam)
+                    animator.SetBool(IsFlyingHash, false);
+                if (hasFlightLateralParam)
+                    animator.SetFloat(FlightLateralHash, 0f);
+            }
             RestoreFlightSwordMeshes();
             return;
         }
@@ -389,7 +438,7 @@ public class TitanPlayerController : MonoBehaviour
         bool wantsFlightPose = networkRemoteVisualOnly
             ? networkFlightPose
             : odmController != null && odmController.IsFlightPoseActive;
-        float blendDuration = Mathf.Max(0.05f, flightPoseTransitionDuration);
+        float blendDuration = Mathf.Max(0.35f, flightPoseTransitionDuration);
         flightPoseWeight = Mathf.MoveTowards(flightPoseWeight,
             wantsFlightPose ? 1f : 0f, Time.deltaTime / blendDuration);
 
@@ -398,6 +447,23 @@ public class TitanPlayerController : MonoBehaviour
             : 0f;
         flightLateral = Mathf.SmoothDamp(flightLateral, lateralTarget,
             ref flightLateralVelocity, Mathf.Max(0.01f, flightLateralResponse));
+
+        if (animator != null && animator.runtimeAnimatorController != null)
+        {
+            if (hasIsFlyingParam)
+                animator.SetBool(IsFlyingHash, wantsFlightPose);
+            if (hasFlightLateralParam)
+                animator.SetFloat(FlightLateralHash, flightLateral);
+        }
+
+        if (!useProceduralFlightPose)
+        {
+            RestoreFlightSwordMeshes();
+            return;
+        }
+
+        if (flightPoseHandler == null)
+            return;
 
         if (flightPoseWeight <= 0f)
         {
@@ -515,7 +581,7 @@ public class TitanPlayerController : MonoBehaviour
         // Add the bend to the torso bones after the Animator evaluates its pose.
         // Local X is the humanoid rig's forward/back bend axis; this never changes
         // the player root or the character's world position.
-        float totalLean = Mathf.Max(0f, flightForwardLeanDegrees) * blend;
+        float totalLean = Mathf.Clamp(flightForwardLeanDegrees, 0f, 10f) * blend;
         ApplyBonePitch(flightSpine, totalLean * 0.34f);
         ApplyBonePitch(flightChest, totalLean * 0.38f);
         ApplyBonePitch(flightUpperChest, totalLean * 0.28f);
@@ -676,7 +742,7 @@ public class TitanPlayerController : MonoBehaviour
         float lateralInput = flightActive
             ? Mathf.Clamp(odmController.FlightLateralInput, -1f, 1f)
             : 0f;
-        float desiredCameraSide = -lateralInput * Mathf.Clamp(flightCameraSideOffset, 0f, 0.5f);
+        float desiredCameraSide = -lateralInput * Mathf.Clamp(flightCameraSideOffset, 0f, 1.2f);
         float sideBlend = Mathf.Abs(lateralInput);
         float targetCameraPivotOffset = Mathf.Lerp(
             0f, desiredCameraSide - cameraLensBaseSideOffset, sideBlend);
@@ -695,6 +761,53 @@ public class TitanPlayerController : MonoBehaviour
         cameraPivot.localPosition = cameraPivotBaseLocalPosition +
                                     Vector3.right * flightCameraSidePosition;
         cameraPivot.localRotation = Quaternion.Euler(cameraPitch, 0f, 0f);
+        UpdateCameraZoom();
+    }
+
+    void InitializeCameraZoom(Transform camTransform)
+    {
+        if (camTransform == null)
+            return;
+        playerCameraTransform = camTransform;
+        cameraBaseLocalPosition = camTransform.localPosition;
+        cameraZoomDistance = Mathf.Clamp(-cameraBaseLocalPosition.z, CameraMinDistance, CameraMaxDistance);
+        cameraZoomVelocity = 0f;
+        hasCameraBaseLocalPosition = true;
+    }
+
+    void UpdateCameraZoom()
+    {
+        if (IsMobile || cameraPivot == null)
+            return;
+        if (!hasCameraBaseLocalPosition)
+        {
+            Camera playerCamera = cameraPivot.GetComponentInChildren<Camera>(true);
+            if (playerCamera == null)
+                return;
+            InitializeCameraZoom(playerCamera.transform);
+        }
+
+        float scroll = Mathf.Clamp(Input.mouseScrollDelta.y, -3f, 3f);
+        if (Mathf.Abs(scroll) > 0.001f)
+            cameraZoomVelocity -= scroll * CameraZoomSpeed;
+
+        cameraZoomDistance += cameraZoomVelocity * Time.deltaTime;
+        if (cameraZoomDistance <= CameraMinDistance)
+        {
+            cameraZoomDistance = CameraMinDistance;
+            if (cameraZoomVelocity < 0f) cameraZoomVelocity = 0f;
+        }
+        else if (cameraZoomDistance >= CameraMaxDistance)
+        {
+            cameraZoomDistance = CameraMaxDistance;
+            if (cameraZoomVelocity > 0f) cameraZoomVelocity = 0f;
+        }
+
+        cameraZoomVelocity *= Mathf.Exp(-CameraZoomDamping * Time.deltaTime);
+
+        Vector3 localPos = cameraBaseLocalPosition;
+        localPos.z = -cameraZoomDistance;
+        playerCameraTransform.localPosition = localPos;
     }
 
     void Move()
@@ -853,6 +966,10 @@ public class TitanPlayerController : MonoBehaviour
         swingSoundPlayed = false;
         attackStartTime = Time.time;
         titanCombat?.BeginSwing();
+        if (hasIsFlyingParam)
+            animator.SetBool(IsFlyingHash, false);
+        if (hasFlightLateralParam)
+            animator.SetFloat(FlightLateralHash, 0f);
         animator.ResetTrigger("Attack");
         animator.Play(SwordAttackHash, 0, 0f);
         animator.Update(0f);
@@ -1026,6 +1143,34 @@ public class TitanPlayerController : MonoBehaviour
         Quaternion rotationOffset = Quaternion.identity;
         Vector3 positionOffset = Vector3.zero;
 
+        // Steady AOTR-style horizontal flight posture (straight, banked right, banked left)
+        // combined with any active Side Flip around the single torso center pivot.
+        Quaternion centerRot = Quaternion.identity;
+        bool applyCenterPivot = false;
+
+        float rawFlightBlend = (!isDowned && !isReviving && !isAttacking && !isDead)
+            ? flightPoseWeight * flightPoseWeight * (3f - 2f * flightPoseWeight)
+            : 0f;
+        float flightLift = 0f;
+        if (rawFlightBlend > 0.001f && !useProceduralFlightPose && Mathf.Abs(flightModelVerticalOffset) > 0.001f)
+        {
+            flightLift = flightModelVerticalOffset * rawFlightBlend;
+            positionOffset += Vector3.up * flightLift;
+        }
+
+        float flightBlend = useProceduralFlightPose ? rawFlightBlend : 0f;
+        if (flightBlend > 0.001f)
+        {
+            float flightPitch = 40f * flightBlend;
+            float flightRoll = -18f * flightLateral * flightBlend;
+            float flightYaw = 8f * flightLateral * flightBlend;
+            Quaternion flightRot = Quaternion.AngleAxis(flightYaw, Vector3.up) *
+                                   Quaternion.AngleAxis(flightRoll, Vector3.forward) *
+                                   Quaternion.AngleAxis(flightPitch, Vector3.right);
+            centerRot = flightRot * centerRot;
+            applyCenterPivot = true;
+        }
+
         if (spinTimer > 0f && !isDowned)
         {
             spinTimer = Mathf.Max(0f, spinTimer - dt);
@@ -1035,10 +1180,23 @@ public class TitanPlayerController : MonoBehaviour
             // pivoted at the torso center (~1.05m above the feet origin) so the body stays mid-air.
             float angle = eased * 360f * (-spinDirection);
             Quaternion spinRot = Quaternion.AngleAxis(angle, Vector3.forward);
-            Vector3 pivotInParent = visualBaseLocalPosition + new Vector3(0f, 1.05f, 0f);
-            Vector3 offsetFromPivot = visualBaseLocalPosition - pivotInParent;
-            rotationOffset = spinRot * rotationOffset;
-            positionOffset += (pivotInParent + spinRot * offsetFromPivot) - visualBaseLocalPosition;
+            centerRot = spinRot * centerRot;
+            applyCenterPivot = true;
+        }
+
+        if (applyCenterPivot)
+        {
+            Vector3 liftedBasePos = visualBaseLocalPosition + Vector3.up * flightLift;
+            Vector3 pivotInParent = liftedBasePos + new Vector3(0f, 1.05f, 0f);
+            if (animator != null && animator.isHuman)
+            {
+                Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+                if (hips != null && visual.parent != null)
+                    pivotInParent = visual.parent.InverseTransformPoint(hips.position) + Vector3.up * flightLift;
+            }
+            Vector3 offsetFromPivot = liftedBasePos - pivotInParent;
+            rotationOffset = centerRot * rotationOffset;
+            positionOffset = (pivotInParent + centerRot * offsetFromPivot) - visualBaseLocalPosition;
         }
 
         if (downedPoseBlend > 0.001f)

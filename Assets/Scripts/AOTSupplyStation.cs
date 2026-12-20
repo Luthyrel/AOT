@@ -10,8 +10,44 @@ public sealed class AOTSupplyStation : MonoBehaviour
     static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
     static readonly int ColorId = Shader.PropertyToID("_Color");
 
-    void OnEnable() { if (!Stations.Contains(this)) Stations.Add(this); }
+    TextMesh labelText;
+    int lastDisplayedSupplies = -1;
+
+    void OnEnable()
+    {
+        if (!Stations.Contains(this)) Stations.Add(this);
+        if (labelText == null)
+        {
+            Transform label = transform.Find("Resupply label");
+            if (label != null) labelText = label.GetComponent<TextMesh>();
+        }
+        RefreshSupplyLabel(true);
+    }
+
     void OnDisable() { Stations.Remove(this); }
+
+    void Update()
+    {
+        RefreshSupplyLabel(false);
+    }
+
+    void RefreshSupplyLabel(bool force)
+    {
+        if (labelText == null) return;
+        int remaining = AOTProgression.MissionSuppliesRemaining;
+        if (!force && remaining == lastDisplayedSupplies) return;
+        lastDisplayedSupplies = remaining;
+        if (remaining > 0)
+        {
+            labelText.text = "FIELD RESUPPLY   /   PRESS R\nSUPPLIES: " + remaining;
+            labelText.color = new Color(0.92f, 0.8f, 0.48f);
+        }
+        else
+        {
+            labelText.text = "FIELD RESUPPLY   /   DEPLETED\nSUPPLIES: 0";
+            labelText.color = new Color(0.85f, 0.35f, 0.32f);
+        }
+    }
 
     public static void EnsureInScene()
     {
@@ -19,7 +55,7 @@ public sealed class AOTSupplyStation : MonoBehaviour
         if (Stations.Count > 0) return;
         GameObject root = new GameObject("District Command Resupply");
         root.transform.position = new Vector3(0f, 0f, 0f);
-        root.AddComponent<AOTSupplyStation>();
+        AOTSupplyStation station = root.AddComponent<AOTSupplyStation>();
 
         Material iron = MakeMaterial("Resupply Iron", new Color(0.19f, 0.22f, 0.24f), 0.78f, 0.76f);
         Material glass = MakeMaterial("Resupply Signal Glass", new Color(0.18f, 0.67f, 0.76f), 0.48f, 0.9f);
@@ -53,14 +89,16 @@ public sealed class AOTSupplyStation : MonoBehaviour
 
         GameObject sign = new GameObject("Resupply label");
         sign.transform.SetParent(root.transform, false);
-        sign.transform.position = new Vector3(0f, 7.15f, 2.7f);
+        sign.transform.position = new Vector3(0f, 7.35f, 2.7f);
         TextMesh text = sign.AddComponent<TextMesh>();
-        text.text = "FIELD RESUPPLY   /   PRESS R";
+        text.text = "FIELD RESUPPLY   /   PRESS R\nSUPPLIES: " + AOTProgression.MissionSuppliesRemaining;
         text.anchor = TextAnchor.MiddleCenter;
         text.alignment = TextAlignment.Center;
         text.fontSize = 64;
         text.characterSize = 0.075f;
-        text.color = new Color(0.84f, 0.76f, 0.57f);
+        text.color = new Color(0.92f, 0.8f, 0.48f);
+        station.labelText = text;
+        station.RefreshSupplyLabel(true);
     }
 
     public static bool IsAnyInRange(Transform player)
