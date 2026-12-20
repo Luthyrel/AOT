@@ -372,6 +372,15 @@ public sealed class AOTGameRuntime : MonoBehaviour
     {
         if (resultShown) return;
         missionSuccess = success;
+        if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
+        {
+            AOTNetworkPlayer hostPlayer = AOTMultiplayer.LocalPlayer != null
+                ? AOTMultiplayer.LocalPlayer.GetComponent<AOTNetworkPlayer>()
+                : null;
+            if (hostPlayer != null)
+                hostPlayer.BroadcastMissionResultsFromServer(success, AOTProgression.MissionElapsed,
+                    AOTProgression.MissionTitanKills, AOTProgression.MissionTitanTarget);
+        }
         AOTCloudProfileService.ReportMission(AOTProgression.MissionCloudReportId,
             AOTProgression.MissionPersonalTitanKills, AOTProgression.MissionOdmDamage,
             success, AOTProgression.MissionBestKillStreak);
@@ -379,9 +388,16 @@ public sealed class AOTGameRuntime : MonoBehaviour
         resultShown = true;
         UpdateDiscordPresence();
         page = Page.Results;
-        Time.timeScale = 0f;
+        if (!AOTMultiplayer.IsConnected)
+            Time.timeScale = 0f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
+    }
+
+    public static void ApplySyncedMissionResults(bool success)
+    {
+        if (instance == null || instance.resultShown) return;
+        instance.FinishMission(success);
     }
 
     void OnGUI()
@@ -731,25 +747,87 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void DrawResults(float scale)
     {
-        float cx = Screen.width * 0.5f; float y = Screen.height * 0.18f;
-        GUI.Label(new Rect(cx - 380f * scale, y, 760f * scale, 74f * scale),
-            missionSuccess ? "DISTRICT SECURED" : "MISSION FAILED", missionSuccess ? titleStyle : headingStyle);
-        GUI.Label(new Rect(cx - 330f * scale, y + 85f * scale, 660f * scale, 34f * scale),
-            RankLabels[(int)AOTProgression.SelectedMission] + "  /  SHIGANSHINA DISTRICT", bodyStyle);
+        AOTMissionResultSnapshot mpResults = AOTMultiplayer.IsConnected ? AOTProgression.LatestMultiplayerResults : null;
+        bool displaySuccess = mpResults != null ? mpResults.success : missionSuccess;
+        float displayElapsed = mpResults != null ? mpResults.elapsedSeconds : AOTProgression.MissionElapsed;
+        int displayTeamKills = mpResults != null ? mpResults.teamKills : AOTProgression.MissionTitanKills;
+        int displayTarget = mpResults != null ? mpResults.targetTitans : AOTProgression.MissionTitanTarget;
+        int soloScore = AOTProgression.CalculateContributionScore(AOTProgression.MissionPersonalTitanKills, 0);
+        int displayTeamScore = mpResults != null ? mpResults.teamScore : soloScore;
+
+        float cx = Screen.width * 0.5f; float y = Screen.height * 0.11f;
+        GUI.Label(new Rect(cx - 380f * scale, y, 760f * scale, 68f * scale),
+            displaySuccess ? "GÖREV TAMAMLANDI" : "GÖREV BAŞARISIZ", displaySuccess ? titleStyle : headingStyle);
+        GUI.Label(new Rect(cx - 330f * scale, y + 72f * scale, 660f * scale, 30f * scale),
+            RankLabels[(int)AOTProgression.SelectedMission] + "  /  SHIGANSHINA BÖLGESİ", bodyStyle);
+
         string[] rows = {
-            "TITANS ELIMINATED  /  " + AOTProgression.MissionTitanKills + " / " + AOTProgression.MissionTitanTarget,
-            "TIME IN FIELD  /  " + FormatTime(AOTProgression.MissionElapsed),
-            "DAMAGE TAKEN  /  " + AOTProgression.MissionDamageTaken,
-            "CREDITS AWARDED  /  " + missionReward,
-            "GEAR CLASS  /  " + AOTProgression.OverallGradeName
+            "TOPLAM SÜRE  /  " + FormatTime(displayElapsed),
+            "TAKIM TİTAN ÖLDÜRME  /  " + displayTeamKills + " / " + displayTarget,
+            "TAKIM TOPLAM PUANI  /  " + displayTeamScore,
+            "KAZANILAN ÖDÜL  /  " + missionReward,
+            "EKİPMAN SINIFI  /  " + AOTProgression.OverallGradeName
         };
-        for (int i = 0; i < rows.Length; i++) GUI.Label(new Rect(cx - 330f * scale, y + (142f + i * 42f) * scale, 660f * scale, 32f * scale), rows[i], bodyStyle);
-        if (MenuButton("RETURN TO MENU", new Rect(cx - 270f * scale, y + 375f * scale, 250f * scale, 52f * scale), false, scale))
-            SceneManager.LoadScene("AOTMenu");
-        if (MenuButton("REDEPLOY", new Rect(cx + 20f * scale, y + 375f * scale, 250f * scale, 52f * scale), true, scale))
+        for (int i = 0; i < rows.Length; i++)
+            GUI.Label(new Rect(cx - 340f * scale, y + (114f + i * 34f) * scale, 680f * scale, 28f * scale), rows[i], bodyStyle);
+
+        float tableY = y + 296f * scale;
+        GUI.Label(new Rect(cx - 340f * scale, tableY, 680f * scale, 28f * scale),
+            "OYUNCU İSTATİSTİKLERİ  (ÖLDÜRME / KATKI PUANI)", headingStyle);
+        tableY += 34f * scale;
+
+        if (mpResults != null && mpResults.players.Count > 0)
         {
-            AOTProgression.BeginMission(AOTProgression.SelectedMission);
-            SceneManager.LoadScene("ShiganshinaDistrict");
+            for (int i = 0; i < mpResults.players.Count && i < 4; i++)
+            {
+                AOTMissionResultRow row = mpResults.players[i];
+                string line = row.nickname + "   —   " + row.kills + " Titan   •   " + row.score + " Puan";
+                GUI.Label(new Rect(cx - 340f * scale, tableY + i * 30f * scale, 680f * scale, 26f * scale), line, bodyStyle);
+            }
+            tableY += Mathf.Min(4, mpResults.players.Count) * 30f * scale + 16f * scale;
+        }
+        else
+        {
+            string soloLine = "Oyuncu   —   " + AOTProgression.MissionPersonalTitanKills + " Titan   •   " + soloScore + " Puan";
+            GUI.Label(new Rect(cx - 340f * scale, tableY, 680f * scale, 26f * scale), soloLine, bodyStyle);
+            tableY += 46f * scale;
+        }
+
+        bool isJoinClient = AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost;
+        if (!isJoinClient)
+        {
+            if (MenuButton("ANA MENÜYE DÖN", new Rect(cx - 270f * scale, tableY, 250f * scale, 50f * scale), false, scale))
+            {
+                if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
+                {
+                    var manager = Unity.Netcode.NetworkManager.Singleton;
+                    if (manager != null && manager.SceneManager != null)
+                        manager.SceneManager.LoadScene("AOTMenu", LoadSceneMode.Single);
+                }
+                else
+                {
+                    Time.timeScale = 1f;
+                    SceneManager.LoadScene("AOTMenu");
+                }
+            }
+            if (MenuButton("YENİDEN OYNA", new Rect(cx + 20f * scale, tableY, 250f * scale, 50f * scale), true, scale))
+            {
+                if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
+                {
+                    AOTMultiplayer.StartSharedMission(AOTProgression.SelectedMission);
+                }
+                else
+                {
+                    Time.timeScale = 1f;
+                    AOTProgression.BeginMission(AOTProgression.SelectedMission);
+                    SceneManager.LoadScene("ShiganshinaDistrict");
+                }
+            }
+        }
+        else
+        {
+            GUI.Label(new Rect(cx - 320f * scale, tableY + 8f * scale, 640f * scale, 34f * scale),
+                "Parti liderinin seçimi bekleniyor…", mutedStyle);
         }
     }
 

@@ -90,31 +90,47 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
 
     public void RequestDamage(float damage)
     {
+        Vector3 fallbackPoint = titanHealth != null ? titanHealth.NapeWorldPosition : transform.position;
+        RequestDamage(damage, fallbackPoint, -transform.forward);
+    }
+
+    public void RequestDamage(float damage, Vector3 hitPoint, Vector3 hitNormal)
+    {
         if (damage <= 0f) return;
-        if (IsServer) ApplyDamageOnServer(damage, NetworkManager.ServerClientId);
-        else RequestDamageServerRpc(damage);
+        if (IsServer) ApplyDamageOnServer(damage, NetworkManager.ServerClientId, hitPoint, hitNormal);
+        else RequestDamageServerRpc(damage, hitPoint, hitNormal);
     }
 
     // Titan NetworkObjects are server-owned. Join clients may request damage
     // after their local blade/nape test; ownership must not block that request.
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-    void RequestDamageServerRpc(float damage, RpcParams rpcParams = default)
+    void RequestDamageServerRpc(float damage, Vector3 hitPoint, Vector3 hitNormal, RpcParams rpcParams = default)
     {
         // Friend-group co-op only: clamp requests and require the source to be near the Titan.
         ulong clientId = rpcParams.Receive.SenderClientId;
         if (!NetworkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) ||
             client.PlayerObject == null || Vector3.Distance(client.PlayerObject.transform.position, transform.position) > 9f)
             return;
-        ApplyDamageOnServer(damage, clientId);
+        ApplyDamageOnServer(damage, clientId, hitPoint, hitNormal);
     }
 
-    void ApplyDamageOnServer(float damage, ulong attackerId)
+    void ApplyDamageOnServer(float damage, ulong attackerId, Vector3 hitPoint, Vector3 hitNormal)
     {
         if (!IsServer || titanHealth == null || titanHealth.IsDead) return;
         lastDamagerClientId = attackerId;
         titanHealth.ApplyNetworkDamage(Mathf.Clamp(damage, 0f, 10000f));
         Health.Value = titanHealth.CurrentHealth;
+        PlayHitEffectClientRpc(hitPoint, hitNormal);
         if (titanHealth.IsDead) HandleDeathOnServer();
+    }
+
+    [ClientRpc]
+    void PlayHitEffectClientRpc(Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (titanHealth != null)
+            titanHealth.PlayLocalHitEffect(hitPoint, hitNormal);
+        else
+            AOTTitanHitEffectPool.Spawn(hitPoint, hitNormal);
     }
 
     void HandleDeathOnServer()

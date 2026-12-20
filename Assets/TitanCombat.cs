@@ -92,6 +92,8 @@ public class TitanCombat : MonoBehaviour
         TitanHealth napeTarget = null;
         float closestNapeDistance = float.MaxValue;
         float napeDamageScale = 0f;
+        Vector3 napeHitPoint = Vector3.zero;
+        Vector3 napeHitNormal = Vector3.up;
         float contactRadius = Mathf.Max(0.02f, bladeContactRadius);
         float napeRadius = Mathf.Max(0.05f, napeStrikeRadius);
         float expandedNapeRadius = napeRadius + contactRadius;
@@ -176,6 +178,11 @@ public class TitanCombat : MonoBehaviour
                         closestNapeDistance = zoneDistanceSqr;
                         napeTarget = titan;
                         napeDamageScale = damageScale;
+                        napeHitPoint = (bladePoint + targetPoint) * 0.5f;
+                        Vector3 hitDir = bladePoint - targetPoint;
+                        if (hitDir.sqrMagnitude < 0.0001f)
+                            hitDir = transform.position - targetPoint;
+                        napeHitNormal = hitDir.sqrMagnitude > 0.0001f ? hitDir.normalized : -titan.transform.forward;
                     }
                 }
             }
@@ -202,7 +209,7 @@ public class TitanCombat : MonoBehaviour
 
         float damage = AOTProgression.GetTitanNapeDamage(napeDamage) * napeDamageScale;
         int appliedDamage = Mathf.CeilToInt(Mathf.Min(damage, napeTarget.CurrentHealth));
-        napeTarget.TakeDamage(damage);
+        napeTarget.TakeDamage(damage, napeHitPoint, napeHitNormal);
         AOTProgression.RecordOdmDamage(appliedDamage);
         damageAppliedThisSwing = true;
         PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);

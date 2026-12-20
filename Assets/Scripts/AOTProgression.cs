@@ -1,13 +1,48 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 public enum AOTGearStat { ODMdamage, ODMrange, ODMgas, BladeDurability }
 public enum AOTMissionRank { Easy, Normal, Hard, Severe, Aberrant }
+
+public struct AOTMissionResultRow
+{
+    public string nickname;
+    public int kills;
+    public int revives;
+    public int score;
+}
+
+public sealed class AOTMissionResultSnapshot
+{
+    public bool success;
+    public float elapsedSeconds;
+    public int teamKills;
+    public int targetTitans;
+    public int teamScore;
+    public readonly List<AOTMissionResultRow> players = new List<AOTMissionResultRow>();
+}
 
 /// <summary>Single source of truth for persistent gear, ranks, mission rules and rewards.</summary>
 public static class AOTProgression
 {
     public const int LowestGrade = 0;
     public const int HighestGrade = 15;
+    public static AOTMissionResultSnapshot LatestMultiplayerResults { get; private set; }
+
+    public static int CalculateContributionScore(int kills, int revives)
+    {
+        return Mathf.Max(0, kills) * 100 + Mathf.Max(0, revives) * 50;
+    }
+
+    public static void SetLatestMultiplayerResults(AOTMissionResultSnapshot snapshot)
+    {
+        LatestMultiplayerResults = snapshot;
+    }
+
+    public static void ClearLatestMultiplayerResults()
+    {
+        LatestMultiplayerResults = null;
+    }
     private const string CurrencyKey = "AOT_Credits";
     private static readonly string[] GradeNames =
         { "E-", "E", "E+", "D-", "D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+", "S-" };

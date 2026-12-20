@@ -184,18 +184,20 @@ public class TitanHealth : MonoBehaviour
         fillRect.offsetMax = new Vector2(-0.02f, -0.02f);
     }
 
-    public void TakeDamage(int damage) => TakeDamage((float)damage);
+    public void TakeDamage(int damage) => TakeDamage((float)damage, NapeWorldPosition, -transform.forward);
 
-    public void TakeDamage(float damage)
+    public void TakeDamage(float damage) => TakeDamage(damage, NapeWorldPosition, -transform.forward);
+
+    public void TakeDamage(float damage, Vector3 hitPoint, Vector3 hitNormal)
     {
         AOTNetworkTitan networkTitan = GetComponent<AOTNetworkTitan>();
         if (networkManaged && networkTitan != null && networkTitan.IsSpawned)
         {
-            networkTitan.RequestDamage(damage);
+            networkTitan.RequestDamage(damage, hitPoint, hitNormal);
             return;
         }
 
-        ApplyDamage(damage, false);
+        ApplyDamage(damage, false, hitPoint, hitNormal);
     }
 
     public void SetNetworkAuthority(bool enabled)
@@ -213,26 +215,28 @@ public class TitanHealth : MonoBehaviour
     public void SetReplicatedHealth(float health, bool showDamageFlash = false)
     {
         currentHealth = Mathf.Clamp(health, 0f, maxHealth);
-        if (showDamageFlash)
-            FlashRed();
         if (currentHealth <= 0f) deathHandled = true;
         UpdateHealthBar();
     }
 
     public void ApplyNetworkDamage(float damage)
     {
-        ApplyDamage(damage, true);
+        ApplyDamage(damage, true, NapeWorldPosition, -transform.forward);
     }
 
-    void ApplyDamage(float damage, bool networkDamage)
+    public void PlayLocalHitEffect(Vector3 hitPoint, Vector3 hitNormal)
+    {
+        AOTTitanHitEffectPool.Spawn(hitPoint, hitNormal);
+    }
+
+    void ApplyDamage(float damage, bool networkDamage, Vector3 hitPoint, Vector3 hitNormal)
     {
         if (currentHealth <= 0 || damage <= 0)
             return;
 
         currentHealth = Mathf.Max(0f, currentHealth - damage);
-        FlashRed();
-
-        Debug.Log("Titan canı: " + currentHealth.ToString("0.##"));
+        if (!networkDamage)
+            PlayLocalHitEffect(hitPoint, hitNormal);
 
         UpdateHealthBar();
 
@@ -277,19 +281,7 @@ public class TitanHealth : MonoBehaviour
     
     void FlashRed()
     {
-        isFlashing = true;
-        flashTimer = flashDuration;
-
-        for (int i = 0; i < titanRenderers.Length; i++)
-        {
-            if (titanRenderers[i] != null)
-            {
-                titanRenderers[i].GetPropertyBlock(flashPropertyBlock);
-                flashPropertyBlock.SetColor(BaseColorId, Color.red);
-                flashPropertyBlock.SetColor(ColorId, Color.red);
-                titanRenderers[i].SetPropertyBlock(flashPropertyBlock);
-            }
-        }
+        // Full-body red flash replaced by localized pooled hit VFX.
     }
 
     void UpdateHealthBar()

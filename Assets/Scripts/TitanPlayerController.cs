@@ -58,6 +58,19 @@ public class TitanPlayerController : MonoBehaviour
     private float combatNoticeExpiresAt;
     private readonly RaycastHit[] groundProbeHits = new RaycastHit[8];
 
+    private bool isDowned;
+    private bool isReviving;
+    private bool visualBaseCaptured;
+    private Vector3 visualBaseLocalPosition;
+    private Quaternion visualBaseLocalRotation = Quaternion.identity;
+    private float spinTimer;
+    private float spinDuration = 0.36f;
+    private int spinDirection = 1;
+    private float downedPoseBlend;
+    private float revivePoseBlend;
+
+    public bool IsDowned => isDowned;
+    public bool IsReviving => isReviving;
     public bool IsReloading => isReloading || isStationReloading;
     public bool IsStationReloading => isStationReloading;
     public string CombatNotice
@@ -198,7 +211,7 @@ public class TitanPlayerController : MonoBehaviour
     {
         if (networkSpawnLocked || networkRemoteVisualOnly)
             return;
-        if (Time.timeScale == 0f || isDead || (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused))
+        if (Time.timeScale == 0f || isDead || isDowned || isReviving || (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused))
             return;
 
         Look();
@@ -245,6 +258,7 @@ public class TitanPlayerController : MonoBehaviour
         }
 
         UpdateFlightPose();
+        UpdateProceduralVisuals();
     }
 
     void InitializeFlightPose()
@@ -950,16 +964,121 @@ public class TitanPlayerController : MonoBehaviour
         verticalVelocity = -2f;
     }
 
+    public void SetDownedState(bool downed)
+    {
+        isDowned = downed;
+        if (downed)
+        {
+            isAttacking = false;
+            isReloading = false;
+            isStationReloading = false;
+            verticalVelocity = 0f;
+            if (odmController != null) odmController.StopAllODM();
+            if (animator != null) animator.SetFloat(SpeedHash, 0f);
+        }
+    }
+
+    public void SetRevivingState(bool reviving)
+    {
+        isReviving = reviving;
+        if (reviving)
+        {
+            isAttacking = false;
+            isReloading = false;
+            isStationReloading = false;
+            verticalVelocity = 0f;
+            if (odmController != null) odmController.StopAllODM();
+            if (animator != null) animator.SetFloat(SpeedHash, 0f);
+        }
+    }
+
+    public void ReviveFromDowned(int restoredHealth)
+    {
+        isDowned = false;
+        isDead = false;
+        currentHealth = Mathf.Clamp(restoredHealth, 1, maxHealth);
+        verticalVelocity = 0f;
+    }
+
+    public void TriggerSideBoostSpin(int direction, float duration)
+    {
+        spinDirection = direction < 0 ? -1 : 1;
+        spinDuration = Mathf.Max(0.2f, duration);
+        spinTimer = spinDuration;
+    }
+
+    void UpdateProceduralVisuals()
+    {
+        Transform visual = animator != null && animator.transform != transform ? animator.transform : null;
+        if (visual == null) return;
+
+        if (!visualBaseCaptured)
+        {
+            visualBaseLocalPosition = visual.localPosition;
+            visualBaseLocalRotation = visual.localRotation;
+            visualBaseCaptured = true;
+        }
+
+        float dt = Time.deltaTime;
+        downedPoseBlend = Mathf.MoveTowards(downedPoseBlend, isDowned ? 1f : 0f, dt * 6f);
+        revivePoseBlend = Mathf.MoveTowards(revivePoseBlend, !isDowned && isReviving ? 1f : 0f, dt * 7f);
+
+        Quaternion rotationOffset = Quaternion.identity;
+        Vector3 positionOffset = Vector3.zero;
+
+        if (spinTimer > 0f && !isDowned)
+        {
+            spinTimer = Mathf.Max(0f, spinTimer - dt);
+            float progress = 1f - Mathf.Clamp01(spinTimer / Mathf.Max(0.01f, spinDuration));
+            float eased = progress * progress * (3f - 2f * progress);
+            // AOTR-style full-body Side Flip around the model's forward (Z) axis,
+            // pivoted at the torso center (~1.05m above the feet origin) so the body stays mid-air.
+            float angle = eased * 360f * (-spinDirection);
+            Quaternion spinRot = Quaternion.AngleAxis(angle, Vector3.forward);
+            Vector3 pivotInParent = visualBaseLocalPosition + new Vector3(0f, 1.05f, 0f);
+            Vector3 offsetFromPivot = visualBaseLocalPosition - pivotInParent;
+            rotationOffset = spinRot * rotationOffset;
+            positionOffset += (pivotInParent + spinRot * offsetFromPivot) - visualBaseLocalPosition;
+        }
+
+        if (downedPoseBlend > 0.001f)
+        {
+            float easedDown = downedPoseBlend * downedPoseBlend * (3f - 2f * downedPoseBlend);
+            rotationOffset = Quaternion.AngleAxis(82f * easedDown, Vector3.right) * rotationOffset;
+            positionOffset += Vector3.down * (0.45f * easedDown);
+        }
+        else if (revivePoseBlend > 0.001f)
+        {
+            float easedRevive = revivePoseBlend * revivePoseBlend * (3f - 2f * revivePoseBlend);
+            rotationOffset = Quaternion.AngleAxis(24f * easedRevive, Vector3.right) * rotationOffset;
+            positionOffset += Vector3.down * (0.28f * easedRevive);
+        }
+
+        visual.localRotation = visualBaseLocalRotation * rotationOffset;
+        visual.localPosition = visualBaseLocalPosition + positionOffset;
+    }
+
     public void TakeDamage(int damage)
     {
-        if (isDead || damage <= 0)
+        if (isDead || isDowned || damage <= 0)
             return;
         int actualDamage = Mathf.Min(damage, currentHealth);
         currentHealth -= damage;
         currentHealth = Mathf.Clamp(currentHealth, 0, maxHealth);
         AOTProgression.RecordPlayerDamage(actualDamage);
         if (currentHealth <= 0)
+        {
+            if (AOTMultiplayer.IsConnected)
+            {
+                AOTNetworkPlayer netPlayer = GetComponent<AOTNetworkPlayer>();
+                if (netPlayer != null && netPlayer.IsSpawned)
+                {
+                    netPlayer.NotifyDownedFromDamage();
+                    return;
+                }
+            }
             Die();
+        }
     }
 
     public void Die()
@@ -967,6 +1086,8 @@ public class TitanPlayerController : MonoBehaviour
         if (isDead)
             return;
         isDead = true;
+        isDowned = false;
+        isReviving = false;
         AOTProgression.RecordPlayerDeath();
         isAttacking = false;
         isReloading = false;

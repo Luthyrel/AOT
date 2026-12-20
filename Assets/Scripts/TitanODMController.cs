@@ -132,6 +132,9 @@ public class TitanODMController : MonoBehaviour
 
     public bool IsGrappling => leftHookActive || rightHookActive;
     public bool IsBoosting { get; private set; }
+    public int SideBoostSpinCounter { get; private set; }
+    public int SideBoostSpinDirection { get; private set; }
+    public float SideJumpVisualDuration => Mathf.Max(sideJumpDuration, 0.36f);
     public bool IsFlightPoseActive
     {
         get
@@ -316,7 +319,8 @@ public class TitanODMController : MonoBehaviour
 
     void Update()
     {
-        if (AOTGameRuntime.IsMenuOpen || (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused))
+        if (AOTGameRuntime.IsMenuOpen || (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused) ||
+            (playerController != null && (playerController.IsDowned || playerController.IsReviving)))
         {
             gasFlowRequested = false;
             UpdateGasFlowAudio();
@@ -620,6 +624,10 @@ public class TitanODMController : MonoBehaviour
         forwardBoostPreviousProgress = 0f;
         forwardBoostTimer = forwardBoostDuration;
         odmVelocity = Vector3.zero;
+        SideBoostSpinDirection = 1;
+        SideBoostSpinCounter++;
+        if (playerController != null)
+            playerController.TriggerSideBoostSpin(SideBoostSpinDirection, SideJumpVisualDuration);
         PlayBoostSound(true);
     }
 
@@ -633,6 +641,10 @@ public class TitanODMController : MonoBehaviour
         sideJumpDistanceTravelled = 0f;
         sideJumpPreviousProgress = 0f;
         sideJumpTimer = sideJumpDuration;
+        SideBoostSpinDirection = direction < 0 ? -1 : 1;
+        SideBoostSpinCounter++;
+        if (playerController != null)
+            playerController.TriggerSideBoostSpin(SideBoostSpinDirection, SideJumpVisualDuration);
         PlayBoostSound(true);
     }
 
@@ -852,7 +864,7 @@ public class TitanODMController : MonoBehaviour
         if (CurrentGas <= 0f) StopAllODM();
     }
 
-    void StopAllODM()
+    public void StopAllODM()
     {
         gasFlowRequested = false;
         if (leftHookActive) ReleaseHook(true);
