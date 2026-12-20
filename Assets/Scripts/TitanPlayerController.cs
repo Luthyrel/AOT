@@ -1366,7 +1366,8 @@ public class TitanPlayerController : MonoBehaviour
 
         isReloading = true;
         combatNotice = string.Empty;
-        manualReloadFinishTime = Time.time + Mathf.Max(0.1f, manualReloadDuration);
+        float reloadTime = Mathf.Max(0.1f, manualReloadDuration * AOTSkillSystem.GetReloadDurationMultiplier());
+        manualReloadFinishTime = Time.time + reloadTime;
     }
 
     void UpdateManualReload()
@@ -1379,6 +1380,13 @@ public class TitanPlayerController : MonoBehaviour
             ShowCombatNotice("KILIÇLAR HAZIR", 1.2f);
         else
             ShowCombatNotice("MANUEL RELOAD HAKKI KALMADI", 2.2f);
+    }
+
+    public void TriggerInstantBladeSwap()
+    {
+        isReloading = false;
+        AOTProgression.RefillBladesInstant();
+        ShowCombatNotice("ACİL BIÇAK DEĞİŞİMİ", 1.4f);
     }
 
     void PlayStationReloadSound()

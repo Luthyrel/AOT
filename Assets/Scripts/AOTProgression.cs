@@ -69,7 +69,7 @@ public static class AOTProgression
     public static int MissionReloadsRemaining { get; private set; }
     public static int MissionBladeUsesRemaining { get; private set; }
     public static bool MissionActive { get; private set; }
-    public static int Currency => PlayerPrefs.GetInt(CurrencyKey, 0);
+    public static int Currency => AOTSkillSystem.TemporaryTestUnlimited ? 99999999 : PlayerPrefs.GetInt(CurrencyKey, 0);
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     static void ResetTransientMissionState()
@@ -114,13 +114,32 @@ public static class AOTProgression
     public static bool TryUpgrade(AOTGearStat stat)
     {
         if (!CanUpgrade(stat)) return false;
-        PlayerPrefs.SetInt(CurrencyKey, Currency - GetUpgradePrice());
+        if (!AOTSkillSystem.TemporaryTestUnlimited)
+            PlayerPrefs.SetInt(CurrencyKey, Currency - GetUpgradePrice());
         PlayerPrefs.SetInt(StatKeys[(int)stat], GetGrade(stat) + 1);
         PlayerPrefs.Save();
         return true;
     }
 
-    public static bool IsMissionUnlocked(AOTMissionRank rank) => GetOverallGrade() >= GetRequiredGrade(rank);
+    public static void AddCurrency(int amount)
+    {
+        if (amount <= 0 || AOTSkillSystem.TemporaryTestUnlimited) return;
+        PlayerPrefs.SetInt(CurrencyKey, Currency + amount);
+        PlayerPrefs.Save();
+    }
+
+    public static bool TrySpendCurrency(int amount)
+    {
+        if (amount <= 0 || AOTSkillSystem.TemporaryTestUnlimited) return true;
+        if (Currency < amount) return false;
+        PlayerPrefs.SetInt(CurrencyKey, Currency - amount);
+        PlayerPrefs.Save();
+        return true;
+    }
+
+    public static bool IsMissionUnlocked(AOTMissionRank rank) =>
+        GetOverallGrade() >= GetRequiredGrade(rank) &&
+        AOTSkillSystem.Level >= AOTSkillSystem.GetRequiredLevel(rank);
     public static float GetDamageMultiplier() => 1f + GetGrade(AOTGearStat.ODMdamage) * 0.08f;
     public static float GetTitanNapeDamage(int baseDamage)
     {
@@ -157,6 +176,7 @@ public static class AOTProgression
         MissionReloadsRemaining = 3;
         MissionBladeUsesRemaining = GetBladeDurability();
         MissionActive = true;
+        AOTSkillSystem.ResetMissionTracking();
         MissionCloudReportId = System.Guid.NewGuid().ToString("N");
         PlayerPrefs.SetInt("AOT_SelectedMission", (int)rank);
         PlayerPrefs.Save();
@@ -199,6 +219,7 @@ public static class AOTProgression
             MissionPersonalTitanKills++;
             CurrentKillStreak++;
             MissionBestKillStreak = Mathf.Max(MissionBestKillStreak, CurrentKillStreak);
+            AOTSkillSystem.AwardTitanKillRewards(SelectedMission);
         }
         PlayerPrefs.SetInt("AOT_TotalTitanKills", PlayerPrefs.GetInt("AOT_TotalTitanKills") + 1);
         PlayerPrefs.Save();
@@ -211,6 +232,7 @@ public static class AOTProgression
             MissionPersonalTitanKills++;
             CurrentKillStreak++;
             MissionBestKillStreak = Mathf.Max(MissionBestKillStreak, CurrentKillStreak);
+            AOTSkillSystem.AwardTitanKillRewards(SelectedMission);
         }
         PlayerPrefs.SetInt("AOT_TotalTitanKills", PlayerPrefs.GetInt("AOT_TotalTitanKills") + 1);
         PlayerPrefs.Save();
@@ -275,16 +297,18 @@ public static class AOTProgression
         return true;
     }
 
-    /// <summary>Success awards the cap; a failure pays only for confirmed Titan kills.</summary>
+    public static void RefillBladesInstant()
+    {
+        if (!MissionActive) return;
+        MissionBladeUsesRemaining = GetBladeDurability();
+    }
+
+    /// <summary>Rewards are strictly paid per confirmed individual Titan kill; no mission completion bonus.</summary>
     public static int FinishMission(bool success)
     {
         if (!MissionActive) return 0;
         MissionActive = false;
-        int cap = GetMaximumReward(SelectedMission);
-        int failureCap = Mathf.Max(0, cap - 1);
-        int reward = success ? cap : Mathf.Min(failureCap,
-            MissionTitanKills * Mathf.Max(1, cap / Mathf.Max(1, MissionTitanTarget)));
-        PlayerPrefs.SetInt(CurrencyKey, Currency + reward);
+        int reward = AOTSkillSystem.MissionCreditsEarned;
         PlayerPrefs.SetInt(success ? "AOT_MissionsCompleted" : "AOT_MissionsFailed",
             PlayerPrefs.GetInt(success ? "AOT_MissionsCompleted" : "AOT_MissionsFailed") + 1);
         PlayerPrefs.SetFloat("AOT_TotalPlaySeconds", PlayerPrefs.GetFloat("AOT_TotalPlaySeconds") + MissionElapsed);

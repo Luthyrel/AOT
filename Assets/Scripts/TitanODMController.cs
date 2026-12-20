@@ -1172,7 +1172,7 @@ public class TitanODMController : MonoBehaviour
         // The gear-scaled coefficient records the small 2%-to-1% boost share;
         // that share is taken from the same per-distance budget, never added twice.
         float boostShare = boosted ? BoostGasCoefficient : 0f;
-        float distanceCost = distance * gasDrainPerMeter;
+        float distanceCost = distance * gasDrainPerMeter * AOTSkillSystem.GetGasConsumptionMultiplier();
         float regularShare = distanceCost * (1f - boostShare);
         float boostCost = distanceCost * boostShare;
         CurrentGas = Mathf.Max(0f, CurrentGas - regularShare - boostCost);

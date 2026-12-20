@@ -5,7 +5,7 @@ using UnityEngine.SceneManagement;
 /// <summary>Connects the existing Eren, ODM and Titan components to the mission flow.</summary>
 public sealed class AOTGameRuntime : MonoBehaviour
 {
-    enum Page { Main, Missions, Party, Equipment, Settings, Stats, Profile, Leaderboards, Results }
+    enum Page { Main, Missions, Party, Equipment, SkillTree, Settings, Stats, Profile, Leaderboards, Results }
     static AOTGameRuntime instance;
     public static bool IsRunning => instance != null;
     public static bool IsMenuOpen => instance != null && instance.menuScene;
@@ -43,6 +43,14 @@ public sealed class AOTGameRuntime : MonoBehaviour
     long missionPresenceStartUnix;
     bool editingNickname;
     string nicknameDraft = string.Empty;
+    bool showSlotPicker;
+    AOTSkillId slotPickerSkillId;
+    bool showResetConfirm;
+    string skillTreeFeedback = string.Empty;
+    float skillTreeFeedbackUntil;
+    float skillTreeScrollY;
+    AOTSkillId selectedSkillId = AOTSkillId.FastReload;
+    Texture2D nodeCircleFillTex, nodeCircleRingTex, nodeDiamondFillTex, nodeDiamondRingTex;
 
     static readonly AOTMissionRank[] Ranks = {
         AOTMissionRank.Easy, AOTMissionRank.Normal, AOTMissionRank.Hard,
@@ -147,6 +155,8 @@ public sealed class AOTGameRuntime : MonoBehaviour
         player.isDead = false;
         player.mouseSensitivity = PlayerPrefs.GetFloat("TitanMouseSensitivity", player.mouseSensitivity);
         if (odm != null) odm.ResetMissionGas();
+        if (player != null && player.GetComponent<AOTSkillEffects>() == null)
+            player.gameObject.AddComponent<AOTSkillEffects>();
 
         ConfigureTitans(scene.name);
         if (scene.name == "ShiganshinaDistrict") AOTSupplyStation.EnsureInScene();
@@ -439,8 +449,19 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(left, top, Screen.width * 0.5f, 64f * scale), "WALLS OF SHIGANSHINA", titleStyle);
         GUI.Label(new Rect(left, top + 58f * scale, Screen.width * 0.6f, 32f * scale),
             "SCOUT REGIMENT  /  DISTRICT COMMAND", mutedStyle);
-        GUI.Label(new Rect(Screen.width * 0.73f, top + 12f * scale, Screen.width * 0.15f, 35f * scale),
-            "GEAR  " + AOTProgression.OverallGradeName + "     ◆  " + AOTProgression.Currency, headingStyle);
+        GUI.Label(new Rect(Screen.width * 0.65f, top + 8f * scale, Screen.width * 0.23f, 28f * scale),
+            "LVL " + AOTSkillSystem.Level + "  •  GEAR " + AOTProgression.OverallGradeName + "  •  ◆ " + AOTProgression.Currency, headingStyle);
+        float xpBarW = Screen.width * 0.22f;
+        float xpBarH = 8f * scale;
+        float xpBarX = Screen.width * 0.65f;
+        float xpBarY = top + 38f * scale;
+        GUI.color = new Color(0.08f, 0.1f, 0.12f, 0.9f);
+        GUI.DrawTexture(new Rect(xpBarX, xpBarY, xpBarW, xpBarH), Texture2D.whiteTexture);
+        GUI.color = new Color(0.85f, 0.68f, 0.32f, 0.95f);
+        GUI.DrawTexture(new Rect(xpBarX, xpBarY, xpBarW * AOTSkillSystem.LevelProgress01, xpBarH), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+        GUI.Label(new Rect(xpBarX, xpBarY + xpBarH + 2f * scale, xpBarW, 20f * scale),
+            "XP " + AOTSkillSystem.CurrentXp + "/" + AOTSkillSystem.XpRequiredForNextLevel + "  •  SP: " + AOTSkillSystem.SkillPoints, mutedStyle);
 
         switch (page)
         {
@@ -448,6 +469,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             case Page.Missions: DrawMissions(scale); break;
             case Page.Party: AOTMultiplayer.DrawPartyMenu(scale); break;
             case Page.Equipment: DrawEquipment(scale); break;
+            case Page.SkillTree: DrawSkillTree(scale); break;
             case Page.Settings: DrawSettings(scale); break;
             case Page.Stats: DrawStats(scale); break;
             case Page.Profile: DrawProfile(scale); break;
@@ -460,13 +482,22 @@ public sealed class AOTGameRuntime : MonoBehaviour
         float x = Screen.width * 0.5f - 175f * scale;
         float y = Screen.height * 0.34f;
         GUI.Label(new Rect(x, y - 45f * scale, 350f * scale, 32f * scale), "SHIGANSHINA DISTRICT", headingStyle);
-        if (MenuButton("PLAY  /  MISSIONS", new Rect(x, y, 350f * scale, 58f * scale), true, scale)) page = Page.Missions;
-        if (MenuButton("EQUIPMENT DEVELOPMENT", new Rect(x, y + 72f * scale, 350f * scale, 52f * scale), false, scale)) page = Page.Equipment;
-        if (MenuButton("STATS", new Rect(x, y + 138f * scale, 168f * scale, 48f * scale), false, scale)) page = Page.Stats;
-        if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 138f * scale, 168f * scale, 48f * scale), false, scale)) page = Page.Profile;
-        if (MenuButton("SETTINGS", new Rect(x, y + 204f * scale, 350f * scale, 48f * scale), false, scale)) page = Page.Settings;
-        if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 264f * scale, 350f * scale, 48f * scale), false, scale)) page = Page.Party;
-        GUI.Label(new Rect(x - 100f * scale, y + 326f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
+        if (MenuButton("PLAY  /  MISSIONS", new Rect(x, y, 350f * scale, 54f * scale), true, scale)) page = Page.Missions;
+        if (MenuButton("EQUIPMENT DEVELOPMENT", new Rect(x, y + 64f * scale, 350f * scale, 48f * scale), false, scale)) page = Page.Equipment;
+        string skillLabel = AOTSkillSystem.SkillPoints > 0
+            ? "SKILL TREE  (" + AOTSkillSystem.SkillPoints + " SP)"
+            : "SKILL TREE";
+        if (MenuButton(skillLabel, new Rect(x, y + 120f * scale, 350f * scale, 48f * scale), AOTSkillSystem.SkillPoints > 0, scale))
+        {
+            showSlotPicker = false;
+            showResetConfirm = false;
+            page = Page.SkillTree;
+        }
+        if (MenuButton("STATS", new Rect(x, y + 176f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Stats;
+        if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 176f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Profile;
+        if (MenuButton("SETTINGS", new Rect(x, y + 230f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Settings;
+        if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 284f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Party;
+        GUI.Label(new Rect(x - 100f * scale, y + 340f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
         DrawOnlineProfile(scale);
     }
 
@@ -593,8 +624,10 @@ public sealed class AOTGameRuntime : MonoBehaviour
         {
             AOTMissionRank rank = Ranks[i];
             bool unlocked = AOTProgression.IsMissionUnlocked(rank);
-            string label = RankLabels[i] + (unlocked ? "" : "   LOCKED  /  " + AOTProgression.GetGradeName(AOTProgression.GetRequiredGrade(rank)));
-            if (MenuButton(label, new Rect(x, y + i * 58f * scale, 370f * scale, 47f * scale), selectedRank == rank, scale, unlocked))
+            int reqGrade = AOTProgression.GetRequiredGrade(rank);
+            int reqLevel = AOTSkillSystem.GetRequiredLevel(rank);
+            string label = RankLabels[i] + (unlocked ? "" : "   KİLİTLİ  /  " + AOTProgression.GetGradeName(reqGrade) + " • LVL " + reqLevel);
+            if (MenuButton(label, new Rect(x, y + i * 58f * scale, 390f * scale, 47f * scale), selectedRank == rank, scale, unlocked))
                 selectedRank = rank;
         }
 
@@ -604,10 +637,11 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(rx + 24f * scale, y + 20f * scale, 430f * scale, 44f * scale), "SHIGANSHINA DISTRICT", headingStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 70f * scale, 430f * scale, 36f * scale), "CLASS  /  " + RankLabels[(int)selectedRank], bodyStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 111f * scale, 430f * scale, 36f * scale), "TITANS  /  " + AOTProgression.GetTitanCount(selectedRank), bodyStyle);
-        GUI.Label(new Rect(rx + 24f * scale, y + 152f * scale, 430f * scale, 36f * scale), "MAX REWARD  /  " + AOTProgression.GetMaximumReward(selectedRank) + " credits", bodyStyle);
+        GUI.Label(new Rect(rx + 24f * scale, y + 152f * scale, 430f * scale, 36f * scale),
+            "ÖDÜL / TİTAN  /  " + AOTSkillSystem.GetXpPerTitan(selectedRank) + " XP • " + AOTSkillSystem.GetCreditsPerTitan(selectedRank) + " CR", bodyStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 193f * scale, 430f * scale, 36f * scale), "RESUPPLY  /  " + AOTProgression.GetSupplyCount(selectedRank), bodyStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 234f * scale, 450f * scale, 54f * scale),
-            "REQUIRED GEAR  /  " + AOTProgression.GetGradeName(AOTProgression.GetRequiredGrade(selectedRank)), mutedStyle);
+            "GEREKLİ  /  " + AOTProgression.GetGradeName(AOTProgression.GetRequiredGrade(selectedRank)) + "  •  LVL " + AOTSkillSystem.GetRequiredLevel(selectedRank), mutedStyle);
         AOTMultiplayer.DrawMissionPartyHint(scale,
             new Rect(rx, y + 275f * scale, Screen.width * 0.34f, 34f * scale));
         bool canDeploy = AOTProgression.IsMissionUnlocked(selectedRank) &&
@@ -642,6 +676,535 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(x, y + 322f * scale, 820f * scale, 34f * scale),
             "OVERALL GEAR  /  " + AOTProgression.OverallGradeName + "     •     Upgrade the lowest grade attribute to advance.", mutedStyle);
         if (MenuButton("BACK", new Rect(x, y + 374f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+    }
+
+    void DrawSkillTree(float scale)
+    {
+        float shellLeft = Screen.width * 0.085f;
+        float shellRight = Screen.width * 0.915f;
+        float totalW = shellRight - shellLeft;
+        float topY = Screen.height * 0.205f;
+        float contentH = Screen.height * 0.70f;
+        bool interactive = !showSlotPicker && !showResetConfirm;
+
+        // Compact AOTR left tab strip (no bulky 3-column right panel!)
+        float leftW = Mathf.Clamp(totalW * 0.19f, 180f * scale, 240f * scale);
+        float gap = 18f * scale;
+        float treeX = shellLeft + leftW + gap;
+        float treeW = Mathf.Max(320f, totalW - leftW - gap);
+
+        float tabY = topY;
+        float tabH = 42f * scale;
+        float tabGap = 8f * scale;
+
+        MenuButton("SKILLS  [" + AOTSkillSystem.SkillPoints + " SP]",
+            new Rect(shellLeft, tabY, leftW, tabH), true, scale, interactive);
+        tabY += tabH + tabGap;
+
+        if (MenuButton("UPGRADES  [" + AOTProgression.OverallGradeName + "]",
+                new Rect(shellLeft, tabY, leftW, tabH), false, scale, interactive))
+            page = Page.Equipment;
+        tabY += tabH + tabGap;
+
+        bool canReset = AOTSkillSystem.CanResetSkills();
+        if (MenuButton("RESET  [" + AOTSkillSystem.SkillResetCost + " CR]",
+                new Rect(shellLeft, tabY, leftW, tabH), false, scale, interactive))
+        {
+            if (AOTSkillSystem.GetTotalSpentSkillPoints() <= 0)
+                ShowSkillTreeFeedback("SIFIRLANACAK AÇIK BECERİ YOK");
+            else if (AOTProgression.Currency < AOTSkillSystem.SkillResetCost)
+                ShowSkillTreeFeedback("YETERSİZ CREDIT (" + AOTSkillSystem.SkillResetCost + " CR GEREKLİ)");
+            else
+                showResetConfirm = true;
+        }
+        tabY += tabH + tabGap * 2f;
+
+        // Compact Active Slots (1-5)
+        GUI.Label(new Rect(shellLeft, tabY, leftW, 20f * scale), "ACTIVE SLOTS (1–5)", mutedStyle);
+        tabY += 22f * scale;
+        for (int s = 0; s < AOTSkillSystem.ActiveSlotCount; s++)
+        {
+            bool filled = AOTSkillSystem.TryGetSlotSkill(s, out AOTSkillId sid);
+            string slotLabel = (s + 1) + "  •  BOŞ";
+            if (filled)
+            {
+                AOTSkillDefinition sdef = AOTSkillSystem.GetDefinition(sid);
+                slotLabel = (s + 1) + "  •  " + (sdef != null ? sdef.Name : "?");
+            }
+            if (MenuButton(slotLabel, new Rect(shellLeft, tabY, leftW, 32f * scale), filled, scale, interactive && filled))
+            {
+                selectedSkillId = sid;
+                slotPickerSkillId = sid;
+                showSlotPicker = true;
+            }
+            tabY += 37f * scale;
+        }
+
+        if (MenuButton("BACK", new Rect(shellLeft, topY + contentH - 44f * scale, leftW, 44f * scale), false, scale, interactive))
+            page = Page.Main;
+
+        // --- WIDE DUAL-COLUMN VERTICAL SCROLLABLE SKILL TREE (BOTH PASSIVE & ACTIVE STRAIGHT DOWN) ---
+        float detailBarH = 92f * scale;
+        Rect viewport = new Rect(treeX, topY, treeW, contentH - detailBarH - 10f * scale);
+        float canvasH = 1040f * scale;
+        float maxScroll = Mathf.Max(0f, canvasH - viewport.height);
+
+        // Mouse wheel scrolls ONLY inside the Skill Tree viewport when no modal is open.
+        Event e = Event.current;
+        if (interactive && e != null && e.type == EventType.ScrollWheel && viewport.Contains(e.mousePosition))
+        {
+            skillTreeScrollY = Mathf.Clamp(skillTreeScrollY + e.delta.y * 44f * scale, 0f, maxScroll);
+            e.Use();
+        }
+        skillTreeScrollY = Mathf.Clamp(skillTreeScrollY, 0f, maxScroll);
+
+        // Subtle open dark backdrop
+        GUI.color = new Color(0.018f, 0.02f, 0.025f, 0.80f);
+        GUI.DrawTexture(viewport, Texture2D.whiteTexture);
+        GUI.color = new Color(0.75f, 0.56f, 0.28f, 0.30f);
+        float fb = Mathf.Max(1f, 1.5f * scale);
+        GUI.DrawTexture(new Rect(viewport.x, viewport.y, viewport.width, fb), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(viewport.x, viewport.yMax - fb, viewport.width, fb), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+
+        // BeginScrollView clips both nodes AND lines cleanly — zero overflow outside viewport!
+        Vector2 scrollVec = new Vector2(0f, skillTreeScrollY);
+        scrollVec = GUI.BeginScrollView(viewport, scrollVec, new Rect(0f, 0f, treeW - 18f * scale, canvasH), false, false, GUIStyle.none, GUIStyle.none);
+        skillTreeScrollY = scrollVec.y;
+
+        float innerW = treeW - 18f * scale;
+        float passiveX = innerW * 0.28f;
+        float activeX = innerW * 0.72f;
+
+        GUIStyle branchHdr = new GUIStyle(headingStyle)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            fontSize = Mathf.Max(13, Mathf.RoundToInt(17f * scale))
+        };
+        GUI.Label(new Rect(passiveX - 130f * scale, 22f * scale, 260f * scale, 28f * scale), "PASSIVE SKILLS", branchHdr);
+        GUI.Label(new Rect(activeX - 130f * scale, 22f * scale, 260f * scale, 28f * scale), "ACTIVE SKILLS", branchHdr);
+
+        // Subtle vertical divider between Passive and Active columns
+        GUI.color = new Color(0.75f, 0.56f, 0.28f, 0.16f);
+        GUI.DrawTexture(new Rect(innerW * 0.5f, 26f * scale, 1f, canvasH - 60f * scale), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+
+        // Passive Skills — straight vertical line downward (no side branches!)
+        Vector2 pFastReload = new Vector2(passiveX, 140f * scale);
+        Vector2 pSavior = new Vector2(passiveX, 360f * scale);
+        Vector2 pGasSaver = new Vector2(passiveX, 580f * scale);
+        Vector2 pTitanSense = new Vector2(passiveX, 825f * scale);
+
+        DrawStraightVerticalLine(passiveX, pFastReload.y, pSavior.y, AOTSkillSystem.IsUnlocked(AOTSkillId.FastReload), scale);
+        DrawStraightVerticalLine(passiveX, pSavior.y, pGasSaver.y, AOTSkillSystem.IsUnlocked(AOTSkillId.Savior), scale);
+        DrawStraightVerticalLine(passiveX, pGasSaver.y, pTitanSense.y, AOTSkillSystem.IsUnlocked(AOTSkillId.GasSaver), scale);
+
+        DrawAOTRSkillNode(AOTSkillId.FastReload, pFastReload, 108f * scale, false, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.Savior, pSavior, 108f * scale, false, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.GasSaver, pGasSaver, 108f * scale, false, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.TitanSense, pTitanSense, 146f * scale, true, scale, interactive);
+
+        // Active Skills — straight vertical line downward
+        Vector2 aWeakPoint = new Vector2(activeX, 140f * scale);
+        Vector2 aBladeSwap = new Vector2(activeX, 395f * scale);
+        Vector2 aInstantRevive = new Vector2(activeX, 665f * scale);
+
+        DrawStraightVerticalLine(activeX, aWeakPoint.y, aBladeSwap.y, AOTSkillSystem.IsUnlocked(AOTSkillId.WeakPointSense), scale);
+        DrawStraightVerticalLine(activeX, aBladeSwap.y, aInstantRevive.y, AOTSkillSystem.IsUnlocked(AOTSkillId.EmergencyBladeSwap), scale);
+
+        DrawAOTRSkillNode(AOTSkillId.WeakPointSense, aWeakPoint, 118f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.EmergencyBladeSwap, aBladeSwap, 118f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.InstantRevive, aInstantRevive, 142f * scale, true, scale, interactive);
+
+        GUIStyle endNote = new GUIStyle(mutedStyle) { alignment = TextAnchor.MiddleCenter };
+        GUI.Label(new Rect(0f, canvasH - 65f * scale, innerW, 24f * scale), "•  SCOUT REGIMENT MASTERY  •", endNote);
+        GUI.EndScrollView();
+
+        // Thin vertical gold scrollbar indicator
+        if (maxScroll > 1f)
+        {
+            float barX = viewport.xMax - 8f * scale;
+            float barH = viewport.height - 16f * scale;
+            float barY = viewport.y + 8f * scale;
+            float thumbRatio = Mathf.Clamp(viewport.height / canvasH, 0.16f, 0.9f);
+            float thumbH = barH * thumbRatio;
+            float thumbY = barY + (barH - thumbH) * (skillTreeScrollY / maxScroll);
+            GUI.color = new Color(0.15f, 0.16f, 0.18f, 0.6f);
+            GUI.DrawTexture(new Rect(barX, barY, 4f * scale, barH), Texture2D.whiteTexture);
+            GUI.color = new Color(0.88f, 0.72f, 0.36f, 0.92f);
+            GUI.DrawTexture(new Rect(barX, thumbY, 4f * scale, thumbH), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            GUIStyle hintStyle = new GUIStyle(mutedStyle) { alignment = TextAnchor.MiddleRight, fontSize = Mathf.Max(10, Mathf.RoundToInt(11f * scale)) };
+            GUI.Label(new Rect(viewport.x, viewport.yMax - 22f * scale, viewport.width - 14f * scale, 20f * scale),
+                "▲ ▼  Mouse tekerleği ile kaydır", hintStyle);
+        }
+
+        // --- COMPACT BOTTOM DETAIL BAR FOR SELECTED NODE ---
+        Rect detailRect = new Rect(treeX, viewport.yMax + 10f * scale, treeW, detailBarH);
+        DrawCard(detailRect);
+        DrawSelectedSkillBottomBar(detailRect, scale, interactive);
+
+        if (Time.unscaledTime < skillTreeFeedbackUntil && !string.IsNullOrEmpty(skillTreeFeedback))
+        {
+            float fw = Mathf.Min(460f * scale, treeW);
+            Rect fr = new Rect(viewport.center.x - fw * 0.5f, topY + 10f * scale, fw, 32f * scale);
+            GUI.DrawTexture(fr, darkTexture);
+            GUIStyle fbStyle = new GUIStyle(headingStyle) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * scale)) };
+            GUI.Label(fr, skillTreeFeedback, fbStyle);
+        }
+
+        // Active skill slot picker modal
+        if (showSlotPicker)
+        {
+            AOTSkillDefinition def = AOTSkillSystem.GetDefinition(slotPickerSkillId);
+            float mw = 520f * scale;
+            float mh = 230f * scale;
+            Rect mr = new Rect((Screen.width - mw) * 0.5f, (Screen.height - mh) * 0.5f, mw, mh);
+            GUI.DrawTexture(mr, darkTexture);
+            DrawCard(mr);
+            GUI.Label(new Rect(mr.x + 20f * scale, mr.y + 18f * scale, mw - 40f * scale, 32f * scale),
+                "SLOT SEÇ  /  " + (def != null ? def.Name : ""), headingStyle);
+            GUI.Label(new Rect(mr.x + 20f * scale, mr.y + 52f * scale, mw - 40f * scale, 28f * scale),
+                "Bu aktif beceriyi hangi slota (1–5) yerleştirmek istiyorsun?", bodyStyle);
+
+            float bw = (mw - 80f * scale) / 5f;
+            for (int s = 0; s < AOTSkillSystem.ActiveSlotCount; s++)
+            {
+                bool occupied = AOTSkillSystem.TryGetSlotSkill(s, out AOTSkillId existing);
+                string btnLabel = occupied && existing == slotPickerSkillId ? "[" + (s + 1) + "]" : (s + 1).ToString();
+                if (MenuButton(btnLabel, new Rect(mr.x + 20f * scale + s * (bw + 10f * scale), mr.y + 98f * scale, bw, 46f * scale),
+                        occupied && existing == slotPickerSkillId, scale))
+                {
+                    AOTSkillSystem.TryAssignSkillToSlot(slotPickerSkillId, s);
+                    showSlotPicker = false;
+                    ShowSkillTreeFeedback((def != null ? def.Name : "Beceri") + " -> SLOT " + (s + 1) + " ATANDI");
+                }
+            }
+
+            if (MenuButton("ŞİMDİLİK GEÇ", new Rect(mr.x + mw * 0.5f - 105f * scale, mr.y + 162f * scale, 210f * scale, 42f * scale), false, scale))
+                showSlotPicker = false;
+        }
+
+        // Skill Reset confirmation modal
+        if (showResetConfirm)
+        {
+            float mw = 480f * scale;
+            float mh = 220f * scale;
+            Rect mr = new Rect((Screen.width - mw) * 0.5f, (Screen.height - mh) * 0.5f, mw, mh);
+            GUI.DrawTexture(mr, darkTexture);
+            DrawCard(mr);
+            GUI.Label(new Rect(mr.x + 20f * scale, mr.y + 18f * scale, mw - 40f * scale, 32f * scale),
+                "BECERİLERİ SIFIRLA", headingStyle);
+            GUI.Label(new Rect(mr.x + 20f * scale, mr.y + 56f * scale, mw - 40f * scale, 64f * scale),
+                "Tüm beceriler kapatılır, slotlar temizlenir ve harcanan " + AOTSkillSystem.GetTotalSpentSkillPoints() +
+                " SP geri verilir.\nLevel ve XP sıfırlanmaz. Ücret: " + AOTSkillSystem.SkillResetCost + " CR", bodyStyle);
+
+            if (MenuButton("ONAYLA", new Rect(mr.x + 28f * scale, mr.y + 150f * scale, 190f * scale, 44f * scale), true, scale, canReset))
+            {
+                if (AOTSkillSystem.TryResetSkills())
+                    ShowSkillTreeFeedback("BECERİLER SIFIRLANDI • TÜM SP İADE EDİLDİ");
+                else
+                    ShowSkillTreeFeedback("SIFIRLAMA BAŞARISIZ");
+                showResetConfirm = false;
+            }
+            if (MenuButton("İPTAL", new Rect(mr.x + mw - 218f * scale, mr.y + 150f * scale, 190f * scale, 44f * scale), false, scale))
+                showResetConfirm = false;
+        }
+    }
+
+    void DrawSelectedSkillBottomBar(Rect rect, float scale, bool interactive)
+    {
+        AOTSkillDefinition def = AOTSkillSystem.GetDefinition(selectedSkillId);
+        if (def == null) return;
+
+        bool unlocked = AOTSkillSystem.IsUnlocked(def.Id);
+        bool prereqMet = AOTSkillSystem.ArePrerequisitesMet(def.Id);
+        bool canBuy = AOTSkillSystem.CanUnlock(def.Id);
+
+        float pad = 16f * scale;
+        float btnW = Mathf.Clamp(rect.width * 0.28f, 175f * scale, 240f * scale);
+        float textW = rect.width - btnW - pad * 3f;
+
+        string header = def.Name + "   (" + def.Cost + " SP)";
+        if (def.Branch == AOTSkillBranch.Active && def.CooldownSeconds > 0f)
+            header += "   •   CD " + Mathf.RoundToInt(def.CooldownSeconds) + "s";
+
+        GUI.Label(new Rect(rect.x + pad, rect.y + 10f * scale, textW, 26f * scale), header, headingStyle);
+        GUI.Label(new Rect(rect.x + pad, rect.y + 38f * scale, textW, 44f * scale), def.Description, bodyStyle);
+
+        Rect btnRect = new Rect(rect.xMax - pad - btnW, rect.center.y - 22f * scale, btnW, 44f * scale);
+        if (unlocked)
+        {
+            if (def.Branch == AOTSkillBranch.Active)
+            {
+                int slot = AOTSkillSystem.FindSlotForSkill(def.Id);
+                string slotBtn = slot >= 0 ? "SLOT " + (slot + 1) + " • DEĞİŞTİR" : "SLOTA ATA (1–5)";
+                if (MenuButton(slotBtn, btnRect, true, scale, interactive))
+                {
+                    slotPickerSkillId = def.Id;
+                    showSlotPicker = true;
+                }
+            }
+            else
+            {
+                MenuButton("AÇIK (PASSIVE)", btnRect, true, scale, false);
+            }
+        }
+        else if (!prereqMet)
+        {
+            MenuButton("ÖN KOŞUL GEREKLİ", btnRect, false, scale, false);
+        }
+        else if (canBuy)
+        {
+            if (MenuButton("BECERİYİ AÇ (" + def.Cost + " SP)", btnRect, true, scale, interactive))
+            {
+                if (AOTSkillSystem.TryUnlock(def.Id))
+                {
+                    ShowSkillTreeFeedback(def.Name + " AÇILDI!");
+                    if (def.Branch == AOTSkillBranch.Active)
+                    {
+                        slotPickerSkillId = def.Id;
+                        showSlotPicker = true;
+                    }
+                }
+            }
+        }
+        else
+        {
+            MenuButton("YETERSİZ PUAN (" + def.Cost + " SP)", btnRect, false, scale, false);
+        }
+    }
+
+    void DrawAOTRSkillNode(AOTSkillId id, Vector2 center, float size, bool isDiamond, float scale, bool interactive)
+    {
+        AOTSkillDefinition def = AOTSkillSystem.GetDefinition(id);
+        if (def == null) return;
+
+        bool unlocked = AOTSkillSystem.IsUnlocked(id);
+        bool prereqMet = AOTSkillSystem.ArePrerequisitesMet(id);
+        bool canBuy = AOTSkillSystem.CanUnlock(id);
+        bool isSelected = selectedSkillId == id;
+
+        Rect nodeRect = new Rect(center.x - size * 0.5f, center.y - size * 0.5f, size, size);
+        bool hovered = interactive && nodeRect.Contains(Event.current.mousePosition);
+
+        // Selection / hover outer halo
+        if (isSelected || hovered)
+        {
+            float halo = size * 1.16f;
+            Rect haloRect = new Rect(center.x - halo * 0.5f, center.y - halo * 0.5f, halo, halo);
+            GUI.color = isSelected ? new Color(1f, 0.86f, 0.45f, 0.90f) : new Color(0.95f, 0.82f, 0.50f, 0.45f);
+            GUI.DrawTexture(haloRect, isDiamond ? nodeDiamondRingTex : nodeCircleRingTex);
+        }
+
+        // Inner dark disc / diamond fill
+        GUI.color = unlocked
+            ? new Color(0.20f, 0.14f, 0.06f, 0.98f)
+            : (canBuy ? new Color(0.08f, 0.16f, 0.11f, 0.98f) : new Color(0.06f, 0.065f, 0.075f, 0.96f));
+        GUI.DrawTexture(nodeRect, isDiamond ? nodeDiamondFillTex : nodeCircleFillTex);
+
+        // Crisp double border ring (gold if unlocked, emerald-gold if ready, dim slate if locked)
+        GUI.color = unlocked
+            ? new Color(0.92f, 0.76f, 0.36f, 1f)
+            : (canBuy ? new Color(0.45f, 0.88f, 0.56f, 0.95f) : (prereqMet ? new Color(0.68f, 0.56f, 0.34f, 0.65f) : new Color(0.32f, 0.34f, 0.38f, 0.65f)));
+        GUI.DrawTexture(nodeRect, isDiamond ? nodeDiamondRingTex : nodeCircleRingTex);
+        GUI.color = Color.white;
+
+        // Node short glyph/label centered inside the shape
+        GUIStyle nodeText = new GUIStyle(bodyStyle)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            fontStyle = FontStyle.Bold,
+            fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * scale)),
+            wordWrap = true
+        };
+        nodeText.normal.textColor = unlocked
+            ? new Color(0.98f, 0.88f, 0.62f)
+            : (canBuy ? new Color(0.75f, 0.96f, 0.80f) : new Color(0.70f, 0.72f, 0.75f));
+        GUI.Label(new Rect(nodeRect.x + size * 0.14f, nodeRect.y + size * 0.18f, size * 0.72f, size * 0.64f),
+            def.ShortLabel, nodeText);
+
+        // Compact status badge just below node
+        GUIStyle badgeStyle = new GUIStyle(mutedStyle)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            fontStyle = FontStyle.Bold,
+            fontSize = Mathf.Max(9, Mathf.RoundToInt(10.5f * scale))
+        };
+        string badge;
+        if (unlocked)
+        {
+            int slot = def.Branch == AOTSkillBranch.Active ? AOTSkillSystem.FindSlotForSkill(id) : -1;
+            badge = slot >= 0 ? "AÇIK • [" + (slot + 1) + "]" : "AÇIK";
+            badgeStyle.normal.textColor = new Color(0.92f, 0.76f, 0.38f);
+        }
+        else if (canBuy)
+        {
+            badge = def.Cost + " SP";
+            badgeStyle.normal.textColor = new Color(0.46f, 0.90f, 0.58f);
+        }
+        else
+        {
+            badge = prereqMet ? def.Cost + " SP" : "KİLİTLİ";
+            badgeStyle.normal.textColor = new Color(0.55f, 0.58f, 0.62f);
+        }
+        GUI.Label(new Rect(center.x - 68f * scale, nodeRect.yMax + 4f * scale, 136f * scale, 20f * scale), badge, badgeStyle);
+
+        // Invisible clickable button over the node
+        if (interactive && GUI.Button(nodeRect, GUIContent.none, GUIStyle.none))
+        {
+            selectedSkillId = id;
+            if (unlocked && def.Branch == AOTSkillBranch.Active)
+            {
+                slotPickerSkillId = id;
+                showSlotPicker = true;
+            }
+        }
+    }
+
+    void DrawSelectedSkillInspector(Rect rect, float scale, bool interactive)
+    {
+        AOTSkillDefinition def = AOTSkillSystem.GetDefinition(selectedSkillId);
+        if (def == null) return;
+
+        float pad = 18f * scale;
+        float innerW = rect.width - pad * 2f;
+        float y = rect.y + pad;
+
+        bool unlocked = AOTSkillSystem.IsUnlocked(def.Id);
+        bool prereqMet = AOTSkillSystem.ArePrerequisitesMet(def.Id);
+        bool canBuy = AOTSkillSystem.CanUnlock(def.Id);
+
+        string branchText = def.Branch == AOTSkillBranch.Passive ? "PASSIVE SKILL" : "ACTIVE SKILL";
+        GUI.Label(new Rect(rect.x + pad, y, innerW, 22f * scale), branchText, mutedStyle);
+        y += 24f * scale;
+
+        GUI.Label(new Rect(rect.x + pad, y, innerW, 46f * scale), def.Name, headingStyle);
+        y += 50f * scale;
+
+        // Divider
+        GUI.color = new Color(0.82f, 0.68f, 0.34f, 0.45f);
+        GUI.DrawTexture(new Rect(rect.x + pad, y, innerW, 1.5f), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+        y += 14f * scale;
+
+        GUI.Label(new Rect(rect.x + pad, y, innerW, 92f * scale), def.Description, bodyStyle);
+        y += 102f * scale;
+
+        GUI.Label(new Rect(rect.x + pad, y, innerW, 24f * scale), "MALİYET  /  " + def.Cost + " SKILL POINT", mutedStyle);
+        y += 24f * scale;
+
+        if (def.Branch == AOTSkillBranch.Active && def.CooldownSeconds > 0f)
+        {
+            GUI.Label(new Rect(rect.x + pad, y, innerW, 24f * scale), "COOLDOWN  /  " + Mathf.RoundToInt(def.CooldownSeconds) + "s", mutedStyle);
+            y += 24f * scale;
+        }
+        if (def.DurationSeconds > 0f)
+        {
+            GUI.Label(new Rect(rect.x + pad, y, innerW, 24f * scale), "SÜRE  /  " + Mathf.RoundToInt(def.DurationSeconds) + "s", mutedStyle);
+            y += 24f * scale;
+        }
+
+        if (def.Prerequisites != null && def.Prerequisites.Length > 0)
+        {
+            y += 6f * scale;
+            string reqNames = "";
+            for (int i = 0; i < def.Prerequisites.Length; i++)
+            {
+                AOTSkillDefinition pre = AOTSkillSystem.GetDefinition(def.Prerequisites[i]);
+                if (pre == null) continue;
+                if (reqNames.Length > 0) reqNames += ", ";
+                reqNames += pre.Name;
+            }
+            GUI.Label(new Rect(rect.x + pad, y, innerW, 48f * scale), "ÖN KOŞUL:\n" + reqNames, mutedStyle);
+        }
+
+        // Action button pinned at bottom of inspector panel
+        Rect btnRect = new Rect(rect.x + pad, rect.yMax - pad - 44f * scale, innerW, 44f * scale);
+        if (unlocked)
+        {
+            if (def.Branch == AOTSkillBranch.Active)
+            {
+                int slot = AOTSkillSystem.FindSlotForSkill(def.Id);
+                string slotBtn = slot >= 0 ? "SLOT " + (slot + 1) + "  •  DEĞİŞTİR" : "SLOTA ATA (1–5)";
+                if (MenuButton(slotBtn, btnRect, true, scale, interactive))
+                {
+                    slotPickerSkillId = def.Id;
+                    showSlotPicker = true;
+                }
+            }
+            else
+            {
+                MenuButton("AÇIK (PASSIVE)", btnRect, true, scale, false);
+            }
+        }
+        else if (!prereqMet)
+        {
+            MenuButton("ÖN KOŞUL GEREKLİ", btnRect, false, scale, false);
+        }
+        else if (canBuy)
+        {
+            if (MenuButton("BECERİYİ AÇ  (" + def.Cost + " SP)", btnRect, true, scale, interactive))
+            {
+                if (AOTSkillSystem.TryUnlock(def.Id))
+                {
+                    ShowSkillTreeFeedback(def.Name + " AÇILDI!");
+                    if (def.Branch == AOTSkillBranch.Active)
+                    {
+                        slotPickerSkillId = def.Id;
+                        showSlotPicker = true;
+                    }
+                }
+            }
+        }
+        else
+        {
+            MenuButton("YETERSİZ PUAN  (" + def.Cost + " SP)", btnRect, false, scale, false);
+        }
+    }
+
+    static void DrawStraightVerticalLine(float x, float yStart, float yEnd, bool unlocked, float scale)
+    {
+        float top = Mathf.Min(yStart, yEnd);
+        float height = Mathf.Abs(yEnd - yStart);
+        if (height < 1f) return;
+
+        float thickness = Mathf.Max(2f, 2.8f * scale);
+        Color prevColor = GUI.color;
+        GUI.color = unlocked
+            ? new Color(0.90f, 0.74f, 0.36f, 0.96f)
+            : new Color(0.55f, 0.46f, 0.28f, 0.45f);
+        GUI.DrawTexture(new Rect(x - thickness * 0.5f, top, thickness, height), Texture2D.whiteTexture);
+        GUI.color = prevColor;
+    }
+
+    static void DrawDiagonalLine(Vector2 a, Vector2 b, bool unlocked, float scale)
+    {
+        Vector2 delta = b - a;
+        float length = delta.magnitude;
+        if (length < 1f) return;
+
+        float angle = Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg;
+        float thickness = Mathf.Max(1.8f, 2.6f * scale);
+
+        Matrix4x4 prevMatrix = GUI.matrix;
+        Color prevColor = GUI.color;
+        GUI.color = unlocked
+            ? new Color(0.90f, 0.74f, 0.36f, 0.96f)
+            : new Color(0.55f, 0.46f, 0.28f, 0.42f);
+
+        GUIUtility.RotateAroundPivot(angle, a);
+        GUI.DrawTexture(new Rect(a.x, a.y - thickness * 0.5f, length, thickness), Texture2D.whiteTexture);
+
+        GUI.matrix = prevMatrix;
+        GUI.color = prevColor;
+    }
+
+    void ShowSkillTreeFeedback(string message)
+    {
+        skillTreeFeedback = message;
+        skillTreeFeedbackUntil = Time.unscaledTime + 2.6f;
     }
 
     void DrawSettings(float scale)
@@ -738,8 +1301,10 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(x + 35f * scale, y + 28f * scale, 650f * scale, 48f * scale),
             online != null && online.IsReady && !string.IsNullOrEmpty(online.Nickname) ? online.Nickname : "EREN YEAGER", titleStyle);
         GUI.Label(new Rect(x + 35f * scale, y + 75f * scale, 600f * scale, 30f * scale), "SCOUT REGIMENT", headingStyle);
-        GUI.Label(new Rect(x + 35f * scale, y + 119f * scale, 600f * scale, 36f * scale), "GEAR CLASS  /  " + AOTProgression.OverallGradeName, headingStyle);
-        GUI.Label(new Rect(x + 35f * scale, y + 165f * scale, 600f * scale, 36f * scale), "CREDITS  /  " + AOTProgression.Currency, bodyStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 119f * scale, 600f * scale, 36f * scale),
+            "LEVEL  /  " + AOTSkillSystem.Level + "   (" + AOTSkillSystem.CurrentXp + "/" + AOTSkillSystem.XpRequiredForNextLevel + " XP)   •   SP: " + AOTSkillSystem.SkillPoints, headingStyle);
+        GUI.Label(new Rect(x + 35f * scale, y + 165f * scale, 600f * scale, 36f * scale),
+            "GEAR CLASS  /  " + AOTProgression.OverallGradeName + "   •   CREDITS  /  " + AOTProgression.Currency, bodyStyle);
         GUI.Label(new Rect(x + 35f * scale, y + 211f * scale, 650f * scale, 60f * scale),
             "The four equipment attributes share one grade ladder. Overall rank follows the lowest attribute.", mutedStyle);
         if (MenuButton("BACK", new Rect(x, y + 320f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
@@ -761,12 +1326,15 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(cx - 330f * scale, y + 72f * scale, 660f * scale, 30f * scale),
             RankLabels[(int)AOTProgression.SelectedMission] + "  /  SHIGANSHINA BÖLGESİ", bodyStyle);
 
+        string levelUpNote = AOTSkillSystem.MissionLevelUps > 0
+            ? "   •   LEVEL UP! (+" + AOTSkillSystem.MissionLevelUps + " SP)"
+            : string.Empty;
         string[] rows = {
             "TOPLAM SÜRE  /  " + FormatTime(displayElapsed),
             "TAKIM TİTAN ÖLDÜRME  /  " + displayTeamKills + " / " + displayTarget,
-            "TAKIM TOPLAM PUANI  /  " + displayTeamScore,
-            "KAZANILAN ÖDÜL  /  " + missionReward,
-            "EKİPMAN SINIFI  /  " + AOTProgression.OverallGradeName
+            "BİREYSEL ÖLDÜRME  /  " + AOTProgression.MissionPersonalTitanKills + " Titan",
+            "KAZANILAN ÖDÜL  /  " + missionReward + " CREDITS  •  " + AOTSkillSystem.MissionXpEarned + " XP" + levelUpNote,
+            "SEVİYE  /  LVL " + AOTSkillSystem.Level + "  (" + AOTSkillSystem.CurrentXp + "/" + AOTSkillSystem.XpRequiredForNextLevel + " XP)"
         };
         for (int i = 0; i < rows.Length; i++)
             GUI.Label(new Rect(cx - 340f * scale, y + (114f + i * 34f) * scale, 680f * scale, 28f * scale), rows[i], bodyStyle);
@@ -1178,6 +1746,72 @@ public sealed class AOTGameRuntime : MonoBehaviour
         buttonHoverTexture = MakeTexture(new Color(0.21f, 0.16f, 0.105f, 1f));
         selectedTexture = MakeTexture(new Color(0.38f, 0.25f, 0.12f, 1f));
         goldTexture = MakeTexture(new Color(0.75f, 0.56f, 0.28f, 1f));
+        nodeCircleFillTex = MakeCircleTexture(128, false);
+        nodeCircleRingTex = MakeCircleTexture(128, true);
+        nodeDiamondFillTex = MakeDiamondTexture(128, false);
+        nodeDiamondRingTex = MakeDiamondTexture(128, true);
+    }
+
+    static Texture2D MakeCircleTexture(int size, bool ringOnly)
+    {
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear };
+        float c = (size - 1) * 0.5f;
+        float outerR = c - 1.5f;
+        float innerR = outerR - 4.2f;
+        float secondOuterR = outerR - 8.5f;
+        float secondInnerR = secondOuterR - 2.0f;
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float d = Mathf.Sqrt((x - c) * (x - c) + (y - c) * (y - c));
+                float a;
+                if (!ringOnly)
+                {
+                    a = Mathf.Clamp01(outerR - d + 0.5f);
+                }
+                else
+                {
+                    float outerRing = Mathf.Clamp01(outerR - d + 0.8f) * Mathf.Clamp01(d - innerR + 0.8f);
+                    float innerRing = Mathf.Clamp01(secondOuterR - d + 0.6f) * Mathf.Clamp01(d - secondInnerR + 0.6f) * 0.7f;
+                    a = Mathf.Clamp01(Mathf.Max(outerRing, innerRing));
+                }
+                tex.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+            }
+        }
+        tex.Apply();
+        return tex;
+    }
+
+    static Texture2D MakeDiamondTexture(int size, bool ringOnly)
+    {
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear };
+        float c = (size - 1) * 0.5f;
+        float outerR = c - 2f;
+        float innerR = outerR - 4.5f;
+        float secondOuterR = outerR - 9.5f;
+        float secondInnerR = secondOuterR - 2.2f;
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float d = Mathf.Abs(x - c) + Mathf.Abs(y - c);
+                float a;
+                if (!ringOnly)
+                {
+                    a = Mathf.Clamp01(outerR - d + 0.8f);
+                }
+                else
+                {
+                    float outerRing = Mathf.Clamp01(outerR - d + 0.8f) * Mathf.Clamp01(d - innerR + 0.8f);
+                    float innerRing = Mathf.Clamp01(secondOuterR - d + 0.6f) * Mathf.Clamp01(d - secondInnerR + 0.6f) * 0.72f;
+                    a = Mathf.Clamp01(Mathf.Max(outerRing, innerRing));
+                }
+                tex.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+            }
+        }
+        tex.Apply();
+        return tex;
     }
 
     Texture2D cardTexture;
@@ -1199,6 +1833,10 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (buttonHoverTexture != null) Destroy(buttonHoverTexture);
         if (selectedTexture != null) Destroy(selectedTexture);
         if (goldTexture != null) Destroy(goldTexture);
+        if (nodeCircleFillTex != null) Destroy(nodeCircleFillTex);
+        if (nodeCircleRingTex != null) Destroy(nodeCircleRingTex);
+        if (nodeDiamondFillTex != null) Destroy(nodeDiamondFillTex);
+        if (nodeDiamondRingTex != null) Destroy(nodeDiamondRingTex);
     }
 
     void EnsureStyles(float scale)

@@ -24,6 +24,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     public readonly NetworkVariable<float> ReviveProgress = new();
     public readonly NetworkVariable<ulong> ReviverClientId = new(NoReviver);
     public readonly NetworkVariable<bool> IsReviving = new();
+    public readonly NetworkVariable<bool> HasSaviorPassive = new();
 
     readonly NetworkVariable<int> animatorState = new();
     readonly NetworkVariable<float> animatorSpeed = new();
@@ -62,6 +63,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     ulong localReviveTargetId = NoReviver;
     bool holdingLocalRevive;
     AOTNetworkPlayer nearbyDownedTeammate;
+    float serverInstantReviveReadyAt;
 
     public string DisplayName => Nickname.Value.ToString();
 
@@ -81,6 +83,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         {
             HideScenePlayerCopies();
             SetLocalNicknameServerRpc(GetLocalNickname());
+            SetSaviorPassiveServerRpc(AOTSkillSystem.HasSavior);
         }
         else
         {
@@ -314,6 +317,12 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     }
 
     [ServerRpc]
+    void SetSaviorPassiveServerRpc(bool hasSavior)
+    {
+        HasSaviorPassive.Value = hasSavior;
+    }
+
+    [ServerRpc]
     void SendVisualStateServerRpc(int state, float speed, float horizontal, float vertical,
         bool flying, bool sliding, float lateral, int spinCount, int spinDir,
         bool hasLeft, Vector3 leftEnd, bool hasRight, Vector3 rightEnd)
@@ -374,20 +383,11 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             }
             else
             {
-                ReviveProgress.Value = Mathf.Clamp01(ReviveProgress.Value + Time.deltaTime / ReviveDuration);
+                float effectiveDuration = ReviveDuration * (reviver.HasSaviorPassive.Value ? AOTSkillSystem.SaviorReviveDurationMultiplier : 1f);
+                ReviveProgress.Value = Mathf.Clamp01(ReviveProgress.Value + Time.deltaTime / Mathf.Max(0.25f, effectiveDuration));
                 if (ReviveProgress.Value >= 1f)
                 {
-                    reviver.ReviveCount.Value++;
-                    reviver.IsReviving.Value = false;
-                    Downed.Value = false;
-                    BeingRevived.Value = false;
-                    ReviveProgress.Value = 0f;
-                    ReviverClientId.Value = NoReviver;
-                    DownedRemaining.Value = DownedDuration;
-                    int restored = controller != null ? Mathf.Max(35, controller.maxHealth / 2) : 50;
-                    Health.Value = restored;
-                    Dead.Value = false;
-                    CompleteReviveClientRpc(restored);
+                    CompleteReviveOnServer(reviver);
                     return;
                 }
             }
@@ -401,6 +401,49 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             Dead.Value = true;
             TriggerFinalDeathClientRpc();
         }
+    }
+
+    void CompleteReviveOnServer(AOTNetworkPlayer reviver)
+    {
+        if (!IsServer || !Downed.Value || reviver == null) return;
+        reviver.ReviveCount.Value++;
+        reviver.IsReviving.Value = false;
+        Downed.Value = false;
+        BeingRevived.Value = false;
+        ReviveProgress.Value = 0f;
+        ReviverClientId.Value = NoReviver;
+        DownedRemaining.Value = DownedDuration;
+        int restored = controller != null ? Mathf.Max(35, controller.maxHealth / 2) : 50;
+        Health.Value = restored;
+        Dead.Value = false;
+        CompleteReviveClientRpc(restored);
+    }
+
+    public bool TryUseInstantRevive()
+    {
+        if (!IsOwner || !IsSpawned || Downed.Value || Dead.Value) return false;
+        AOTNetworkPlayer target = FindNearestDownedTeammate();
+        if (target == null) return false;
+        target.RequestInstantReviveServerRpc();
+        return true;
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    void RequestInstantReviveServerRpc(RpcParams rpcParams = default)
+    {
+        if (!Downed.Value || Dead.Value) return;
+        ulong senderId = rpcParams.Receive.SenderClientId;
+        if (senderId == OwnerClientId) return;
+
+        AOTNetworkPlayer reviver = FindPlayerByClientId(senderId);
+        if (reviver == null || reviver.Dead.Value || reviver.Downed.Value) return;
+        if (Vector3.Distance(reviver.transform.position, transform.position) > ReviveRange) return;
+        if (Time.time < reviver.serverInstantReviveReadyAt) return;
+
+        AOTSkillDefinition def = AOTSkillSystem.GetDefinition(AOTSkillId.InstantRevive);
+        float cd = def != null ? def.CooldownSeconds : 25f;
+        reviver.serverInstantReviveReadyAt = Time.time + cd;
+        CompleteReviveOnServer(reviver);
     }
 
     void CancelActiveReviveOnServer()
@@ -638,6 +681,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         AOTProgression.ClearLatestMultiplayerResults();
         Time.timeScale = 1f;
         AOTProgression.BeginMission((AOTMissionRank)Mathf.Clamp(missionRank, 0, 4));
+        if (IsOwner) SetSaviorPassiveServerRpc(AOTSkillSystem.HasSavior);
     }
 
     [ClientRpc]
