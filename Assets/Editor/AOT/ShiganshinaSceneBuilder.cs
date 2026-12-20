@@ -997,6 +997,12 @@ public static class ShiganshinaSceneBuilder
                     default: pos = new Vector3(cx - blockInset, 0, cz); rotation = Quaternion.Euler(0, 270, 0); break;
                 }
                 if (Vector2.Distance(new Vector2(pos.x, pos.z), Vector2.zero) < 44f) continue;
+                // Pull the 8 outer-corner houses inward so they do not embed in Maria Wall.
+                float absX = Mathf.Abs(pos.x), absZ = Mathf.Abs(pos.z);
+                if (Mathf.Abs(absX - 150f) < 0.2f && Mathf.Abs(absZ - 167.5f) < 0.2f)
+                    pos.x = pos.x >= 0f ? 125f : -125f;
+                else if (Mathf.Abs(absX - 167.5f) < 0.2f && Mathf.Abs(absZ - 150f) < 0.2f)
+                    pos.z = pos.z >= 0f ? 125f : -125f;
                 AddHouse(district, meshes, mats, pos, rotation, archetype, random.Next(mats.plasterPalette.Length));
                 buildings++;
             }
@@ -1023,6 +1029,22 @@ public static class ShiganshinaSceneBuilder
             {
                 float a = Mathf.PI * 2 * i / 24f;
                 Vector3 p = new Vector3(Mathf.Cos(a) * 192f, 0, Mathf.Sin(a) * 192f);
+                // Keep Outer Ward prefab houses clear of Shiganshina grid houses.
+                switch (i + 1)
+                {
+                    case 3:  p = new Vector3(197.3f, 0, 71.8f); break;
+                    case 4:  p = new Vector3(150f, 0, 150f); break;
+                    case 5:  p = new Vector3(71.8f, 0, 197.3f); break;
+                    case 9:  p = new Vector3(-71.8f, 0, 197.3f); break;
+                    case 10: p = new Vector3(-150f, 0, 150f); break;
+                    case 11: p = new Vector3(-197.3f, 0, 71.8f); break;
+                    case 15: p = new Vector3(-197.3f, 0, -71.8f); break;
+                    case 16: p = new Vector3(-150f, 0, -150f); break;
+                    case 17: p = new Vector3(-71.8f, 0, -197.3f); break;
+                    case 21: p = new Vector3(71.8f, 0, -197.3f); break;
+                    case 22: p = new Vector3(150f, 0, -150f); break;
+                    case 23: p = new Vector3(197.3f, 0, -71.8f); break;
+                }
                 GameObject house = (GameObject)PrefabUtility.InstantiatePrefab(existingHouse, scene);
                 house.name = "Existing House Model | Outer Ward " + (i + 1).ToString("00");
                 house.transform.SetParent(district, true);
@@ -1048,6 +1070,10 @@ public static class ShiganshinaSceneBuilder
         float[] widths = { 8.8f, 11.5f, 10f, 13f }, depths = { 10.5f, 12f, 10.8f, 11.2f }, heights = { 7f, 9.2f, 8f, 8.2f }, roof = { 3.4f, 4.3f, 4f, 4.1f };
         body.center = new Vector3(0, heights[archetype] * .5f, 0);
         body.size = new Vector3(widths[archetype], heights[archetype], depths[archetype]);
+        // Exact non-convex mesh collider seals both front/rear triangular roof gables without oversized boxes.
+        MeshCollider gableCollider = house.AddComponent<MeshCollider>();
+        gableCollider.convex = false;
+        gableCollider.sharedMesh = meshes.houses[archetype];
         AddHouseChimneyColliders(house.transform, widths[archetype], depths[archetype], heights[archetype], roof[archetype]);
         // Match each collider to the roof mesh, which overhangs the walls by 16%
         // in width and 12% in depth. The previous calculation used wall width

@@ -31,6 +31,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     readonly NetworkVariable<float> animatorVertical = new();
     readonly NetworkVariable<bool> flightPose = new();
     readonly NetworkVariable<float> flightLateral = new();
+    readonly NetworkVariable<bool> groundSliding = new();
     readonly NetworkVariable<int> sideBoostSpinCounter = new();
     readonly NetworkVariable<int> sideBoostSpinDirection = new(1);
     readonly NetworkVariable<bool> leftCable = new();
@@ -235,7 +236,10 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             }
         }
         if (controller != null)
+        {
             controller.SetNetworkRemoteVisualOnly(true, flightPose.Value, flightLateral.Value);
+            controller.SetNetworkGroundSliding(groundSliding.Value);
+        }
     }
 
     void LateUpdate()
@@ -270,6 +274,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
                 vertical = animator.GetFloat("Vertical");
         }
         bool flying = odm != null && odm.IsFlightPoseActive;
+        bool sliding = controller != null && controller.IsGroundSliding;
         float lateral = odm != null ? odm.FlightLateralInput : 0f;
         int spinCount = odm != null ? odm.SideBoostSpinCounter : 0;
         int spinDir = odm != null ? odm.SideBoostSpinDirection : 1;
@@ -284,6 +289,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             animatorHorizontal.Value = Mathf.Clamp(horizontal, -1f, 1f);
             animatorVertical.Value = Mathf.Clamp(vertical, -1f, 1f);
             flightPose.Value = flying;
+            groundSliding.Value = sliding;
             flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
             sideBoostSpinCounter.Value = spinCount;
             sideBoostSpinDirection.Value = (spinDir == -3 || spinDir == 3 || spinDir == 2) ? spinDir : (spinDir < 0 ? -1 : 1);
@@ -294,7 +300,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         }
         else
         {
-            SendVisualStateServerRpc(state, speed, horizontal, vertical, flying, lateral,
+            SendVisualStateServerRpc(state, speed, horizontal, vertical, flying, sliding, lateral,
                 spinCount, spinDir, hasLeft, leftEnd, hasRight, rightEnd);
         }
     }
@@ -309,7 +315,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
 
     [ServerRpc]
     void SendVisualStateServerRpc(int state, float speed, float horizontal, float vertical,
-        bool flying, float lateral, int spinCount, int spinDir,
+        bool flying, bool sliding, float lateral, int spinCount, int spinDir,
         bool hasLeft, Vector3 leftEnd, bool hasRight, Vector3 rightEnd)
     {
         animatorState.Value = state;
@@ -317,6 +323,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         animatorHorizontal.Value = Mathf.Clamp(horizontal, -1f, 1f);
         animatorVertical.Value = Mathf.Clamp(vertical, -1f, 1f);
         flightPose.Value = flying;
+        groundSliding.Value = sliding;
         flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
         sideBoostSpinCounter.Value = spinCount;
         sideBoostSpinDirection.Value = (spinDir == -3 || spinDir == 3 || spinDir == 2) ? spinDir : (spinDir < 0 ? -1 : 1);

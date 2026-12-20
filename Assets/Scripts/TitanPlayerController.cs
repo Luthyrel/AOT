@@ -55,7 +55,6 @@ public class TitanPlayerController : MonoBehaviour
     public bool isDead = false;
 
     private CharacterController controller;
-    private TitanMobileControls mobileControls;
     private float verticalVelocity;
     private float cameraPitch;
 
@@ -80,6 +79,8 @@ public class TitanPlayerController : MonoBehaviour
     private float attackDuration;
     private bool isReloading;
     private float manualReloadFinishTime;
+    private AudioSource reloadAudioSource;
+    private AudioClip stationReloadClip;
     private bool isStationReloading;
     private float stationReloadFinishTime;
     private string combatNotice;
@@ -97,12 +98,21 @@ public class TitanPlayerController : MonoBehaviour
     private bool hasSpinPivot;
     private Vector3 spinPivotInParent;
     private static readonly int IsSideFlippingHash = Animator.StringToHash("IsSideFlipping");
+    private static readonly int IsSlidingHash = Animator.StringToHash("IsSliding");
+    private bool hasIsSlidingParam;
     private float sideFlipTimer;
     private float downedPoseBlend;
     private float revivePoseBlend;
+    private bool isGroundSliding;
+    private bool networkGroundSliding;
+    private float slideVisualLiftBlend;
+    [SerializeField] private float slideVisualVerticalOffset = 0.48f;
+    private const float GroundSlideEnterSpeed = 2.2f;
+    private const float GroundSlideExitSpeed = 1.6f;
 
     public bool IsDowned => isDowned;
     public bool IsReviving => isReviving;
+    public bool IsGroundSliding => networkRemoteVisualOnly ? networkGroundSliding : isGroundSliding;
     public bool IsReloading => isReloading || isStationReloading;
     public bool IsStationReloading => isStationReloading;
     public string CombatNotice
@@ -210,8 +220,6 @@ public class TitanPlayerController : MonoBehaviour
     private bool hasIsFlyingParam;
     private bool hasFlightLateralParam;
 
-    private bool IsMobile => Application.isMobilePlatform;
-
     void Start()
     {
         TitanKeybinds.Load();
@@ -242,15 +250,8 @@ public class TitanPlayerController : MonoBehaviour
         if (odmController == null)
             odmController = GetComponent<TitanODMController>();
 
-        if (IsMobile)
-            mobileControls = TitanMobileControls.EnsureCreated();
-
-        // Only desktop builds capture/lock the mouse. The mobile camera uses swipes.
-        if (!IsMobile)
-        {
-            Cursor.lockState = CursorLockMode.Locked;
-            Cursor.visible = false;
-        }
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
     }
 
     void Update()
@@ -263,12 +264,10 @@ public class TitanPlayerController : MonoBehaviour
         Look();
         UpdateManualReload();
         if (UpdateStationReload())
-        {
-            if (IsMobile && mobileControls != null)
-                mobileControls.ConsumeJumpPressed();
             return;
-        }
+        UpdateGroundSlideState();
         Move();
+        UpdateGroundSlideState();
         HandleAttack();
         HandleManualReload();
     }
@@ -286,6 +285,7 @@ public class TitanPlayerController : MonoBehaviour
 
         UpdateFlightPose();
         UpdateProceduralVisuals();
+        LockSlideHipsInPlace();
         ApplyUpperBodyAttackAndChargePose();
 
         if (isAttacking && !isChargingAttack && animator != null)
@@ -321,6 +321,7 @@ public class TitanPlayerController : MonoBehaviour
     {
         hasIsFlyingParam = false;
         hasFlightLateralParam = false;
+        hasIsSlidingParam = false;
         if (animator != null && animator.runtimeAnimatorController != null)
         {
             foreach (AnimatorControllerParameter param in animator.parameters)
@@ -329,6 +330,8 @@ public class TitanPlayerController : MonoBehaviour
                     hasIsFlyingParam = true;
                 else if (param.type == AnimatorControllerParameterType.Float && param.name == "FlightLateral")
                     hasFlightLateralParam = true;
+                else if (param.type == AnimatorControllerParameterType.Bool && param.name == "IsSliding")
+                    hasIsSlidingParam = true;
             }
         }
 
@@ -460,10 +463,10 @@ public class TitanPlayerController : MonoBehaviour
             return;
         }
 
-        bool wantsFlightPose = networkRemoteVisualOnly
+        bool wantsFlightPose = !IsGroundSliding && (networkRemoteVisualOnly
             ? networkFlightPose
-            : odmController != null && odmController.IsFlightPoseActive;
-        float blendDuration = Mathf.Max(0.35f, flightPoseTransitionDuration);
+            : odmController != null && odmController.IsFlightPoseActive);
+        float blendDuration = IsGroundSliding ? 0.03f : Mathf.Max(0.35f, flightPoseTransitionDuration);
         flightPoseWeight = Mathf.MoveTowards(flightPoseWeight,
             wantsFlightPose ? 1f : 0f, Time.deltaTime / blendDuration);
 
@@ -479,6 +482,8 @@ public class TitanPlayerController : MonoBehaviour
                 animator.SetBool(IsFlyingHash, wantsFlightPose);
             if (hasFlightLateralParam)
                 animator.SetFloat(FlightLateralHash, flightLateral);
+            if (hasIsSlidingParam)
+                animator.SetBool(IsSlidingHash, IsGroundSliding);
         }
 
         if (!useProceduralFlightPose)
@@ -492,7 +497,15 @@ public class TitanPlayerController : MonoBehaviour
 
         if (flightPoseWeight <= 0f)
         {
-            RestoreFlightSwordMeshes();
+            if (IsGroundSliding)
+            {
+                ApplyFlightSwordDirection(leftFlightSword, true, 1f);
+                ApplyFlightSwordDirection(rightFlightSword, false, 1f);
+            }
+            else
+            {
+                RestoreFlightSwordMeshes();
+            }
             return;
         }
 
@@ -599,6 +612,11 @@ public class TitanPlayerController : MonoBehaviour
         // replicated Speed value before the Animator can enter Walking.
         if (enabled && !wasRemoteVisualOnly && animator != null)
             animator.SetFloat(SpeedHash, 0f);
+    }
+
+    public void SetNetworkGroundSliding(bool sliding)
+    {
+        networkGroundSliding = sliding;
     }
 
     void ApplyForwardFlightLean(float blend)
@@ -742,25 +760,10 @@ public class TitanPlayerController : MonoBehaviour
         if (cameraPivot == null)
             return;
 
-        if (IsMobile)
-        {
-            if (mobileControls == null)
-                mobileControls = TitanMobileControls.Instance;
-            if (mobileControls != null)
-            {
-                Vector2 swipe = mobileControls.ConsumeLookDelta();
-                float touchSensitivity = mouseSensitivity * 0.08f;
-                transform.Rotate(Vector3.up * swipe.x * touchSensitivity);
-                cameraPitch -= swipe.y * touchSensitivity;
-            }
-        }
-        else
-        {
-            float mouseX = Input.GetAxis("Mouse X") * mouseSensitivity;
-            float mouseY = Input.GetAxis("Mouse Y") * mouseSensitivity;
-            transform.Rotate(Vector3.up * mouseX);
-            cameraPitch -= mouseY;
-        }
+        float mouseX = Input.GetAxis("Mouse X") * mouseSensitivity;
+        float mouseY = Input.GetAxis("Mouse Y") * mouseSensitivity;
+        transform.Rotate(Vector3.up * mouseX);
+        cameraPitch -= mouseY;
 
         cameraPitch = Mathf.Clamp(cameraPitch, -50f, 85f);
         bool flightActive = odmController != null && odmController.IsFlightPoseActive;
@@ -802,7 +805,7 @@ public class TitanPlayerController : MonoBehaviour
 
     void UpdateCameraZoom()
     {
-        if (IsMobile || cameraPivot == null)
+        if (cameraPivot == null)
             return;
         if (!hasCameraBaseLocalPosition)
         {
@@ -872,8 +875,6 @@ public class TitanPlayerController : MonoBehaviour
         {
             if (animator != null && !isAttacking)
                 animator.SetFloat(SpeedHash, 0f);
-            if (IsMobile && mobileControls != null)
-                mobileControls.ConsumeJumpPressed();
             return;
         }
 
@@ -882,37 +883,16 @@ public class TitanPlayerController : MonoBehaviour
 
         if (odmController != null && odmController.IsGrappling)
         {
-            // Do not leave a mobile jump tap queued while the player is being pulled.
-            // The same button can be held to boost the ODM without causing a surprise jump on release.
-            if (IsMobile && mobileControls != null)
-                mobileControls.ConsumeJumpPressed();
-
             if (animator != null && !isAttacking)
                 animator.SetFloat(SpeedHash, 0f);
             return;
         }
 
-        float x;
-        float z;
-        bool jumpPressed;
-
-        if (IsMobile)
-        {
-            if (mobileControls == null)
-                mobileControls = TitanMobileControls.Instance;
-            Vector2 joystick = mobileControls != null ? mobileControls.MovementInput : Vector2.zero;
-            x = joystick.x;
-            z = joystick.y;
-            jumpPressed = mobileControls != null && mobileControls.ConsumeJumpPressed();
-        }
-        else
-        {
-            x = (Input.GetKey(TitanKeybinds.right) ? 1f : 0f) -
-                (Input.GetKey(TitanKeybinds.left) ? 1f : 0f);
-            z = (Input.GetKey(TitanKeybinds.forward) ? 1f : 0f) -
-                (Input.GetKey(TitanKeybinds.backward) ? 1f : 0f);
-            jumpPressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Jump);
-        }
+        float x = (Input.GetKey(TitanKeybinds.right) ? 1f : 0f) -
+                  (Input.GetKey(TitanKeybinds.left) ? 1f : 0f);
+        float z = (Input.GetKey(TitanKeybinds.forward) ? 1f : 0f) -
+                  (Input.GetKey(TitanKeybinds.backward) ? 1f : 0f);
+        bool jumpPressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Jump);
 
         Vector3 move = transform.right * x + transform.forward * z;
         move = Vector3.ClampMagnitude(move, 1f);
@@ -933,14 +913,73 @@ public class TitanPlayerController : MonoBehaviour
         verticalVelocity += gravity * Time.deltaTime;
         if (animator != null && !isAttacking)
         {
-            bool suppressGroundLocomotion = !grounded ||
+            bool suppressGroundLocomotion = !grounded || isGroundSliding ||
                 (odmController != null && (odmController.IsFlightPoseActive || odmController.IsBoosting));
             animator.SetFloat(SpeedHash, suppressGroundLocomotion ? 0f : move.magnitude);
         }
 
-        Vector3 horizontalMovement = move * moveSpeed * Time.deltaTime;
+        Vector3 horizontalMovement = isGroundSliding ? Vector3.zero : (move * moveSpeed * Time.deltaTime);
         Vector3 verticalMovement = Vector3.up * verticalVelocity * Time.deltaTime;
         controller.Move(horizontalMovement + verticalMovement);
+    }
+
+    void UpdateGroundSlideState()
+    {
+        if (controller == null || !controller.enabled || isDead || isDowned || isReviving || odmController == null)
+        {
+            isGroundSliding = false;
+            return;
+        }
+
+        bool grounded = IsGroundedForJump();
+        bool odmActiveOrBoost = odmController.IsGrappling || odmController.IsDoubleTapBoosting;
+        if (odmActiveOrBoost || !grounded)
+        {
+            isGroundSliding = false;
+            return;
+        }
+
+        float horizontalSpeed = odmController.HorizontalMomentumSpeed;
+        float threshold = isGroundSliding ? GroundSlideExitSpeed : GroundSlideEnterSpeed;
+        bool wasSliding = isGroundSliding;
+        isGroundSliding = horizontalSpeed >= threshold;
+        // Push IsSliding to the Animator inside Update (before Animator evaluates this frame)
+        // to eliminate the 1-frame LateUpdate delay on ground contact.
+        if (animator != null && animator.runtimeAnimatorController != null)
+        {
+            if (hasIsSlidingParam)
+                animator.SetBool(IsSlidingHash, isGroundSliding);
+            if (isGroundSliding && !wasSliding && hasIsFlyingParam)
+                animator.SetBool(IsFlyingHash, false);
+        }
+    }
+
+    bool IsInRunningSlideVisualState()
+    {
+        if (IsGroundSliding)
+            return true;
+        if (animator == null || animator.runtimeAnimatorController == null)
+            return false;
+        AnimatorStateInfo curr = animator.GetCurrentAnimatorStateInfo(0);
+        if (curr.IsName("RunningSlide"))
+            return true;
+        return animator.IsInTransition(0) && animator.GetNextAnimatorStateInfo(0).IsName("RunningSlide");
+    }
+
+    void LockSlideHipsInPlace()
+    {
+        if (animator == null || flightHips == null)
+            return;
+
+        if (!IsInRunningSlideVisualState())
+            return;
+
+        // Keep the hips centered horizontally on the CharacterController (preserve vertical Y & all limb animation).
+        // Prevents Mixamo's baked forward hip travel from pulling the mesh ahead and snapping back on exit.
+        Vector3 hipLocal = transform.InverseTransformPoint(flightHips.position);
+        hipLocal.x = 0f;
+        hipLocal.z = 0f;
+        flightHips.position = transform.TransformPoint(hipLocal);
     }
 
     bool IsGroundedForJump()
@@ -979,7 +1018,7 @@ public class TitanPlayerController : MonoBehaviour
     }
 
     bool IsAttackBlockedByBoost =>
-        (odmController != null && odmController.IsDoubleTapBoosting) || spinTimer > 0f;
+        (odmController != null && odmController.IsDoubleTapBoosting) || spinTimer > 0f || isGroundSliding;
 
     void EnsureChargePoseCached()
     {
@@ -1189,7 +1228,7 @@ public class TitanPlayerController : MonoBehaviour
 
     void HandleAttack()
     {
-        if (!IsMobile && isChargingAttack)
+        if (isChargingAttack)
         {
             if (IsReloading || animator == null || IsAttackBlockedByBoost)
             {
@@ -1211,19 +1250,7 @@ public class TitanPlayerController : MonoBehaviour
             return;
         }
 
-        bool attackPressed;
-        if (IsMobile)
-        {
-            if (mobileControls == null)
-                mobileControls = TitanMobileControls.Instance;
-            attackPressed = mobileControls != null && mobileControls.ConsumeAttackPressed();
-        }
-        else
-        {
-            attackPressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Attack);
-        }
-
-        if (!attackPressed)
+        if (!TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Attack))
             return;
 
         if (IsReloading || IsAttackBlockedByBoost)
@@ -1231,9 +1258,7 @@ public class TitanPlayerController : MonoBehaviour
 
         if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0)
         {
-            string reloadPrompt = IsMobile
-                ? "YENİLE TUŞUNA BAS"
-                : TitanKeybinds.Get(TitanKeybinds.Action.Reload) + " İLE YENİLE";
+            string reloadPrompt = TitanKeybinds.Get(TitanKeybinds.Action.Reload) + " İLE YENİLE";
             if (AOTProgression.MissionReloadsRemaining <= 0)
                 reloadPrompt = AOTSupplyStation.IsAnyInRange(transform)
                     ? "YAKIN İKMAL NOKTASINI KULLAN"
@@ -1248,15 +1273,9 @@ public class TitanPlayerController : MonoBehaviour
         if (titanCombat == null)
             titanCombat = GetComponent<TitanCombat>();
 
-        if (!IsMobile)
-        {
-            isChargingAttack = true;
-            attackChargeStartTime = Time.time;
-            EnsureChargePoseCached();
-            return;
-        }
-
-        StartAttackSwing(1f, 0f);
+        isChargingAttack = true;
+        attackChargeStartTime = Time.time;
+        EnsureChargePoseCached();
     }
 
     void ReleaseChargeAttack(float heldTime)
@@ -1309,13 +1328,7 @@ public class TitanPlayerController : MonoBehaviour
 
     void HandleManualReload()
     {
-        bool pressed;
-        if (IsMobile)
-        {
-            if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
-            pressed = mobileControls != null && mobileControls.ConsumeReloadPressed();
-        }
-        else pressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Reload);
+        bool pressed = TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Reload);
         if (!AOTProgression.MissionActive || !pressed || IsReloading) return;
         if (AOTSupplyStation.IsAnyInRange(transform))
         {
@@ -1336,6 +1349,7 @@ public class TitanPlayerController : MonoBehaviour
             stationReloadFinishTime = Time.time + 2f;
             combatNotice = string.Empty;
             odmController.SuspendForStationReload();
+            PlayStationReloadSound();
             return;
         }
         int bladeCapacity = AOTProgression.GetBladeDurability();
@@ -1365,6 +1379,24 @@ public class TitanPlayerController : MonoBehaviour
             ShowCombatNotice("KILIÇLAR HAZIR", 1.2f);
         else
             ShowCombatNotice("MANUEL RELOAD HAKKI KALMADI", 2.2f);
+    }
+
+    void PlayStationReloadSound()
+    {
+        if (stationReloadClip == null)
+            stationReloadClip = Resources.Load<AudioClip>("AOTAudio/Library/Anti-Personal Control Gear (Reloading)");
+        if (stationReloadClip == null)
+            return;
+
+        if (reloadAudioSource == null)
+        {
+            reloadAudioSource = gameObject.AddComponent<AudioSource>();
+            reloadAudioSource.playOnAwake = false;
+            reloadAudioSource.loop = false;
+            reloadAudioSource.spatialBlend = 0f;
+        }
+
+        reloadAudioSource.PlayOneShot(stationReloadClip, 0.7f);
     }
 
     bool UpdateStationReload()
@@ -1473,9 +1505,16 @@ public class TitanPlayerController : MonoBehaviour
         }
         downedPoseBlend = Mathf.MoveTowards(downedPoseBlend, isDowned ? 1f : 0f, dt * 6f);
         revivePoseBlend = Mathf.MoveTowards(revivePoseBlend, !isDowned && isReviving ? 1f : 0f, dt * 7f);
+        bool slideLiftActive = !isDowned && !isReviving && !isDead && IsInRunningSlideVisualState();
+        slideVisualLiftBlend = Mathf.MoveTowards(slideVisualLiftBlend, slideLiftActive ? 1f : 0f, dt * (slideLiftActive ? 30f : 9f));
 
         Quaternion rotationOffset = Quaternion.identity;
         Vector3 positionOffset = Vector3.zero;
+        if (slideVisualLiftBlend > 0.001f)
+        {
+            float easedSlideLift = slideVisualLiftBlend * slideVisualLiftBlend * (3f - 2f * slideVisualLiftBlend);
+            positionOffset += Vector3.up * (slideVisualVerticalOffset * easedSlideLift);
+        }
 
         // Steady AOTR-style horizontal flight posture (straight, banked right, banked left)
         // combined with any active flip around the character's fixed local center of mass.
@@ -1617,10 +1656,7 @@ public class TitanPlayerController : MonoBehaviour
         isAttacking = false;
         isReloading = false;
         isStationReloading = false;
-        if (!IsMobile)
-        {
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
-        }
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
     }
 }

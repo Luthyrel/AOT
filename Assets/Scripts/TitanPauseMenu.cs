@@ -25,8 +25,6 @@ public class TitanPauseMenu : MonoBehaviour
     private TitanPlayerController player;
     private EventSystem eventSystem;
     private Font uiFont;
-    private TitanMobileControls mobileControls;
-    private bool isMobile;
     private bool isPaused;
     private bool waitingForKey;
     private float previousTimeScale = 1f;
@@ -44,15 +42,12 @@ public class TitanPauseMenu : MonoBehaviour
     void Start()
     {
         TitanKeybinds.Load();
-        isMobile = Application.isMobilePlatform;
         player = ResolveLocalPlayer();
         uiFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        if (isMobile)
-            mobileControls = TitanMobileControls.EnsureCreated();
 
         EnsureMenuUi();
 
-        if (!isMobile && !AOTGameRuntime.IsMenuOpen)
+        if (!AOTGameRuntime.IsMenuOpen)
         {
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
@@ -96,7 +91,7 @@ public class TitanPauseMenu : MonoBehaviour
 
     void Update()
     {
-        if (isMobile || AOTGameRuntime.IsMenuOpen)
+        if (AOTGameRuntime.IsMenuOpen)
             return;
 
         if (menuCanvas == null || menuPanel == null || settingsPanel == null)
@@ -178,28 +173,6 @@ public class TitanPauseMenu : MonoBehaviour
         settingsPanel = CreatePanel(menuCanvas.transform, "Settings Panel", new Color(0.04f, 0.05f, 0.08f, 0.97f));
         CreateText(settingsPanel.transform, "AYARLAR", new Vector2(0, 450), new Vector2(600, 70), 42);
 
-        if (isMobile)
-        {
-            masterVolumeSlider = CreateVolumeControl(settingsPanel.transform, "GENEL SES",
-                new Vector2(0, 365), new Vector2(0, 320), AOTAudioSettings.Master, ApplyMasterVolume, 500f, out masterVolumeText);
-            musicVolumeSlider = CreateVolumeControl(settingsPanel.transform, "MÜZİK SESİ",
-                new Vector2(0, 260), new Vector2(0, 215), AOTAudioSettings.Music, ApplyMusicVolume, 500f, out musicVolumeText);
-            effectsVolumeSlider = CreateVolumeControl(settingsPanel.transform, "EFEKT SESİ",
-                new Vector2(0, 155), new Vector2(0, 110), AOTAudioSettings.Effects, ApplyEffectsVolume, 500f, out effectsVolumeText);
-            CreateText(settingsPanel.transform, "Kamera Hassasiyeti", new Vector2(0, 55), new Vector2(500, 35), 22);
-            sensitivitySlider = CreateSlider(settingsPanel.transform, new Vector2(0, 10));
-            sensitivityText = CreateText(settingsPanel.transform, "", new Vector2(0, -30), new Vector2(400, 30), 18);
-            CreateText(settingsPanel.transform,
-                "Ekrandaki kontrol butonlarının yerini değiştirebilirsin.",
-                new Vector2(0, -100), new Vector2(1000, 45), 18);
-            CreateButton(settingsPanel.transform, "Mobil Tuş Yerleşimini Düzenle", new Vector2(0, -160), BeginMobileLayoutEditing);
-            CreateText(settingsPanel.transform,
-                "Düzenleme ekranında butonları sürükle, ardından Kaydet'e bas.",
-                new Vector2(0, -215), new Vector2(1000, 40), 16);
-            CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -285), BackToMenu);
-            return;
-        }
-
         masterVolumeSlider = CreateVolumeControl(settingsPanel.transform, "GENEL SES",
             new Vector2(-570, 375), new Vector2(-570, 325), AOTAudioSettings.Master, ApplyMasterVolume, 340f, out masterVolumeText);
         musicVolumeSlider = CreateVolumeControl(settingsPanel.transform, "MÜZİK SESİ",
@@ -271,7 +244,7 @@ public class TitanPauseMenu : MonoBehaviour
         rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
         rect.pivot = new Vector2(0.5f, 0.5f);
         rect.anchoredPosition = position;
-        float buttonWidth = isMobile ? 520f : 360f;
+        float buttonWidth = 360f;
         rect.sizeDelta = new Vector2(buttonWidth, 70);
         Image image = obj.AddComponent<Image>();
         image.color = new Color(0.12f, 0.3f, 0.48f, 1f);
@@ -457,42 +430,6 @@ public class TitanPauseMenu : MonoBehaviour
         if (sensitivityText != null) sensitivityText.text = value.ToString("F1");
     }
 
-    public void OpenFromMobile()
-    {
-        if (!isMobile || menuPanel == null)
-            return;
-        if (!isPaused)
-            PauseGame();
-        else if (settingsPanel.activeSelf)
-        {
-            settingsPanel.SetActive(false);
-            menuPanel.SetActive(true);
-        }
-        else
-            ResumeGame();
-    }
-
-    void BeginMobileLayoutEditing()
-    {
-        if (!isMobile)
-            return;
-        if (mobileControls == null)
-            mobileControls = TitanMobileControls.EnsureCreated();
-        menuPanel.SetActive(false);
-        settingsPanel.SetActive(false);
-        if (mobileControls != null)
-            mobileControls.BeginLayoutEditing();
-    }
-
-    public void OnMobileLayoutEditFinished()
-    {
-        if (!isMobile || settingsPanel == null)
-            return;
-        settingsPanel.SetActive(true);
-        menuPanel.SetActive(false);
-        isPaused = true;
-    }
-
     void PauseGame()
     {
         EnsureMenuUi();
@@ -506,11 +443,8 @@ public class TitanPauseMenu : MonoBehaviour
         UpdateHostOnlyButtons();
         settingsPanel.SetActive(false);
         menuPanel.SetActive(true);
-        if (!isMobile)
-        {
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
-        }
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
         if (eventSystem != null) eventSystem.SetSelectedGameObject(null);
     }
 
@@ -523,7 +457,7 @@ public class TitanPauseMenu : MonoBehaviour
             Time.timeScale = previousTimeScale <= 0f ? 1f : previousTimeScale;
         if (menuPanel != null) menuPanel.SetActive(false);
         if (settingsPanel != null) settingsPanel.SetActive(false);
-        if (!isMobile && !AOTGameRuntime.IsMenuOpen)
+        if (!AOTGameRuntime.IsMenuOpen)
         {
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;

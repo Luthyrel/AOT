@@ -902,7 +902,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
         if (AOTSupplyStation.IsAnyInRange(player.transform))
         {
-            string reloadKey = Application.isMobilePlatform ? "R" : TitanKeybinds.Get(TitanKeybinds.Action.Reload).ToString();
+            string reloadKey = TitanKeybinds.Get(TitanKeybinds.Action.Reload).ToString();
             string supplyStatus = AOTProgression.MissionSuppliesRemaining > 0
                 ? reloadKey + "  /  RESUPPLY"
                 : "NO SUPPLIES";

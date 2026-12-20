@@ -74,7 +74,6 @@ public class TitanODMController : MonoBehaviour
     public AudioClip boostClip;
 
     private CharacterController characterController;
-    private TitanMobileControls mobileControls;
 
     private bool leftHookActive;
     private bool rightHookActive;
@@ -137,11 +136,12 @@ public class TitanODMController : MonoBehaviour
     private bool gasFlowRequested;
     private float gasFlowVolume;
 
-    private bool IsMobile => Application.isMobilePlatform;
-
     public bool IsGrappling => leftHookActive || rightHookActive;
     public bool IsBoosting { get; private set; }
     public bool IsDoubleTapBoosting => backJumpTimer > 0f || forwardBoostTimer > 0f || sideJumpTimer > 0f;
+    public float HorizontalMomentumSpeed => new Vector2(odmVelocity.x, odmVelocity.z).magnitude;
+    public float LastLandingHorizontalSpeed { get; private set; }
+    public int LandingEventCounter { get; private set; }
     public int SideBoostSpinCounter { get; private set; }
     public int SideBoostSpinDirection { get; private set; }
     public float SideJumpVisualDuration => Mathf.Max(sideJumpDuration, 0.36f);
@@ -164,19 +164,8 @@ public class TitanODMController : MonoBehaviour
             if (sideJumpTimer > 0f && sideJumpDirection.sqrMagnitude > 0.001f)
                 return Mathf.Clamp(Vector3.Dot(sideJumpDirection.normalized, transform.right), -1f, 1f);
 
-            float lateralInput = 0f;
-            if (IsMobile)
-            {
-                if (mobileControls == null)
-                    mobileControls = TitanMobileControls.Instance;
-                if (mobileControls != null)
-                    lateralInput = mobileControls.MovementInput.x;
-            }
-            else
-            {
-                lateralInput = (TitanKeybinds.GetKey(TitanKeybinds.Action.Right) ? 1f : 0f) -
-                               (TitanKeybinds.GetKey(TitanKeybinds.Action.Left) ? 1f : 0f);
-            }
+            float lateralInput = (TitanKeybinds.GetKey(TitanKeybinds.Action.Right) ? 1f : 0f) -
+                                 (TitanKeybinds.GetKey(TitanKeybinds.Action.Left) ? 1f : 0f);
 
             if (Mathf.Abs(lateralInput) > 0.01f)
                 return Mathf.Clamp(lateralInput, -1f, 1f);
@@ -243,9 +232,6 @@ public class TitanODMController : MonoBehaviour
         sideJumpDuration = Mathf.Clamp(sideJumpDuration, 0.35f, 0.6f);
         GasCapacity = 100f * AOTProgression.GetGasCapacityMultiplier();
         CurrentGas = GasCapacity;
-
-        if (IsMobile)
-            mobileControls = TitanMobileControls.EnsureCreated();
 
         Transform[] children = transform.root.GetComponentsInChildren<Transform>(true);
         foreach (Transform child in children)
@@ -372,8 +358,7 @@ public class TitanODMController : MonoBehaviour
     {
         DrawHookMarkersOnGUI();
 
-        // Mobile players aim by swiping the screen; do not draw a desktop crosshair.
-        if (IsMobile || !showCrosshair || playerCamera == null ||
+        if (!showCrosshair || playerCamera == null ||
             Cursor.lockState != CursorLockMode.Locked)
             return;
 
@@ -445,26 +430,10 @@ public class TitanODMController : MonoBehaviour
             nextHookQueryTime = Time.unscaledTime + 0.08f;
         }
 
-        if (IsMobile)
-        {
-            if (mobileControls == null)
-                mobileControls = TitanMobileControls.Instance;
-
-            if (mobileControls != null)
-            {
-                if (mobileControls.ConsumeLeftHookPressed()) FireHook(true);
-                if (mobileControls.ConsumeLeftHookReleased()) ReleaseHook(true);
-                if (mobileControls.ConsumeRightHookPressed()) FireHook(false);
-                if (mobileControls.ConsumeRightHookReleased()) ReleaseHook(false);
-            }
-        }
-        else
-        {
-            if (TitanKeybinds.GetKeyDown(TitanKeybinds.Action.LeftHook)) FireHook(true);
-            if (TitanKeybinds.GetKeyUp(TitanKeybinds.Action.LeftHook)) ReleaseHook(true);
-            if (TitanKeybinds.GetKeyDown(TitanKeybinds.Action.RightHook)) FireHook(false);
-            if (TitanKeybinds.GetKeyUp(TitanKeybinds.Action.RightHook)) ReleaseHook(false);
-        }
+        if (TitanKeybinds.GetKeyDown(TitanKeybinds.Action.LeftHook)) FireHook(true);
+        if (TitanKeybinds.GetKeyUp(TitanKeybinds.Action.LeftHook)) ReleaseHook(true);
+        if (TitanKeybinds.GetKeyDown(TitanKeybinds.Action.RightHook)) FireHook(false);
+        if (TitanKeybinds.GetKeyUp(TitanKeybinds.Action.RightHook)) ReleaseHook(false);
 
         backJumpCooldownTimer = Mathf.Max(0f, backJumpCooldownTimer - Time.deltaTime);
         forwardBoostCooldownTimer = Mathf.Max(0f, forwardBoostCooldownTimer - Time.deltaTime);
@@ -480,17 +449,6 @@ public class TitanODMController : MonoBehaviour
 
     void HandleBackJumpInput()
     {
-        if (IsMobile)
-        {
-            if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
-            if (mobileControls == null) return;
-
-            bool doubleTappedBackward = mobileControls.ConsumeDoubleTap(TitanMobileControls.MoveDirection.Backward);
-            if (doubleTappedBackward && CanStartBackJump())
-                StartBackJump();
-            return;
-        }
-
         if (!TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Backward))
             return;
 
@@ -507,14 +465,6 @@ public class TitanODMController : MonoBehaviour
 
     void HandleForwardBoostInput()
     {
-        if (IsMobile)
-        {
-            if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
-            if (mobileControls != null && mobileControls.ConsumeJumpDoubleTap() && CanStartForwardBoost())
-                StartForwardBoost();
-            return;
-        }
-
         if (!TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Jump))
             return;
 
@@ -531,22 +481,6 @@ public class TitanODMController : MonoBehaviour
 
     void HandleSideJumpInput()
     {
-        if (IsMobile)
-        {
-            if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
-            if (mobileControls == null) return;
-
-            bool doubleTappedLeft = mobileControls.ConsumeDoubleTap(TitanMobileControls.MoveDirection.Left);
-            bool doubleTappedRight = mobileControls.ConsumeDoubleTap(TitanMobileControls.MoveDirection.Right);
-
-            if (CanStartSideJump())
-            {
-                if (doubleTappedLeft) StartSideJump(-1);
-                else if (doubleTappedRight) StartSideJump(1);
-            }
-            return;
-        }
-
         if (TitanKeybinds.GetKeyDown(TitanKeybinds.Action.Left))
         {
             if (CanStartSideJump() && lastAPressTime >= 0f && Time.time - lastAPressTime <= doubleSPressWindow)
@@ -899,7 +833,20 @@ public class TitanODMController : MonoBehaviour
             bool sideBoostActive = sideJumpTimer > 0f;
             if (characterController.isGrounded && !sideBoostActive)
             {
-                odmVelocity = Vector3.zero;
+                Vector3 groundHoriz = new Vector3(odmVelocity.x, 0f, odmVelocity.z);
+                float groundSpeed = groundHoriz.magnitude;
+                if (groundSpeed > 1.6f)
+                {
+                    RecordLandingMomentum();
+                    odmVelocity = Vector3.MoveTowards(groundHoriz, Vector3.zero, 20f * dt);
+                    // Use a stronger downward stick vector so CollisionFlags.Below stays solid even at 300+ FPS
+                    // without changing gravity or horizontal slide speed.
+                    characterController.Move((odmVelocity + Vector3.down * 5f) * dt + sideJumpMovement);
+                }
+                else
+                {
+                    odmVelocity = Vector3.zero;
+                }
                 UpdateCables();
                 return;
             }
@@ -916,9 +863,10 @@ public class TitanODMController : MonoBehaviour
             {
                 odmVelocity = Vector3.zero;
             }
-            float glideLateral = IsMobile
-                ? (mobileControls != null ? mobileControls.MovementInput.x : 0f)
-                : ((Input.GetKey(TitanKeybinds.right) ? 1f : 0f) - (Input.GetKey(TitanKeybinds.left) ? 1f : 0f));
+            bool touchingGround = characterController.isGrounded ||
+                (playerController != null && playerController.IsGroundSliding);
+            float glideLateral = touchingGround ? 0f :
+                ((Input.GetKey(TitanKeybinds.right) ? 1f : 0f) - (Input.GetKey(TitanKeybinds.left) ? 1f : 0f));
             if (Mathf.Abs(glideLateral) > 0.01f && odmVelocity.sqrMagnitude > 4f)
             {
                 Vector3 horiz = new Vector3(odmVelocity.x, 0f, odmVelocity.z);
@@ -939,7 +887,18 @@ public class TitanODMController : MonoBehaviour
             CollisionFlags moveFlags = characterController.Move(odmVelocity * dt + sideJumpMovement);
             if (!sideBoostActive && ((moveFlags & CollisionFlags.Below) != 0 || characterController.isGrounded))
             {
-                odmVelocity = Vector3.zero;
+                Vector3 landingHoriz = new Vector3(odmVelocity.x, 0f, odmVelocity.z);
+                if (landingHoriz.magnitude > 1.6f)
+                {
+                    RecordLandingMomentum();
+                    odmVelocity = landingHoriz;
+                    // Keep downward ground contact locked immediately on the landing frame too.
+                    characterController.Move(Vector3.down * (5f * dt));
+                }
+                else
+                {
+                    odmVelocity = Vector3.zero;
+                }
             }
             // Only drain gas and play the gas-flow loop during an active boost.
             // Free air gliding after hook release stays silent and stops cleanly on landing.
@@ -955,20 +914,9 @@ public class TitanODMController : MonoBehaviour
         Vector3 toTarget = target - transform.position;
         float distance = toTarget.magnitude;
 
-        bool boosting;
-        float horizontalInput;
-        if (IsMobile)
-        {
-            if (mobileControls == null) mobileControls = TitanMobileControls.Instance;
-            boosting = mobileControls != null && mobileControls.IsJumpHeld;
-            horizontalInput = mobileControls != null ? mobileControls.MovementInput.x : 0f;
-        }
-        else
-        {
-            boosting = TitanKeybinds.GetKey(TitanKeybinds.Action.Jump);
-            horizontalInput = (Input.GetKey(TitanKeybinds.right) ? 1f : 0f) -
-                              (Input.GetKey(TitanKeybinds.left) ? 1f : 0f);
-        }
+        bool boosting = TitanKeybinds.GetKey(TitanKeybinds.Action.Jump);
+        float horizontalInput = (Input.GetKey(TitanKeybinds.right) ? 1f : 0f) -
+                                (Input.GetKey(TitanKeybinds.left) ? 1f : 0f);
 
         IsBoosting = boosting && CurrentGas > 0f;
         if (IsBoosting && !wasBoosting)
@@ -1231,6 +1179,16 @@ public class TitanODMController : MonoBehaviour
         if (CurrentGas <= 0f) StopAllODM();
     }
 
+    void RecordLandingMomentum()
+    {
+        float horizSpeed = HorizontalMomentumSpeed;
+        if (horizSpeed >= 3.2f)
+        {
+            LastLandingHorizontalSpeed = horizSpeed;
+            LandingEventCounter++;
+        }
+    }
+
     public void StopAllODM()
     {
         gasFlowRequested = false;
@@ -1244,12 +1202,6 @@ public class TitanODMController : MonoBehaviour
     public void SuspendForStationReload()
     {
         StopAllODM();
-        if (mobileControls != null)
-        {
-            mobileControls.ConsumeLeftHookPressed();
-            mobileControls.ConsumeRightHookPressed();
-            mobileControls.ConsumeJumpPressed();
-        }
     }
 
     void UpdateGasFlowAudio()
@@ -1331,11 +1283,6 @@ public class TitanODMController : MonoBehaviour
         return height * 4f * t * (1f - t);
     }
 
-    // These remain public so mobile UI buttons can also invoke the hooks directly if needed.
-    public void MobileLeftHookDown() => FireHook(true);
-    public void MobileLeftHookUp() => ReleaseHook(true);
-    public void MobileRightHookDown() => FireHook(false);
-    public void MobileRightHookUp() => ReleaseHook(false);
 
     public void ReleaseHooksOnTarget(Transform destroyedTarget)
     {
