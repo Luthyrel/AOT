@@ -39,6 +39,7 @@ public class TitanCombat : MonoBehaviour
     private bool hasPreviousBladeSample;
     private bool bladeUseConsumedThisSwing;
     private bool damageAppliedThisSwing;
+    private float chargeDamageMultiplier = 1f;
     private TitanHealth[] titanTargets;
 
     private sealed class BladeProbe
@@ -66,11 +67,17 @@ public class TitanCombat : MonoBehaviour
         PlayOneShot(swordSwingClip != null ? swordSwingClip : fallbackSwing, swingVolume);
     }
 
+    public void SetChargeMultiplier(float multiplier)
+    {
+        chargeDamageMultiplier = Mathf.Max(1f, multiplier);
+    }
+
     public void BeginSwing()
     {
         hasPreviousBladeSample = false;
         bladeUseConsumedThisSwing = false;
         damageAppliedThisSwing = false;
+        chargeDamageMultiplier = 1f;
         titanTargets = FindObjectsByType<TitanHealth>();
     }
 
@@ -207,7 +214,7 @@ public class TitanCombat : MonoBehaviour
 
         if (napeTarget == null) return false;
 
-        float damage = AOTProgression.GetTitanNapeDamage(napeDamage) * napeDamageScale;
+        float damage = AOTProgression.GetTitanNapeDamage(napeDamage) * napeDamageScale * chargeDamageMultiplier;
         int appliedDamage = Mathf.CeilToInt(Mathf.Min(damage, napeTarget.CurrentHealth));
         napeTarget.TakeDamage(damage, napeHitPoint, napeHitNormal);
         AOTProgression.RecordOdmDamage(appliedDamage);

@@ -132,6 +132,7 @@ public class TitanODMController : MonoBehaviour
     private AudioSource boostAudioSource;
     private AudioClip normalBoostAudioClip;
     private AudioClip doubleTapBoostAudioClip;
+    private AudioClip hookLaunch3Clip;
     private float suppressNormalBoostSoundUntil;
     private bool gasFlowRequested;
     private float gasFlowVolume;
@@ -140,6 +141,7 @@ public class TitanODMController : MonoBehaviour
 
     public bool IsGrappling => leftHookActive || rightHookActive;
     public bool IsBoosting { get; private set; }
+    public bool IsDoubleTapBoosting => backJumpTimer > 0f || forwardBoostTimer > 0f || sideJumpTimer > 0f;
     public int SideBoostSpinCounter { get; private set; }
     public int SideBoostSpinDirection { get; private set; }
     public float SideJumpVisualDuration => Mathf.Max(sideJumpDuration, 0.36f);
@@ -200,8 +202,11 @@ public class TitanODMController : MonoBehaviour
         odmAudioSource.playOnAwake = false;
         odmAudioSource.spatialBlend = 0f;
 
-        normalBoostAudioClip = Resources.Load<AudioClip>("AOTAudio/ODM_BoostNormal");
+        normalBoostAudioClip = Resources.Load<AudioClip>("AOTAudio/Library/Gas");
+        if (normalBoostAudioClip == null)
+            normalBoostAudioClip = Resources.Load<AudioClip>("AOTAudio/ODM_BoostNormal");
         doubleTapBoostAudioClip = Resources.Load<AudioClip>("AOTAudio/ODM_BoostDoubleTap");
+        hookLaunch3Clip = Resources.Load<AudioClip>("AOTAudio/Library/Hook Launch 3");
         GameObject boostAudioObject = new GameObject("ODM Boost Audio");
         boostAudioObject.transform.SetParent(transform, false);
         boostAudioSource = boostAudioObject.AddComponent<AudioSource>();
@@ -607,7 +612,7 @@ public class TitanODMController : MonoBehaviour
         if (sideJumpTimer > 0f && playerController != null)
             playerController.CancelSideBoostSpin();
 
-        PlayODMOneShot(hookFireClip, AOTSoundEvent.HookFire, 0.65f);
+        PlayODMOneShot(hookLaunch3Clip != null ? hookLaunch3Clip : hookFireClip, AOTSoundEvent.HookFire, 0.65f);
         PlayODMOneShot(gasReleaseClip, AOTSoundEvent.GasRelease, 0.24f);
     }
 
@@ -741,7 +746,7 @@ public class TitanODMController : MonoBehaviour
         sideJumpDistanceTravelled = 0f;
         sideJumpPreviousProgress = 0f;
         sideJumpTimer = sideJumpDuration;
-        SideBoostSpinDirection = direction < 0 ? -1 : 1;
+        SideBoostSpinDirection = direction < 0 ? -3 : 3;
         SideBoostSpinCounter++;
         if (playerController != null)
             playerController.TriggerSideBoostSpin(SideBoostSpinDirection, SideJumpVisualDuration);
@@ -899,7 +904,18 @@ public class TitanODMController : MonoBehaviour
                 return;
             }
 
-            odmVelocity = Vector3.MoveTowards(odmVelocity, Vector3.zero, momentumDamping * dt);
+            // Realistic speed-dependent aerodynamic drag: strong at high release speeds,
+            // gentle coasting at low speeds (no fixed stopping duration).
+            float airSpeed = odmVelocity.magnitude;
+            if (airSpeed > 0.01f)
+            {
+                float dragDecel = airSpeed * 0.35f + airSpeed * airSpeed * 0.022f;
+                odmVelocity = Vector3.MoveTowards(odmVelocity, Vector3.zero, dragDecel * dt);
+            }
+            else
+            {
+                odmVelocity = Vector3.zero;
+            }
             float glideLateral = IsMobile
                 ? (mobileControls != null ? mobileControls.MovementInput.x : 0f)
                 : ((Input.GetKey(TitanKeybinds.right) ? 1f : 0f) - (Input.GetKey(TitanKeybinds.left) ? 1f : 0f));
@@ -920,7 +936,11 @@ public class TitanODMController : MonoBehaviour
                 }
             }
             Vector3 before = transform.position;
-            characterController.Move(odmVelocity * dt + sideJumpMovement);
+            CollisionFlags moveFlags = characterController.Move(odmVelocity * dt + sideJumpMovement);
+            if (!sideBoostActive && ((moveFlags & CollisionFlags.Below) != 0 || characterController.isGrounded))
+            {
+                odmVelocity = Vector3.zero;
+            }
             // Only drain gas and play the gas-flow loop during an active boost.
             // Free air gliding after hook release stays silent and stops cleanly on landing.
             if (sideBoostActive)
@@ -1241,7 +1261,7 @@ public class TitanODMController : MonoBehaviour
         if (shouldPlay && !gasFlowAudioSource.isPlaying)
             gasFlowAudioSource.Play();
 
-        float targetVolume = shouldPlay ? 0.40f * AOTAudioSettings.EffectGain : 0f;
+        float targetVolume = shouldPlay ? 0.10f * AOTAudioSettings.EffectGain : 0f;
         float fadeSpeed = shouldPlay ? 6f : 8f;
         gasFlowVolume = Mathf.MoveTowards(gasFlowVolume, targetVolume, fadeSpeed * Time.unscaledDeltaTime);
         gasFlowAudioSource.volume = gasFlowVolume;

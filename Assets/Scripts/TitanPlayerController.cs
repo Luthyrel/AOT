@@ -20,6 +20,12 @@ public class TitanPlayerController : MonoBehaviour
     public float damageMoment = 0.5f;
     [Range(0.05f, 0.45f)] public float damageWindowHalfWidth = 0.25f;
     public float attackFailsafeTime = 5f;
+    [Min(0.1f)] public float chargeDamageMaxTime = 2f;
+    [Min(1f)] public float chargeMaxDamageMultiplier = 2f;
+    [Min(0.5f)] public float chargeCancelTime = 6f;
+    [Min(0.02f)] public float chargeEnterTransition = 0.16f;
+    [Range(0f, 0.45f)] public float chargeHoldNormalizedTime = 0.28f;
+    [Min(0.02f)] public float chargeCancelTransition = 0.18f;
 
     [Header("Manual Blade Reload")]
     [Min(0.1f)] public float manualReloadDuration = 1f;
@@ -54,6 +60,19 @@ public class TitanPlayerController : MonoBehaviour
     private float cameraPitch;
 
     private bool isAttacking;
+    private bool isChargingAttack;
+    private float attackChargeStartTime;
+    private float chargePoseWeight;
+    private bool chargePoseCached;
+    private float cachedChargeNormalizedTime = -1f;
+    private Transform[] chargeUpperBones;
+    private float[] chargeBoneWeights;
+    private Quaternion[] cachedChargeRotations;
+    private Quaternion[] sampledAttackRotations;
+    private Quaternion[,] cachedSwordAttackFrames;
+    private const int SwordAttackSampleCount = 24;
+    private float cachedSwordAttackDuration = 0.85f;
+    private float attackNormalizedTime;
     private bool damageApplied;
     private bool swingSoundPlayed;
     private float attackStartTime;
@@ -77,6 +96,8 @@ public class TitanPlayerController : MonoBehaviour
     private int spinDirection = 1;
     private bool hasSpinPivot;
     private Vector3 spinPivotInParent;
+    private static readonly int IsSideFlippingHash = Animator.StringToHash("IsSideFlipping");
+    private float sideFlipTimer;
     private float downedPoseBlend;
     private float revivePoseBlend;
 
@@ -182,6 +203,8 @@ public class TitanPlayerController : MonoBehaviour
 
     private static readonly int SpeedHash = Animator.StringToHash("Speed");
     private static readonly int SwordAttackHash = Animator.StringToHash("SwordAttack");
+    private static readonly int IdleHash = Animator.StringToHash("Idle");
+    private static readonly int ODMFlightHash = Animator.StringToHash("ODMFlight");
     private static readonly int IsFlyingHash = Animator.StringToHash("IsFlying");
     private static readonly int FlightLateralHash = Animator.StringToHash("FlightLateral");
     private bool hasIsFlyingParam;
@@ -252,34 +275,6 @@ public class TitanPlayerController : MonoBehaviour
 
     void LateUpdate()
     {
-        if (isAttacking && animator != null)
-        {
-            AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
-            bool inSwordAttack = state.IsName("SwordAttack");
-            float hitWindowStart = Mathf.Clamp01(damageMoment - damageWindowHalfWidth);
-            float hitWindowEnd = Mathf.Clamp01(damageMoment + damageWindowHalfWidth);
-            if (!damageApplied && inSwordAttack && state.normalizedTime >= hitWindowStart &&
-                state.normalizedTime <= hitWindowEnd)
-            {
-                damageApplied = titanCombat != null && titanCombat.Attack();
-            }
-
-            bool strikeWindowEnded = inSwordAttack
-                ? state.normalizedTime > hitWindowEnd
-                : Time.time - attackStartTime >= attackDuration * hitWindowEnd;
-            if (!damageApplied && !swingSoundPlayed && strikeWindowEnded && titanCombat != null)
-            {
-                titanCombat.PlaySwingSound();
-                swingSoundPlayed = true;
-            }
-
-            if (Time.time >= attackUnlockTime ||
-                Time.time - attackStartTime >= Mathf.Max(attackFailsafeTime, 1f))
-            {
-                FinishAttack();
-            }
-        }
-
         Transform visual = animator != null && animator.transform != transform ? animator.transform : null;
         if (visual != null && visualBaseCaptured)
         {
@@ -291,6 +286,33 @@ public class TitanPlayerController : MonoBehaviour
 
         UpdateFlightPose();
         UpdateProceduralVisuals();
+        ApplyUpperBodyAttackAndChargePose();
+
+        if (isAttacking && !isChargingAttack && animator != null)
+        {
+            float hitWindowStart = Mathf.Clamp01(damageMoment - damageWindowHalfWidth);
+            float hitWindowEnd = Mathf.Clamp01(damageMoment + damageWindowHalfWidth);
+            if (!damageApplied && attackNormalizedTime >= hitWindowStart &&
+                attackNormalizedTime <= hitWindowEnd)
+            {
+                damageApplied = titanCombat != null && titanCombat.Attack();
+            }
+
+            bool strikeWindowEnded = attackNormalizedTime > hitWindowEnd;
+            if (!damageApplied && !swingSoundPlayed && strikeWindowEnded && titanCombat != null)
+            {
+                titanCombat.PlaySwingSound();
+                swingSoundPlayed = true;
+            }
+
+            if (attackNormalizedTime >= 0.88f ||
+                Time.time >= attackUnlockTime ||
+                Time.time - attackStartTime >= Mathf.Max(attackFailsafeTime, 1f))
+            {
+                FinishAttack();
+            }
+        }
+
         if (odmController != null)
             odmController.RefreshCables();
     }
@@ -420,8 +442,9 @@ public class TitanPlayerController : MonoBehaviour
 
     void UpdateFlightPose()
     {
-        // Keep attack, downed, and death animations fully under their own control.
-        if (isAttacking || isDead || isDowned)
+        // Keep downed and death animations fully under their own control;
+        // upper-body attacks layer on top of flight without breaking it.
+        if (isDead || isDowned)
         {
             flightPoseWeight = 0f;
             flightLateral = 0f;
@@ -809,6 +832,37 @@ public class TitanPlayerController : MonoBehaviour
 
         Vector3 localPos = cameraBaseLocalPosition;
         localPos.z = -cameraZoomDistance;
+
+        Vector3 pivotWorldPos = cameraPivot.position;
+        Vector3 desiredWorldPos = cameraPivot.TransformPoint(localPos);
+        Vector3 toCamera = desiredWorldPos - pivotWorldPos;
+        float desiredDist = toCamera.magnitude;
+        if (desiredDist > 0.05f)
+        {
+            Vector3 dir = toCamera / desiredDist;
+            float bestDist = desiredDist;
+            int hitCount = Physics.SphereCastNonAlloc(
+                pivotWorldPos, 0.2f, dir, groundProbeHits, desiredDist,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < hitCount; i++)
+            {
+                RaycastHit hit = groundProbeHits[i];
+                if (hit.collider == null || hit.collider.isTrigger)
+                    continue;
+                Transform hitTransform = hit.collider.transform;
+                if (hitTransform == transform || hitTransform.IsChildOf(transform))
+                    continue;
+                float clamped = Mathf.Max(0.4f, hit.distance - 0.15f);
+                if (clamped < bestDist)
+                    bestDist = clamped;
+            }
+            if (bestDist < desiredDist)
+            {
+                Vector3 adjustedWorldPos = pivotWorldPos + dir * bestDist;
+                localPos = cameraPivot.InverseTransformPoint(adjustedWorldPos);
+            }
+        }
+
         playerCameraTransform.localPosition = localPos;
     }
 
@@ -924,8 +978,239 @@ public class TitanPlayerController : MonoBehaviour
         return false;
     }
 
+    bool IsAttackBlockedByBoost =>
+        (odmController != null && odmController.IsDoubleTapBoosting) || spinTimer > 0f;
+
+    void EnsureChargePoseCached()
+    {
+        if (animator == null || !animator.isHuman)
+            return;
+        if (chargePoseCached && Mathf.Approximately(cachedChargeNormalizedTime, chargeHoldNormalizedTime))
+            return;
+
+        if (!chargePoseCached || cachedSwordAttackFrames == null || chargeUpperBones == null)
+        {
+            // Exclude Neck and Head so the character doesn't pitch the head downward
+            // when holding or slashing during ODM flight.
+            HumanBodyBones[] upperBoneIds =
+            {
+                HumanBodyBones.Spine,
+                HumanBodyBones.Chest,
+                HumanBodyBones.UpperChest,
+                HumanBodyBones.LeftShoulder,
+                HumanBodyBones.LeftUpperArm,
+                HumanBodyBones.LeftLowerArm,
+                HumanBodyBones.LeftHand,
+                HumanBodyBones.RightShoulder,
+                HumanBodyBones.RightUpperArm,
+                HumanBodyBones.RightLowerArm,
+                HumanBodyBones.RightHand
+            };
+            float[] upperWeights =
+            {
+                0.35f, // Spine (subtle twist without doubling flight forward pitch)
+                0.60f, // Chest
+                0.70f, // UpperChest
+                1f, 1f, 1f, 1f, // Left arm
+                1f, 1f, 1f, 1f  // Right arm
+            };
+
+            var upperList = new System.Collections.Generic.List<Transform>(upperBoneIds.Length);
+            var weightList = new System.Collections.Generic.List<float>(upperBoneIds.Length);
+            for (int i = 0; i < upperBoneIds.Length; i++)
+            {
+                Transform b = animator.GetBoneTransform(upperBoneIds[i]);
+                if (b != null)
+                {
+                    upperList.Add(b);
+                    weightList.Add(upperWeights[i]);
+                }
+            }
+            if (upperList.Count == 0)
+                return;
+
+            chargeUpperBones = upperList.ToArray();
+            chargeBoneWeights = weightList.ToArray();
+            cachedChargeRotations = new Quaternion[chargeUpperBones.Length];
+            sampledAttackRotations = new Quaternion[chargeUpperBones.Length];
+            BakeSwordAttackUpperBodyFrames();
+        }
+
+        if (cachedSwordAttackFrames != null)
+            EvaluateSwordAttackUpperBody(chargeHoldNormalizedTime, cachedChargeRotations);
+
+        cachedChargeNormalizedTime = chargeHoldNormalizedTime;
+        chargePoseCached = cachedSwordAttackFrames != null;
+    }
+
+    void BakeSwordAttackUpperBodyFrames()
+    {
+        if (animator == null || chargeUpperBones == null)
+            return;
+
+        AnimationClip attackClip = null;
+        if (animator.runtimeAnimatorController != null)
+        {
+            AnimationClip[] clips = animator.runtimeAnimatorController.animationClips;
+            for (int i = 0; i < clips.Length; i++)
+            {
+                AnimationClip c = clips[i];
+                if (c != null && c.name.IndexOf("SwordAttack", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    attackClip = c;
+                    break;
+                }
+            }
+        }
+
+        Transform[] allTransforms = animator.GetComponentsInChildren<Transform>(true);
+        Quaternion[] savedLocalRotations = new Quaternion[allTransforms.Length];
+        Vector3[] savedLocalPositions = new Vector3[allTransforms.Length];
+        for (int i = 0; i < allTransforms.Length; i++)
+        {
+            savedLocalRotations[i] = allTransforms[i].localRotation;
+            savedLocalPositions[i] = allTransforms[i].localPosition;
+        }
+
+        cachedSwordAttackFrames = new Quaternion[SwordAttackSampleCount, chargeUpperBones.Length];
+
+        if (attackClip != null)
+        {
+            // SwordAttack state in ErenAnimator.controller runs at m_Speed: 2.
+            cachedSwordAttackDuration = Mathf.Max(0.1f, attackClip.length * 0.5f);
+            for (int f = 0; f < SwordAttackSampleCount; f++)
+            {
+                float t = (f / (float)(SwordAttackSampleCount - 1)) * attackClip.length;
+                attackClip.SampleAnimation(animator.gameObject, t);
+                for (int b = 0; b < chargeUpperBones.Length; b++)
+                    cachedSwordAttackFrames[f, b] = chargeUpperBones[b].localRotation;
+            }
+        }
+        else
+        {
+            AnimatorStateInfo prevState = animator.GetCurrentAnimatorStateInfo(0);
+            float prevNormalized = prevState.normalizedTime;
+            int prevHash = prevState.fullPathHash;
+
+            for (int f = 0; f < SwordAttackSampleCount; f++)
+            {
+                float n = f / (float)(SwordAttackSampleCount - 1);
+                animator.Play(SwordAttackHash, 0, n);
+                animator.Update(0f);
+                if (f == 0)
+                {
+                    AnimatorStateInfo st = animator.GetCurrentAnimatorStateInfo(0);
+                    if (st.IsName("SwordAttack") && st.length > 0f)
+                        cachedSwordAttackDuration = st.length;
+                }
+                for (int b = 0; b < chargeUpperBones.Length; b++)
+                    cachedSwordAttackFrames[f, b] = chargeUpperBones[b].localRotation;
+            }
+
+            animator.Play(prevHash, 0, prevNormalized);
+            animator.Update(0f);
+        }
+
+        for (int i = 0; i < allTransforms.Length; i++)
+        {
+            allTransforms[i].localRotation = savedLocalRotations[i];
+            allTransforms[i].localPosition = savedLocalPositions[i];
+        }
+    }
+
+    void EvaluateSwordAttackUpperBody(float normalizedTime, Quaternion[] destination)
+    {
+        if (cachedSwordAttackFrames == null || chargeUpperBones == null || destination == null)
+            return;
+
+        float scaled = Mathf.Clamp01(normalizedTime) * (SwordAttackSampleCount - 1);
+        int i0 = Mathf.FloorToInt(scaled);
+        int i1 = Mathf.Min(i0 + 1, SwordAttackSampleCount - 1);
+        float frac = scaled - i0;
+
+        for (int b = 0; b < chargeUpperBones.Length; b++)
+            destination[b] = Quaternion.Slerp(cachedSwordAttackFrames[i0, b], cachedSwordAttackFrames[i1, b], frac);
+    }
+
+    void SampleUpperBodyFromSwordAttack(float normalizedTime, Quaternion[] destination)
+    {
+        EvaluateSwordAttackUpperBody(normalizedTime, destination);
+    }
+
+    void ApplyUpperBodyAttackAndChargePose()
+    {
+        if (isAttacking && !isChargingAttack && animator != null && !isDead && !isDowned)
+        {
+            EnsureChargePoseCached();
+            float dur = Mathf.Max(0.05f, attackDuration);
+            attackNormalizedTime += Time.deltaTime / dur;
+
+            float blendIn = Mathf.Clamp01((Time.time - attackStartTime) / 0.06f);
+            float blendOut = attackNormalizedTime > 0.78f
+                ? Mathf.Clamp01((0.88f - attackNormalizedTime) / 0.10f)
+                : 1f;
+            float slashWeight = blendIn * blendOut;
+
+            if (slashWeight > 0.001f && chargePoseCached && chargeUpperBones != null)
+            {
+                SampleUpperBodyFromSwordAttack(Mathf.Clamp01(attackNormalizedTime), sampledAttackRotations);
+                for (int i = 0; i < chargeUpperBones.Length; i++)
+                {
+                    Transform bone = chargeUpperBones[i];
+                    if (bone != null)
+                        bone.localRotation = Quaternion.Slerp(
+                            bone.localRotation,
+                            sampledAttackRotations[i],
+                            slashWeight * chargeBoneWeights[i]);
+                }
+            }
+            return;
+        }
+
+        float targetWeight = isChargingAttack && !isDead && !isDowned ? 1f : 0f;
+        float blendDuration = targetWeight > chargePoseWeight
+            ? Mathf.Max(0.02f, chargeEnterTransition)
+            : Mathf.Max(0.02f, chargeCancelTransition);
+        chargePoseWeight = Mathf.MoveTowards(chargePoseWeight, targetWeight, Time.deltaTime / blendDuration);
+
+        if (chargePoseWeight <= 0.001f || !chargePoseCached || chargeUpperBones == null)
+            return;
+
+        for (int i = 0; i < chargeUpperBones.Length; i++)
+        {
+            Transform bone = chargeUpperBones[i];
+            if (bone != null)
+                bone.localRotation = Quaternion.Slerp(
+                    bone.localRotation,
+                    cachedChargeRotations[i],
+                    chargePoseWeight * chargeBoneWeights[i]);
+        }
+    }
+
     void HandleAttack()
     {
+        if (!IsMobile && isChargingAttack)
+        {
+            if (IsReloading || animator == null || IsAttackBlockedByBoost)
+            {
+                CancelChargeAttack(false);
+                return;
+            }
+
+            float heldTime = Time.time - attackChargeStartTime;
+            if (heldTime >= chargeCancelTime)
+            {
+                CancelChargeAttack(true);
+                return;
+            }
+
+            if (!TitanKeybinds.GetKey(TitanKeybinds.Action.Attack))
+            {
+                ReleaseChargeAttack(heldTime);
+            }
+            return;
+        }
+
         bool attackPressed;
         if (IsMobile)
         {
@@ -941,7 +1226,7 @@ public class TitanPlayerController : MonoBehaviour
         if (!attackPressed)
             return;
 
-        if (IsReloading)
+        if (IsReloading || IsAttackBlockedByBoost)
             return;
 
         if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0)
@@ -963,28 +1248,51 @@ public class TitanPlayerController : MonoBehaviour
         if (titanCombat == null)
             titanCombat = GetComponent<TitanCombat>();
 
+        if (!IsMobile)
+        {
+            isChargingAttack = true;
+            attackChargeStartTime = Time.time;
+            EnsureChargePoseCached();
+            return;
+        }
+
+        StartAttackSwing(1f, 0f);
+    }
+
+    void ReleaseChargeAttack(float heldTime)
+    {
+        isChargingAttack = false;
+        chargePoseWeight = 0f;
+
+        float chargeRatio = Mathf.Clamp01(heldTime / Mathf.Max(0.1f, chargeDamageMaxTime));
+        float damageMultiplier = Mathf.Lerp(1f, Mathf.Max(1f, chargeMaxDamageMultiplier), chargeRatio);
+        float startOffset = heldTime >= chargeEnterTransition ? chargeHoldNormalizedTime : 0f;
+        StartAttackSwing(damageMultiplier, startOffset);
+    }
+
+    void CancelChargeAttack(bool showNotice)
+    {
+        isChargingAttack = false;
+        if (!showNotice)
+            chargePoseWeight = 0f;
+        if (showNotice)
+            ShowCombatNotice("VURUŞ İPTAL EDİLDİ", 1.2f);
+    }
+
+    void StartAttackSwing(float chargeMultiplier, float startNormalizedTime)
+    {
         isAttacking = true;
         damageApplied = false;
         swingSoundPlayed = false;
         attackStartTime = Time.time;
+        attackNormalizedTime = Mathf.Clamp01(startNormalizedTime);
         titanCombat?.BeginSwing();
-        if (hasIsFlyingParam)
-            animator.SetBool(IsFlyingHash, false);
-        if (hasFlightLateralParam)
-            animator.SetFloat(FlightLateralHash, 0f);
-        animator.ResetTrigger("Attack");
-        animator.Play(SwordAttackHash, 0, 0f);
-        animator.Update(0f);
+        titanCombat?.SetChargeMultiplier(chargeMultiplier);
 
-        AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
-        attackDuration = state.length;
-        if (attackDuration <= 0f)
-            attackDuration = 1f;
-
-        float animatorSpeed = Mathf.Abs(animator.speed);
-        if (animatorSpeed > 0.01f)
-            attackDuration /= animatorSpeed;
-        attackUnlockTime = Time.time + attackDuration;
+        EnsureChargePoseCached();
+        attackDuration = cachedSwordAttackDuration > 0.05f ? cachedSwordAttackDuration : 0.85f;
+        float remainingNormalized = Mathf.Clamp01(0.88f - attackNormalizedTime);
+        attackUnlockTime = Time.time + attackDuration * remainingNormalized;
     }
 
     void FinishAttack()
@@ -1088,6 +1396,7 @@ public class TitanPlayerController : MonoBehaviour
         isDowned = downed;
         if (downed)
         {
+            CancelChargeAttack(false);
             isAttacking = false;
             isReloading = false;
             isStationReloading = false;
@@ -1102,6 +1411,7 @@ public class TitanPlayerController : MonoBehaviour
         isReviving = reviving;
         if (reviving)
         {
+            CancelChargeAttack(false);
             isAttacking = false;
             isReloading = false;
             isStationReloading = false;
@@ -1121,8 +1431,15 @@ public class TitanPlayerController : MonoBehaviour
 
     public void TriggerSideBoostSpin(int direction, float duration)
     {
+        // -3 = A left AOTR inverted diagonal flip, +3 = D right AOTR inverted diagonal flip
         // -1 = left side flip, 1 = right/forward barrel roll, 2 = backward backflip
-        spinDirection = direction == 2 ? 2 : (direction < 0 ? -1 : 1);
+        // All spins use the exact same working ODMFlight animation and torso-center pivot
+        // (no separate Animator state switch, no Humanoid root jump).
+        if (direction == -3 || direction == 3 || direction == 2)
+            spinDirection = direction;
+        else
+            spinDirection = direction < 0 ? -1 : 1;
+
         spinDuration = Mathf.Max(0.2f, duration);
         spinTimer = spinDuration;
         hasSpinPivot = false;
@@ -1132,6 +1449,7 @@ public class TitanPlayerController : MonoBehaviour
     {
         spinTimer = 0f;
         hasSpinPivot = false;
+        sideFlipTimer = 0f;
     }
 
     void UpdateProceduralVisuals()
@@ -1147,6 +1465,12 @@ public class TitanPlayerController : MonoBehaviour
         }
 
         float dt = Time.deltaTime;
+        if (sideFlipTimer > 0f)
+        {
+            sideFlipTimer = Mathf.Max(0f, sideFlipTimer - dt);
+            if (sideFlipTimer <= 0f && animator != null)
+                animator.SetBool(IsSideFlippingHash, false);
+        }
         downedPoseBlend = Mathf.MoveTowards(downedPoseBlend, isDowned ? 1f : 0f, dt * 6f);
         revivePoseBlend = Mathf.MoveTowards(revivePoseBlend, !isDowned && isReviving ? 1f : 0f, dt * 7f);
 
@@ -1158,7 +1482,7 @@ public class TitanPlayerController : MonoBehaviour
         Quaternion centerRot = Quaternion.identity;
         bool applyCenterPivot = false;
 
-        float rawFlightBlend = (!isDowned && !isReviving && !isAttacking && !isDead)
+        float rawFlightBlend = (!isDowned && !isReviving && !isDead)
             ? flightPoseWeight * flightPoseWeight * (3f - 2f * flightPoseWeight)
             : 0f;
         float flightLift = 0f;
@@ -1204,11 +1528,25 @@ public class TitanPlayerController : MonoBehaviour
             spinTimer = Mathf.Max(0f, spinTimer - dt);
             float progress = 1f - Mathf.Clamp01(spinTimer / Mathf.Max(0.01f, spinDuration));
             float eased = progress * progress * (3f - 2f * progress);
-            // direction == 2 -> backward 360 backflip around parent X (right)
-            // direction == ±1 -> side/forward 360 barrel roll around parent Z (forward)
-            Quaternion spinRot = spinDirection == 2
-                ? Quaternion.AngleAxis(-eased * 360f, Vector3.right)
-                : Quaternion.AngleAxis(eased * 360f * (-spinDirection), Vector3.forward);
+            Quaternion spinRot;
+            if (spinDirection == -3 || spinDirection == 3)
+            {
+                // AOTR diagonal inverted 360 flip (head straight down, feet straight UP at 50%;
+                // strong X+Z mix so it is clearly distinct from Space's Z-only roll and S's X-only backflip)
+                float s = spinDirection > 0 ? 1f : -1f;
+                Vector3 diagAxis = new Vector3(0.68f, 0.0f, -0.73f * s).normalized;
+                spinRot = Quaternion.AngleAxis(eased * 360f, diagAxis);
+            }
+            else if (spinDirection == 2)
+            {
+                // S double-tap backward 360 backflip around parent X (untouched)
+                spinRot = Quaternion.AngleAxis(-eased * 360f, Vector3.right);
+            }
+            else
+            {
+                // Space forward boost / legacy barrel roll around parent Z (untouched)
+                spinRot = Quaternion.AngleAxis(eased * 360f * (-spinDirection), Vector3.forward);
+            }
             centerRot = spinRot * centerRot;
             applyCenterPivot = true;
         }
@@ -1275,6 +1613,7 @@ public class TitanPlayerController : MonoBehaviour
         isDowned = false;
         isReviving = false;
         AOTProgression.RecordPlayerDeath();
+        CancelChargeAttack(false);
         isAttacking = false;
         isReloading = false;
         isStationReloading = false;

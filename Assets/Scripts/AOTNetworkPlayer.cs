@@ -286,7 +286,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             flightPose.Value = flying;
             flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
             sideBoostSpinCounter.Value = spinCount;
-            sideBoostSpinDirection.Value = spinDir == 2 ? 2 : (spinDir < 0 ? -1 : 1);
+            sideBoostSpinDirection.Value = (spinDir == -3 || spinDir == 3 || spinDir == 2) ? spinDir : (spinDir < 0 ? -1 : 1);
             leftCable.Value = hasLeft;
             leftCableEnd.Value = leftEnd;
             rightCable.Value = hasRight;
@@ -319,7 +319,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         flightPose.Value = flying;
         flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
         sideBoostSpinCounter.Value = spinCount;
-        sideBoostSpinDirection.Value = spinDir == 2 ? 2 : (spinDir < 0 ? -1 : 1);
+        sideBoostSpinDirection.Value = (spinDir == -3 || spinDir == 3 || spinDir == 2) ? spinDir : (spinDir < 0 ? -1 : 1);
         leftCable.Value = hasLeft;
         leftCableEnd.Value = leftEnd;
         rightCable.Value = hasRight;
