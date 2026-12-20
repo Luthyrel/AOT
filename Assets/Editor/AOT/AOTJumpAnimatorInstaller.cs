@@ -11,10 +11,13 @@ namespace AOT.Editor
     public static class AOTJumpAnimatorInstaller
     {
         private const string ControllerPath = "Assets/ErenAnimator.controller";
-        private const string JumpFbxPath = "Assets/Eren/aotwa-eren-yeager/Animations Eren/ErenJump.fbx";
+        private const string JumpFbxPath = "Assets/Eren/aotwa-eren-yeager/Animations Eren/Jumping.fbx";
         private const string SourceAvatarGuid = "c19e6858897cf7742b086cc309e3d9f3";
         private const string JumpStateName = "Jumping";
-        private const string SessionKey = "AOT_JumpAnimatorInstalled_v2";
+        private const float JumpStartFrame = 28f;
+        private const float JumpEndFrame = 82f;
+        private const float JumpStateSpeed = 1.15f;
+        private const string SessionKey = "AOT_JumpAnimatorInstalled_v5";
 
         static AOTJumpAnimatorInstaller()
         {
@@ -43,7 +46,7 @@ namespace AOT.Editor
         {
             if (!File.Exists(JumpFbxPath))
             {
-                Debug.LogWarning("[AOTJump] ErenJump.fbx bulunamadı: " + JumpFbxPath);
+                Debug.LogWarning("[AOTJump] Jumping.fbx bulunamadı: " + JumpFbxPath);
                 return;
             }
 
@@ -58,14 +61,14 @@ namespace AOT.Editor
                 return;
             }
 
-            bool reimported = ConfigureHumanoidJumpFbx(JumpFbxPath, sourceAvatar, force);
+            bool reimported = ConfigureTrimmedMixamoJumpFbx(JumpFbxPath, sourceAvatar, force);
             AnimationClip jumpClip = AssetDatabase.LoadAllAssetsAtPath(JumpFbxPath)
                 .OfType<AnimationClip>()
                 .FirstOrDefault(c => !c.name.StartsWith("__preview__"));
 
             if (jumpClip == null)
             {
-                Debug.LogWarning("[AOTJump] ErenJump klibi yüklenemedi. Import tamamlandıktan sonra Tools/AOT/Setup Eren Jump Animation çalıştırın.");
+                Debug.LogWarning("[AOTJump] Jumping.fbx klibi yüklenemedi. Tools/AOT/Setup Eren Jump Animation çalıştırın.");
                 return;
             }
 
@@ -90,9 +93,9 @@ namespace AOT.Editor
                 jumpState.motion = jumpClip;
                 changed = true;
             }
-            if (!Mathf.Approximately(jumpState.speed, 1f))
+            if (!Mathf.Approximately(jumpState.speed, JumpStateSpeed))
             {
-                jumpState.speed = 1f;
+                jumpState.speed = JumpStateSpeed;
                 changed = true;
             }
 
@@ -118,11 +121,11 @@ namespace AOT.Editor
                 EditorUtility.SetDirty(sm);
                 EditorUtility.SetDirty(controller);
                 AssetDatabase.SaveAssets();
-                Debug.Log("[AOTJump] ErenJump animasyonu ErenAnimator.controller içine başarıyla bağlandı.");
+                Debug.Log("[AOTJump] Kırpılmış Mixamo Jumping animasyonu (kare 28-82) bağlandı.");
             }
         }
 
-        private static bool ConfigureHumanoidJumpFbx(string assetPath, Avatar sourceAvatar, bool force)
+        private static bool ConfigureTrimmedMixamoJumpFbx(string assetPath, Avatar sourceAvatar, bool force)
         {
             ModelImporter importer = AssetImporter.GetAtPath(assetPath) as ModelImporter;
             if (importer == null)
@@ -154,14 +157,19 @@ namespace AOT.Editor
                 bool clipDirty = false;
                 for (int i = 0; i < clips.Length; i++)
                 {
-                    if (clips[i].loopTime ||
+                    if (!Mathf.Approximately(clips[i].firstFrame, JumpStartFrame) ||
+                        !Mathf.Approximately(clips[i].lastFrame, JumpEndFrame) ||
+                        clips[i].loopTime ||
                         !clips[i].lockRootRotation ||
                         !clips[i].lockRootHeightY ||
                         !clips[i].lockRootPositionXZ ||
                         clips[i].keepOriginalOrientation ||
                         clips[i].keepOriginalPositionY ||
-                        clips[i].keepOriginalPositionXZ)
+                        clips[i].keepOriginalPositionXZ ||
+                        clips[i].heightFromFeet)
                     {
+                        clips[i].firstFrame = JumpStartFrame;
+                        clips[i].lastFrame = JumpEndFrame;
                         clips[i].loopTime = false;
                         clips[i].lockRootRotation = true;
                         clips[i].lockRootHeightY = true;

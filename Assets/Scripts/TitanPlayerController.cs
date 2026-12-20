@@ -75,6 +75,8 @@ public class TitanPlayerController : MonoBehaviour
     private float spinTimer;
     private float spinDuration = 0.36f;
     private int spinDirection = 1;
+    private bool hasSpinPivot;
+    private Vector3 spinPivotInParent;
     private float downedPoseBlend;
     private float revivePoseBlend;
 
@@ -1119,9 +1121,17 @@ public class TitanPlayerController : MonoBehaviour
 
     public void TriggerSideBoostSpin(int direction, float duration)
     {
-        spinDirection = direction < 0 ? -1 : 1;
+        // -1 = left side flip, 1 = right/forward barrel roll, 2 = backward backflip
+        spinDirection = direction == 2 ? 2 : (direction < 0 ? -1 : 1);
         spinDuration = Mathf.Max(0.2f, duration);
         spinTimer = spinDuration;
+        hasSpinPivot = false;
+    }
+
+    public void CancelSideBoostSpin()
+    {
+        spinTimer = 0f;
+        hasSpinPivot = false;
     }
 
     void UpdateProceduralVisuals()
@@ -1144,7 +1154,7 @@ public class TitanPlayerController : MonoBehaviour
         Vector3 positionOffset = Vector3.zero;
 
         // Steady AOTR-style horizontal flight posture (straight, banked right, banked left)
-        // combined with any active Side Flip around the single torso center pivot.
+        // combined with any active flip around the character's fixed local center of mass.
         Quaternion centerRot = Quaternion.identity;
         bool applyCenterPivot = false;
 
@@ -1173,29 +1183,47 @@ public class TitanPlayerController : MonoBehaviour
 
         if (spinTimer > 0f && !isDowned)
         {
+            if (!hasSpinPivot)
+            {
+                // Measure torso center in unlifted parent space so flightLift is never double-added.
+                float currentAppliedLift = visual.localPosition.y - visualBaseLocalPosition.y;
+                Vector3 baseCenter = visualBaseLocalPosition + new Vector3(0f, 0.95f, 0f);
+                if (animator != null && animator.isHuman && visual.parent != null)
+                {
+                    Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+                    Transform chest = animator.GetBoneTransform(HumanBodyBones.Chest);
+                    if (hips != null && chest != null)
+                        baseCenter = visual.parent.InverseTransformPoint((hips.position + chest.position) * 0.5f) - Vector3.up * currentAppliedLift;
+                    else if (hips != null)
+                        baseCenter = visual.parent.InverseTransformPoint(hips.position) - Vector3.up * currentAppliedLift;
+                }
+                spinPivotInParent = baseCenter;
+                hasSpinPivot = true;
+            }
+
             spinTimer = Mathf.Max(0f, spinTimer - dt);
             float progress = 1f - Mathf.Clamp01(spinTimer / Mathf.Max(0.01f, spinDuration));
             float eased = progress * progress * (3f - 2f * progress);
-            // AOTR-style full-body Side Flip around the model's forward (Z) axis,
-            // pivoted at the torso center (~1.05m above the feet origin) so the body stays mid-air.
-            float angle = eased * 360f * (-spinDirection);
-            Quaternion spinRot = Quaternion.AngleAxis(angle, Vector3.forward);
+            // direction == 2 -> backward 360 backflip around parent X (right)
+            // direction == ±1 -> side/forward 360 barrel roll around parent Z (forward)
+            Quaternion spinRot = spinDirection == 2
+                ? Quaternion.AngleAxis(-eased * 360f, Vector3.right)
+                : Quaternion.AngleAxis(eased * 360f * (-spinDirection), Vector3.forward);
             centerRot = spinRot * centerRot;
             applyCenterPivot = true;
+        }
+        else
+        {
+            hasSpinPivot = false;
         }
 
         if (applyCenterPivot)
         {
             Vector3 liftedBasePos = visualBaseLocalPosition + Vector3.up * flightLift;
-            Vector3 pivotInParent = liftedBasePos + new Vector3(0f, 1.05f, 0f);
-            if (animator != null && animator.isHuman)
-            {
-                Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
-                if (hips != null && visual.parent != null)
-                    pivotInParent = visual.parent.InverseTransformPoint(hips.position) + Vector3.up * flightLift;
-            }
+            Vector3 pivotInParent = (hasSpinPivot ? spinPivotInParent : visualBaseLocalPosition + new Vector3(0f, 0.95f, 0f)) +
+                                    Vector3.up * flightLift;
             Vector3 offsetFromPivot = liftedBasePos - pivotInParent;
-            rotationOffset = centerRot * rotationOffset;
+            rotationOffset = Quaternion.Inverse(visualBaseLocalRotation) * centerRot * visualBaseLocalRotation * rotationOffset;
             positionOffset = (pivotInParent + centerRot * offsetFromPivot) - visualBaseLocalPosition;
         }
 

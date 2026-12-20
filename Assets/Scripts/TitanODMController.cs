@@ -64,7 +64,8 @@ public class TitanODMController : MonoBehaviour
     [Min(0f)] public float hookReleaseCooldown = 0.25f;
 
     [Header("Cable")]
-    public float cableWidth = 0.035f;
+    public float cableWidth = 0.013f;
+    private const float EffectiveCableWidth = 0.013f;
 
     [Header("Audio (optional clips; generated fallbacks used when empty)")]
     public AudioClip hookFireClip;
@@ -114,6 +115,12 @@ public class TitanODMController : MonoBehaviour
 
     private LineRenderer leftCable;
     private LineRenderer rightCable;
+    private LineRenderer leftHookMarker;
+    private LineRenderer rightHookMarker;
+    private bool leftMarkerActive;
+    private Vector3 leftMarkerWorldPos;
+    private bool rightMarkerActive;
+    private Vector3 rightMarkerWorldPos;
     private Texture2D crosshairTexture;
     private readonly RaycastHit[] hookQueryHits = new RaycastHit[48];
     private bool leftHookAvailable;
@@ -224,7 +231,7 @@ public class TitanODMController : MonoBehaviour
         // Keep lateral steering strong enough to counter the hook pull while still
         // preserving the full velocity toward the anchor.
         steeringStrength = Mathf.Clamp(steeringStrength, 7f, 10f);
-        momentumDamping = Mathf.Max(momentumDamping, 13f);
+        momentumDamping = Mathf.Clamp(momentumDamping, 4f, 6.5f);
         spaceBoostMultiplier = Mathf.Clamp(spaceBoostMultiplier, 1.2f, 1.8f);
         boostAcceleration = Mathf.Min(boostAcceleration, 42f);
         sideJumpDistance = Mathf.Max(sideJumpDistance, 9f);
@@ -246,6 +253,8 @@ public class TitanODMController : MonoBehaviour
 
         CreateCable(ref leftCable, "Left ODM Cable");
         CreateCable(ref rightCable, "Right ODM Cable");
+        CreateHookMarker(ref leftHookMarker, "Left ODM Hook Marker");
+        CreateHookMarker(ref rightHookMarker, "Right ODM Hook Marker");
         CreateCrosshair();
     }
 
@@ -258,17 +267,93 @@ public class TitanODMController : MonoBehaviour
         cable = obj.AddComponent<LineRenderer>();
         cable.positionCount = 2;
         cable.useWorldSpace = true;
-        cable.startWidth = cableWidth;
-        cable.endWidth = cableWidth;
+        cable.startWidth = EffectiveCableWidth;
+        cable.endWidth = EffectiveCableWidth;
         cable.numCapVertices = 2;
 
         Shader shader = Shader.Find("Sprites/Default");
         if (shader != null)
             cable.material = new Material(shader);
 
-        cable.startColor = Color.white;
-        cable.endColor = Color.white;
+        cable.startColor = Color.black;
+        cable.endColor = Color.black;
         cable.enabled = false;
+    }
+
+    void CreateHookMarker(ref LineRenderer marker, string markerName)
+    {
+        GameObject obj = new GameObject(markerName);
+        obj.transform.SetParent(transform, false);
+        marker = obj.AddComponent<LineRenderer>();
+        marker.positionCount = 4;
+        marker.loop = true;
+        marker.useWorldSpace = true;
+        marker.startWidth = 0.016f;
+        marker.endWidth = 0.016f;
+        marker.numCornerVertices = 0;
+        marker.numCapVertices = 0;
+
+        Shader shader = Shader.Find("Sprites/Default");
+        if (shader != null)
+            marker.material = new Material(shader);
+
+        marker.startColor = Color.white;
+        marker.endColor = Color.white;
+        marker.enabled = false;
+    }
+
+    void UpdateHookMarker(LineRenderer marker, bool active, Vector3 worldPos)
+    {
+        if (marker == leftHookMarker)
+        {
+            leftMarkerActive = active;
+            leftMarkerWorldPos = worldPos;
+        }
+        else if (marker == rightHookMarker)
+        {
+            rightMarkerActive = active;
+            rightMarkerWorldPos = worldPos;
+        }
+
+        // Rendered via OnGUI overlay so the square is never clipped by ground or walls.
+        if (marker != null)
+            marker.enabled = false;
+    }
+
+    void DrawHookMarkersOnGUI()
+    {
+        if (!leftMarkerActive && !rightMarkerActive) return;
+        if (AOTGameRuntime.IsMenuOpen) return;
+
+        Camera cam = playerCamera != null && playerCamera.enabled ? playerCamera : Camera.main;
+        if (cam == null) return;
+
+        if (crosshairTexture == null)
+            CreateCrosshair();
+
+        GUI.color = Color.white;
+        if (leftMarkerActive)
+            DrawSingleHookMarker(cam, leftMarkerWorldPos);
+        if (rightMarkerActive)
+            DrawSingleHookMarker(cam, rightMarkerWorldPos);
+    }
+
+    void DrawSingleHookMarker(Camera cam, Vector3 worldPos)
+    {
+        Vector3 sp = cam.WorldToScreenPoint(worldPos);
+        if (sp.z <= 0f) return;
+        if (sp.x < -32f || sp.x > Screen.width + 32f || sp.y < -32f || sp.y > Screen.height + 32f) return;
+
+        float sx = sp.x;
+        float sy = Screen.height - sp.y;
+        float size = Mathf.Clamp(Screen.height * 0.014f, 9f, 16f);
+        float half = size * 0.5f;
+        float t = Mathf.Clamp(size * 0.16f, 1.5f, 2.5f);
+
+        GUI.DrawTexture(new Rect(sx - half, sy - half, size, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(sx - half, sy + half - t, size, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(sx - half, sy - half, t, size), crosshairTexture);
+        GUI.DrawTexture(new Rect(sx + half - t, sy - half, t, size), crosshairTexture);
     }
 
     void CreateCrosshair()
@@ -280,6 +365,8 @@ public class TitanODMController : MonoBehaviour
 
     void OnGUI()
     {
+        DrawHookMarkersOnGUI();
+
         // Mobile players aim by swiping the screen; do not draw a desktop crosshair.
         if (IsMobile || !showCrosshair || playerCamera == null ||
             Cursor.lockState != CursorLockMode.Locked)
@@ -499,10 +586,8 @@ public class TitanODMController : MonoBehaviour
             return;
         if (CurrentGas <= 0f || playerCamera == null) return;
         // Only play launch/gas audio after a valid surface has actually caught the hook.
-        if (!TryFindHookTarget(out RaycastHit hit)) return;
+        if (!TryFindHookTarget(out Transform target, out Vector3 point, out _)) return;
 
-        Transform target = hit.collider.transform;
-        Vector3 point = hit.point;
         Vector3 localPoint = target.InverseTransformPoint(point);
         if (isLeft)
         {
@@ -518,6 +603,9 @@ public class TitanODMController : MonoBehaviour
             rightHookPoint = point;
             rightHookActive = true;
         }
+
+        if (sideJumpTimer > 0f && playerController != null)
+            playerController.CancelSideBoostSpin();
 
         PlayODMOneShot(hookFireClip, AOTSoundEvent.HookFire, 0.65f);
         PlayODMOneShot(gasReleaseClip, AOTSoundEvent.GasRelease, 0.24f);
@@ -543,6 +631,8 @@ public class TitanODMController : MonoBehaviour
     {
         SetRemoteCable(leftCable, hasLeft, GetOrigin(true), leftEnd);
         SetRemoteCable(rightCable, hasRight, GetOrigin(false), rightEnd);
+        UpdateHookMarker(leftHookMarker, hasLeft, leftEnd);
+        UpdateHookMarker(rightHookMarker, hasRight, rightEnd);
     }
 
     static void SetRemoteCable(LineRenderer cable, bool active, Vector3 origin, Vector3 end)
@@ -584,11 +674,16 @@ public class TitanODMController : MonoBehaviour
             PlayODMOneShot(hookReleaseClip, AOTSoundEvent.HookRelease, 0.35f);
         }
 
+        // Preserve gained momentum when releasing the last hook mid-air so the player glides smoothly.
+        // If already on the ground, clear residual velocity immediately to prevent sliding.
         if (!IsGrappling && backJumpTimer <= 0f && forwardBoostTimer <= 0f && sideJumpTimer <= 0f)
         {
-            odmVelocity = Vector3.zero;
-            if (playerController != null)
-                playerController.StopAutomaticJump();
+            if (characterController != null && characterController.isGrounded)
+            {
+                odmVelocity = Vector3.zero;
+                if (playerController != null)
+                    playerController.StopAutomaticJump();
+            }
         }
     }
 
@@ -611,6 +706,10 @@ public class TitanODMController : MonoBehaviour
         backJumpPreviousProgress = 0f;
         backJumpTimer = backJumpDuration;
         odmVelocity = Vector3.zero;
+        SideBoostSpinDirection = 2;
+        SideBoostSpinCounter++;
+        if (playerController != null)
+            playerController.TriggerSideBoostSpin(SideBoostSpinDirection, Mathf.Max(0.12f, backJumpDuration));
     }
 
     void StartForwardBoost()
@@ -660,9 +759,16 @@ public class TitanODMController : MonoBehaviour
         if (cable == null) return;
         bool active = isLeft ? leftHookActive : rightHookActive;
         cable.enabled = active;
-        if (!active) return;
+        LineRenderer marker = isLeft ? leftHookMarker : rightHookMarker;
+        if (!active)
+        {
+            UpdateHookMarker(marker, false, Vector3.zero);
+            return;
+        }
+        Vector3 endPos = GetHookPosition(isLeft);
         cable.SetPosition(0, GetOrigin(isLeft));
-        cable.SetPosition(1, GetHookPosition(isLeft));
+        cable.SetPosition(1, endPos);
+        UpdateHookMarker(marker, true, endPos);
     }
 
     public void RefreshCables()
@@ -785,10 +891,40 @@ public class TitanODMController : MonoBehaviour
 
         if (!IsGrappling)
         {
+            bool sideBoostActive = sideJumpTimer > 0f;
+            if (characterController.isGrounded && !sideBoostActive)
+            {
+                odmVelocity = Vector3.zero;
+                UpdateCables();
+                return;
+            }
+
             odmVelocity = Vector3.MoveTowards(odmVelocity, Vector3.zero, momentumDamping * dt);
+            float glideLateral = IsMobile
+                ? (mobileControls != null ? mobileControls.MovementInput.x : 0f)
+                : ((Input.GetKey(TitanKeybinds.right) ? 1f : 0f) - (Input.GetKey(TitanKeybinds.left) ? 1f : 0f));
+            if (Mathf.Abs(glideLateral) > 0.01f && odmVelocity.sqrMagnitude > 4f)
+            {
+                Vector3 horiz = new Vector3(odmVelocity.x, 0f, odmVelocity.z);
+                float hSpeed = horiz.magnitude;
+                if (hSpeed > 0.1f)
+                {
+                    Vector3 right = transform.right;
+                    right.y = 0f;
+                    if (right.sqrMagnitude > 0.001f)
+                    {
+                        Vector3 steered = (horiz.normalized + right.normalized * (glideLateral * 1.4f * dt)).normalized * hSpeed;
+                        odmVelocity.x = steered.x;
+                        odmVelocity.z = steered.z;
+                    }
+                }
+            }
             Vector3 before = transform.position;
             characterController.Move(odmVelocity * dt + sideJumpMovement);
-            ConsumeGasForDistance(Vector3.Distance(before, transform.position), false);
+            // Only drain gas and play the gas-flow loop during an active boost.
+            // Free air gliding after hook release stays silent and stops cleanly on landing.
+            if (sideBoostActive)
+                ConsumeGasForDistance(Vector3.Distance(before, transform.position), false);
             UpdateCables();
             return;
         }
@@ -847,12 +983,15 @@ public class TitanODMController : MonoBehaviour
         ConsumeGasForDistance(Vector3.Distance(movementBefore, transform.position), IsBoosting);
     }
 
-    bool TryFindHookTarget(out RaycastHit bestHit)
+    bool TryFindHookTarget(out Transform hitTransform, out Vector3 hitPoint, out float hitDistance)
     {
-        bestHit = default;
+        hitTransform = null;
+        hitPoint = Vector3.zero;
+        hitDistance = 0f;
         if (playerCamera == null) return false;
         Ray ray = playerCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-        int count = Physics.RaycastNonAlloc(ray, hookQueryHits, EffectiveHookRange,
+        float maxRange = EffectiveHookRange;
+        int count = Physics.RaycastNonAlloc(ray, hookQueryHits, maxRange,
             Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
         float nearest = float.MaxValue;
         bool found = false;
@@ -862,22 +1001,193 @@ public class TitanODMController : MonoBehaviour
             if (hit.collider == null) continue;
             Transform target = hit.collider.transform;
             if (target == transform || target.IsChildOf(transform)) continue;
+
+            // Avoid attaching to the Titan's oversized root CharacterController/CapsuleCollider.
+            // Intersect the animated humanoid body segments directly so hooks stick to real
+            // head, torso, and limb surfaces and ignore empty space around the model.
+            TitanHealth titan = target.GetComponentInParent<TitanHealth>();
+            if (titan != null)
+            {
+                if (TryIntersectTitanBody(ray, titan, maxRange, out Transform bone, out Vector3 bodyPoint, out float bodyDist) &&
+                    bodyDist < nearest)
+                {
+                    nearest = bodyDist;
+                    hitTransform = bone;
+                    hitPoint = bodyPoint;
+                    hitDistance = bodyDist;
+                    found = true;
+                }
+                continue;
+            }
+
             if (hit.distance >= nearest) continue;
             nearest = hit.distance;
-            bestHit = hit;
+            hitTransform = target;
+            hitPoint = hit.point;
+            hitDistance = hit.distance;
             found = true;
         }
         return found;
+    }
+
+    static Transform FindTitanBone(Animator anim, Transform[] allBones, HumanBodyBones humanBone, string mixamoName)
+    {
+        if (anim != null && anim.isHuman)
+        {
+            Transform t = anim.GetBoneTransform(humanBone);
+            if (t != null) return t;
+        }
+        for (int i = 0; i < allBones.Length; i++)
+        {
+            Transform t = allBones[i];
+            if (t != null && t.name == mixamoName)
+                return t;
+        }
+        return null;
+    }
+
+    bool TryIntersectTitanBody(Ray ray, TitanHealth titan, float maxRange,
+        out Transform bestBone, out Vector3 bestPoint, out float bestDist)
+    {
+        bestBone = null;
+        bestPoint = Vector3.zero;
+        bestDist = float.MaxValue;
+        Animator anim = titan.GetComponentInChildren<Animator>();
+        Transform[] allBones = (anim != null && anim.isHuman)
+            ? System.Array.Empty<Transform>()
+            : titan.GetComponentsInChildren<Transform>(false);
+
+        Transform hips = FindTitanBone(anim, allBones, HumanBodyBones.Hips, "mixamorig:Hips");
+        Transform spine = FindTitanBone(anim, allBones, HumanBodyBones.Spine, "mixamorig:Spine");
+        Transform chest = FindTitanBone(anim, allBones, HumanBodyBones.Chest, "mixamorig:Spine1");
+        Transform upperChest = FindTitanBone(anim, allBones, HumanBodyBones.UpperChest, "mixamorig:Spine2");
+        Transform neck = FindTitanBone(anim, allBones, HumanBodyBones.Neck, "mixamorig:Neck");
+        Transform head = FindTitanBone(anim, allBones, HumanBodyBones.Head, "mixamorig:Head");
+        Transform torsoTop = upperChest != null ? upperChest : (chest != null ? chest : neck);
+
+        Transform lUpperArm = FindTitanBone(anim, allBones, HumanBodyBones.LeftUpperArm, "mixamorig:LeftArm");
+        Transform lLowerArm = FindTitanBone(anim, allBones, HumanBodyBones.LeftLowerArm, "mixamorig:LeftForeArm");
+        Transform lHand = FindTitanBone(anim, allBones, HumanBodyBones.LeftHand, "mixamorig:LeftHand");
+        Transform rUpperArm = FindTitanBone(anim, allBones, HumanBodyBones.RightUpperArm, "mixamorig:RightArm");
+        Transform rLowerArm = FindTitanBone(anim, allBones, HumanBodyBones.RightLowerArm, "mixamorig:RightForeArm");
+        Transform rHand = FindTitanBone(anim, allBones, HumanBodyBones.RightHand, "mixamorig:RightHand");
+
+        Transform lUpperLeg = FindTitanBone(anim, allBones, HumanBodyBones.LeftUpperLeg, "mixamorig:LeftUpLeg");
+        Transform lLowerLeg = FindTitanBone(anim, allBones, HumanBodyBones.LeftLowerLeg, "mixamorig:LeftLeg");
+        Transform lFoot = FindTitanBone(anim, allBones, HumanBodyBones.LeftFoot, "mixamorig:LeftFoot");
+        Transform rUpperLeg = FindTitanBone(anim, allBones, HumanBodyBones.RightUpperLeg, "mixamorig:RightUpLeg");
+        Transform rLowerLeg = FindTitanBone(anim, allBones, HumanBodyBones.RightLowerLeg, "mixamorig:RightLeg");
+        Transform rFoot = FindTitanBone(anim, allBones, HumanBodyBones.RightFoot, "mixamorig:RightFoot");
+
+        if (hips == null && head == null)
+            return false;
+
+        float refScale = 1f;
+        if (hips != null && head != null)
+            refScale = Mathf.Max(0.2f, Vector3.Distance(hips.position, head.position));
+
+        // Torso & head
+        TestBoneCapsule(ray, maxRange, hips, spine, refScale * 0.24f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, spine, torsoTop, refScale * 0.26f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, torsoTop, neck, refScale * 0.22f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, neck, head, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
+        if (head != null)
+        {
+            Vector3 headCenter = neck != null
+                ? Vector3.Lerp(head.position, head.position + (head.position - neck.position), 0.35f)
+                : head.position;
+            TestBoneSphere(ray, maxRange, head, headCenter, refScale * 0.20f, ref bestBone, ref bestPoint, ref bestDist);
+        }
+
+        // Arms
+        TestBoneCapsule(ray, maxRange, lUpperArm, lLowerArm, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, lLowerArm, lHand, refScale * 0.09f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, rUpperArm, rLowerArm, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, rLowerArm, rHand, refScale * 0.09f, ref bestBone, ref bestPoint, ref bestDist);
+
+        // Legs
+        TestBoneCapsule(ray, maxRange, lUpperLeg, lLowerLeg, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, lLowerLeg, lFoot, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, rUpperLeg, rLowerLeg, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, rLowerLeg, rFoot, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+
+        return bestBone != null;
+    }
+
+    static void TestBoneSphere(Ray ray, float maxRange, Transform bone, Vector3 center, float radius,
+        ref Transform bestBone, ref Vector3 bestPoint, ref float bestDist)
+    {
+        Vector3 oc = ray.origin - center;
+        float b = Vector3.Dot(oc, ray.direction);
+        float c = Vector3.Dot(oc, oc) - radius * radius;
+        float disc = b * b - c;
+        if (disc < 0f) return;
+        float t = -b - Mathf.Sqrt(disc);
+        if (t < 0f || t > maxRange || t >= bestDist) return;
+        bestDist = t;
+        bestBone = bone;
+        bestPoint = ray.origin + ray.direction * t;
+    }
+
+    static void TestBoneCapsule(Ray ray, float maxRange, Transform a, Transform b, float radius,
+        ref Transform bestBone, ref Vector3 bestPoint, ref float bestDist)
+    {
+        if (a == null || b == null) return;
+        Vector3 pa = a.position;
+        Vector3 pb = b.position;
+        Vector3 ab = pb - pa;
+        float abLenSq = ab.sqrMagnitude;
+        if (abLenSq < 0.0001f)
+        {
+            TestBoneSphere(ray, maxRange, a, pa, radius, ref bestBone, ref bestPoint, ref bestDist);
+            return;
+        }
+
+        // Approximate capsule surface by finding closest approach between ray and segment AB,
+        // then refining the exact sphere surface entry point along the ray.
+        Vector3 ao = ray.origin - pa;
+        float dDotAb = Vector3.Dot(ray.direction, ab);
+        float dDotAo = Vector3.Dot(ray.direction, ao);
+        float abDotAo = Vector3.Dot(ab, ao);
+        float denom = abLenSq - dDotAb * dDotAb;
+
+        float tRay;
+        float sSeg;
+        if (Mathf.Abs(denom) > 0.00001f)
+        {
+            sSeg = Mathf.Clamp01((abDotAo - dDotAb * dDotAo) / denom);
+            tRay = sSeg * dDotAb - dDotAo;
+        }
+        else
+        {
+            tRay = Mathf.Max(0f, -dDotAo);
+            sSeg = Mathf.Clamp01(Vector3.Dot(ray.origin + ray.direction * tRay - pa, ab) / abLenSq);
+        }
+
+        if (tRay < 0f || tRay > maxRange) return;
+        Vector3 closestOnSeg = pa + ab * sSeg;
+        Vector3 closestOnRay = ray.origin + ray.direction * tRay;
+        float distSq = (closestOnRay - closestOnSeg).sqrMagnitude;
+        float rSq = radius * radius;
+        if (distSq > rSq) return;
+
+        float backOff = Mathf.Sqrt(Mathf.Max(0f, rSq - distSq));
+        float hitT = Mathf.Max(0f, tRay - backOff);
+        if (hitT > maxRange || hitT >= bestDist) return;
+
+        bestDist = hitT;
+        bestBone = sSeg > 0.5f ? b : a;
+        bestPoint = ray.origin + ray.direction * hitT;
     }
 
     void UpdateHookAvailability()
     {
         leftHookAvailable = rightHookAvailable = false;
         rightHookTargetDistance = 0f;
-        if (CurrentGas <= 0f || !TryFindHookTarget(out RaycastHit hit)) return;
+        if (CurrentGas <= 0f || !TryFindHookTarget(out _, out _, out float hitDistance)) return;
         leftHookAvailable = !leftHookActive && Time.time >= leftHookNextFireTime;
         rightHookAvailable = !rightHookActive && Time.time >= rightHookNextFireTime;
-        rightHookTargetDistance = hit.distance;
+        rightHookTargetDistance = hitDistance;
     }
 
     void ConsumeGasForDistance(float distance, bool boosted)
@@ -1016,6 +1326,8 @@ public class TitanODMController : MonoBehaviour
         {
             ReleaseHook(true);
             if (leftCable != null) leftCable.enabled = false;
+            if (leftHookMarker != null) leftHookMarker.enabled = false;
+            leftMarkerActive = false;
         }
 
         if (rightHookTarget != null &&
@@ -1023,6 +1335,8 @@ public class TitanODMController : MonoBehaviour
         {
             ReleaseHook(false);
             if (rightCable != null) rightCable.enabled = false;
+            if (rightHookMarker != null) rightHookMarker.enabled = false;
+            rightMarkerActive = false;
         }
     }
 }
