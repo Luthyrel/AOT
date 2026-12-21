@@ -425,12 +425,45 @@ public sealed class AOTMultiplayer : MonoBehaviour
         }
     }
 
+    public static bool AreAllPartyMembersEligibleForMission(AOTMissionRank rank, out string blockingMessage)
+    {
+        blockingMessage = string.Empty;
+        if (!IsConnected || instance == null || instance.networkManager == null) return true;
+
+        int reqGrade = AOTProgression.GetRequiredGrade(rank);
+        int reqLevel = AOTSkillSystem.GetRequiredLevel(rank);
+        string reqLabel = AOTProgression.GetGradeName(reqGrade) + " • LVL " + reqLevel;
+
+        AOTNetworkPlayer local = LocalPlayer != null ? LocalPlayer.GetComponent<AOTNetworkPlayer>() : null;
+        if (local != null) local.SyncLocalProgressionToServer();
+
+        foreach (NetworkClient client in instance.networkManager.ConnectedClientsList)
+        {
+            if (client.PlayerObject == null || !client.PlayerObject.TryGetComponent(out AOTNetworkPlayer player)) continue;
+            int grade = player.IsOwner ? AOTProgression.GetOverallGrade() : player.OverallGrade.Value;
+            int level = player.IsOwner ? AOTSkillSystem.Level : player.PlayerLevel.Value;
+            if (grade < reqGrade || level < reqLevel)
+            {
+                string playerName = string.IsNullOrWhiteSpace(player.DisplayName) ? "Oyuncu" : player.DisplayName;
+                blockingMessage = playerName + " bu görev için yetersiz (" + reqLabel + " gerekli)";
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static bool StartSharedMission(AOTMissionRank rank)
     {
         if (!IsConnected) return false;
         if (!IsHost)
         {
             if (instance != null) instance.status = "Only the party leader can start the mission.";
+            return true;
+        }
+
+        if (!AreAllPartyMembersEligibleForMission(rank, out string blockingMessage))
+        {
+            if (instance != null) instance.status = blockingMessage;
             return true;
         }
 

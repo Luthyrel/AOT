@@ -72,6 +72,7 @@ public class TitanPlayerController : MonoBehaviour
     private const int SwordAttackSampleCount = 24;
     private float cachedSwordAttackDuration = 0.85f;
     private float attackNormalizedTime;
+    private float attackStartNormalizedTime;
     private bool damageApplied;
     private bool swingSoundPlayed;
     private float attackStartTime;
@@ -290,10 +291,9 @@ public class TitanPlayerController : MonoBehaviour
 
         if (isAttacking && !isChargingAttack && animator != null)
         {
-            float hitWindowStart = Mathf.Clamp01(damageMoment - damageWindowHalfWidth);
-            float hitWindowEnd = Mathf.Clamp01(damageMoment + damageWindowHalfWidth);
-            if (!damageApplied && attackNormalizedTime >= hitWindowStart &&
-                attackNormalizedTime <= hitWindowEnd)
+            const float hitWindowStart = 0.5f;
+            float hitWindowEnd = Mathf.Clamp01(hitWindowStart + damageWindowHalfWidth);
+            if (!damageApplied && attackNormalizedTime >= hitWindowStart && attackNormalizedTime <= hitWindowEnd)
             {
                 damageApplied = titanCombat != null && titanCombat.Attack();
             }
@@ -918,7 +918,7 @@ public class TitanPlayerController : MonoBehaviour
             animator.SetFloat(SpeedHash, suppressGroundLocomotion ? 0f : move.magnitude);
         }
 
-        Vector3 horizontalMovement = isGroundSliding ? Vector3.zero : (move * moveSpeed * Time.deltaTime);
+        Vector3 horizontalMovement = isGroundSliding ? Vector3.zero : (move * (moveSpeed * AOTSkillSystem.GetMovementSpeedMultiplier()) * Time.deltaTime);
         Vector3 verticalMovement = Vector3.up * verticalVelocity * Time.deltaTime;
         controller.Move(horizontalMovement + verticalMovement);
     }
@@ -1019,6 +1019,8 @@ public class TitanPlayerController : MonoBehaviour
 
     bool IsAttackBlockedByBoost =>
         (odmController != null && odmController.IsDoubleTapBoosting) || spinTimer > 0f || isGroundSliding;
+    bool IsChargeBlockedByBoost =>
+        (odmController != null && odmController.IsDoubleTapBoosting) || spinTimer > 0f;
 
     void EnsureChargePoseCached()
     {
@@ -1184,7 +1186,9 @@ public class TitanPlayerController : MonoBehaviour
             float dur = Mathf.Max(0.05f, attackDuration);
             attackNormalizedTime += Time.deltaTime / dur;
 
-            float blendIn = Mathf.Clamp01((Time.time - attackStartTime) / 0.06f);
+            float blendIn = attackStartNormalizedTime > 0f
+                ? 1f
+                : Mathf.Clamp01((Time.time - attackStartTime) / 0.06f);
             float blendOut = attackNormalizedTime > 0.78f
                 ? Mathf.Clamp01((0.88f - attackNormalizedTime) / 0.10f)
                 : 1f;
@@ -1207,9 +1211,10 @@ public class TitanPlayerController : MonoBehaviour
         }
 
         float targetWeight = isChargingAttack && !isDead && !isDowned ? 1f : 0f;
-        float blendDuration = targetWeight > chargePoseWeight
+        float speedMul = AOTSkillSystem.GetAttackSpeedDurationMultiplier();
+        float blendDuration = (targetWeight > chargePoseWeight
             ? Mathf.Max(0.02f, chargeEnterTransition)
-            : Mathf.Max(0.02f, chargeCancelTransition);
+            : Mathf.Max(0.02f, chargeCancelTransition)) * speedMul;
         chargePoseWeight = Mathf.MoveTowards(chargePoseWeight, targetWeight, Time.deltaTime / blendDuration);
 
         if (chargePoseWeight <= 0.001f || !chargePoseCached || chargeUpperBones == null)
@@ -1230,7 +1235,7 @@ public class TitanPlayerController : MonoBehaviour
     {
         if (isChargingAttack)
         {
-            if (IsReloading || animator == null || IsAttackBlockedByBoost)
+            if (IsReloading || animator == null || IsChargeBlockedByBoost)
             {
                 CancelChargeAttack(false);
                 return;
@@ -1304,12 +1309,14 @@ public class TitanPlayerController : MonoBehaviour
         damageApplied = false;
         swingSoundPlayed = false;
         attackStartTime = Time.time;
-        attackNormalizedTime = Mathf.Clamp01(startNormalizedTime);
+        attackStartNormalizedTime = Mathf.Clamp01(startNormalizedTime);
+        attackNormalizedTime = attackStartNormalizedTime;
         titanCombat?.BeginSwing();
         titanCombat?.SetChargeMultiplier(chargeMultiplier);
 
         EnsureChargePoseCached();
-        attackDuration = cachedSwordAttackDuration > 0.05f ? cachedSwordAttackDuration : 0.85f;
+        float speedMul = AOTSkillSystem.GetAttackSpeedDurationMultiplier();
+        attackDuration = (cachedSwordAttackDuration > 0.05f ? cachedSwordAttackDuration : 0.85f) * speedMul;
         float remainingNormalized = Mathf.Clamp01(0.88f - attackNormalizedTime);
         attackUnlockTime = Time.time + attackDuration * remainingNormalized;
     }

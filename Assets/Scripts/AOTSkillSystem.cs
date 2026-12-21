@@ -15,11 +15,15 @@ public enum AOTSkillId
     Savior = 1,
     GasSaver = 2,
     TitanSense = 3,
+    AutoNapeLock = 4,
 
     // Active Skills
     WeakPointSense = 100,
     EmergencyBladeSwap = 101,
-    InstantRevive = 102
+    InstantRevive = 102,
+    SharpReflex = 103,
+    DeadlyStrike = 104,
+    LastGas = 105
 }
 
 public sealed class AOTSkillDefinition
@@ -44,11 +48,23 @@ public static class AOTSkillSystem
     public const int SkillResetCost = 250;
     public const float MaxAllowedCooldown = 30f;
     // TEMPORARY TEST FLAG: set to false to restore normal Level, SP and Credits progression.
-    public static bool TemporaryTestUnlimited = true;
+    public static bool TemporaryTestUnlimited = false;
 
     public const float FastReloadDurationMultiplier = 0.65f; // -35% reload time
     public const float SaviorReviveDurationMultiplier = 0.60f; // -40% revive time
     public const float GasSaverConsumptionMultiplier = 0.75f; // -25% gas consumption
+    public const float WeakPointSenseRange = 45f;
+    public const float WeakPointSenseDuration = 8f;
+    public const float WeakPointSenseDamageMultiplier = 2f;
+    public const float SharpReflexDuration = 6f;
+    public const float SharpReflexCooldown = 25f;
+    public const float SharpReflexSpeedMultiplier = 0.60f; // -40% windup & recovery time
+    public const float DeadlyStrikeCooldown = 25f;
+    public const float DeadlyStrikeDamageMultiplier = 2f;
+    public const float LastGasCooldown = 25f;
+    public const float LastGasDuration = 5f;
+    public const float LastGasRestorePercent = 0.05f;
+    public const float LastGasSpeedMultiplier = 1.15f;
 
     private const string LevelKey = "AOT_PlayerLevel";
     private const string XpKey = "AOT_PlayerXP";
@@ -122,6 +138,20 @@ public static class AOTSkillSystem
             Column = 0,
             Prerequisites = new[] { AOTSkillId.GasSaver }
         },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.AutoNapeLock,
+            Branch = AOTSkillBranch.Passive,
+            Name = "Otomatik Ense Hedefleme",
+            ShortLabel = "OTO\nENSE",
+            Description = "Titan kafasının yakınına nişan alırken kancayı otomatik olarak ense merkezine kilitler.",
+            Cost = 2,
+            CooldownSeconds = 0f,
+            DurationSeconds = 0f,
+            Tier = 4,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.TitanSense }
+        },
 
         // ACTIVE SKILLS
         new AOTSkillDefinition
@@ -130,7 +160,7 @@ public static class AOTSkillSystem
             Branch = AOTSkillBranch.Active,
             Name = "Zayıf Nokta Algısı",
             ShortLabel = "ZAYIF\nNOKTA",
-            Description = "8 saniye boyunca Titanların ense (nape) zayıf noktasını belirgin şekilde işaretler.",
+            Description = "Yakındaki Titanların ense noktasını 8 saniye işaretler; işaretli Titanlar 2 kat hasar alır.",
             Cost = 1,
             CooldownSeconds = 18f,
             DurationSeconds = 8f,
@@ -165,6 +195,48 @@ public static class AOTSkillSystem
             Tier = 2,
             Column = 0,
             Prerequisites = new[] { AOTSkillId.EmergencyBladeSwap }
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.SharpReflex,
+            Branch = AOTSkillBranch.Active,
+            Name = "Keskin Refleks",
+            ShortLabel = "KESKİN\nREFLEKS",
+            Description = "6 saniye boyunca kılıç saldırılarının hazırlık ve toparlanma süresini %40 azaltır.",
+            Cost = 2,
+            CooldownSeconds = SharpReflexCooldown,
+            DurationSeconds = SharpReflexDuration,
+            Tier = 3,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.InstantRevive }
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.DeadlyStrike,
+            Branch = AOTSkillBranch.Active,
+            Name = "Ölümcül Darbe",
+            ShortLabel = "ÖLÜMCÜL\nDARBE",
+            Description = "Bir sonraki başarılı Titan vuruşu 2 kat hasar verir; ıskalanırsa etkisi kaybolmaz.",
+            Cost = 2,
+            CooldownSeconds = DeadlyStrikeCooldown,
+            DurationSeconds = 0f,
+            Tier = 4,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.SharpReflex }
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.LastGas,
+            Branch = AOTSkillBranch.Active,
+            Name = "Son Gaz",
+            ShortLabel = "SON\nGAZ",
+            Description = "Anında gaz kapasitesinin %5'ini yeniler ve 5 saniye hareket hızını %15 artırır.",
+            Cost = 1,
+            CooldownSeconds = LastGasCooldown,
+            DurationSeconds = LastGasDuration,
+            Tier = 5,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.DeadlyStrike }
         }
     };
 
@@ -172,6 +244,9 @@ public static class AOTSkillSystem
     private static readonly Dictionary<AOTSkillId, float> CooldownRemaining = new Dictionary<AOTSkillId, float>();
 
     public static float WeakPointSenseRemaining { get; private set; }
+    public static float SharpReflexRemaining { get; private set; }
+    public static bool DeadlyStrikeReady { get; private set; }
+    public static float LastGasRemaining { get; private set; }
     public static int MissionXpEarned { get; private set; }
     public static int MissionCreditsEarned { get; private set; }
     public static int MissionLevelUps { get; private set; }
@@ -190,6 +265,9 @@ public static class AOTSkillSystem
     {
         CooldownRemaining.Clear();
         WeakPointSenseRemaining = 0f;
+        SharpReflexRemaining = 0f;
+        DeadlyStrikeReady = false;
+        LastGasRemaining = 0f;
         MissionXpEarned = 0;
         MissionCreditsEarned = 0;
         MissionLevelUps = 0;
@@ -235,6 +313,9 @@ public static class AOTSkillSystem
         MissionLevelUps = 0;
         MissionStartLevel = Level;
         WeakPointSenseRemaining = 0f;
+        SharpReflexRemaining = 0f;
+        DeadlyStrikeReady = false;
+        LastGasRemaining = 0f;
         CooldownRemaining.Clear();
     }
 
@@ -342,6 +423,9 @@ public static class AOTSkillSystem
 
         CooldownRemaining.Clear();
         WeakPointSenseRemaining = 0f;
+        SharpReflexRemaining = 0f;
+        DeadlyStrikeReady = false;
+        LastGasRemaining = 0f;
         return true;
     }
 
@@ -401,6 +485,12 @@ public static class AOTSkillSystem
         if (WeakPointSenseRemaining > 0f)
             WeakPointSenseRemaining = Mathf.Max(0f, WeakPointSenseRemaining - deltaTime);
 
+        if (SharpReflexRemaining > 0f)
+            SharpReflexRemaining = Mathf.Max(0f, SharpReflexRemaining - deltaTime);
+
+        if (LastGasRemaining > 0f)
+            LastGasRemaining = Mathf.Max(0f, LastGasRemaining - deltaTime);
+
         if (CooldownRemaining.Count == 0) return;
         var keys = new List<AOTSkillId>(CooldownRemaining.Keys);
         for (int i = 0; i < keys.Count; i++)
@@ -433,6 +523,33 @@ public static class AOTSkillSystem
         StartCooldown(AOTSkillId.WeakPointSense);
     }
 
+    public static void ActivateSharpReflex()
+    {
+        AOTSkillDefinition def = GetDefinition(AOTSkillId.SharpReflex);
+        SharpReflexRemaining = def != null ? def.DurationSeconds : SharpReflexDuration;
+        StartCooldown(AOTSkillId.SharpReflex);
+    }
+
+    public static void ActivateDeadlyStrike()
+    {
+        DeadlyStrikeReady = true;
+        StartCooldown(AOTSkillId.DeadlyStrike);
+    }
+
+    public static bool ConsumeDeadlyStrike()
+    {
+        if (!DeadlyStrikeReady) return false;
+        DeadlyStrikeReady = false;
+        return true;
+    }
+
+    public static void ActivateLastGas()
+    {
+        AOTSkillDefinition def = GetDefinition(AOTSkillId.LastGas);
+        LastGasRemaining = def != null ? def.DurationSeconds : LastGasDuration;
+        StartCooldown(AOTSkillId.LastGas);
+    }
+
     // Passive effect getters used directly by existing gameplay scripts
     public static float GetReloadDurationMultiplier() =>
         IsUnlocked(AOTSkillId.FastReload) ? FastReloadDurationMultiplier : 1f;
@@ -443,6 +560,13 @@ public static class AOTSkillSystem
     public static float GetGasConsumptionMultiplier() =>
         IsUnlocked(AOTSkillId.GasSaver) ? GasSaverConsumptionMultiplier : 1f;
 
+    public static float GetAttackSpeedDurationMultiplier() =>
+        SharpReflexRemaining > 0f ? SharpReflexSpeedMultiplier : 1f;
+
+    public static float GetMovementSpeedMultiplier() =>
+        LastGasRemaining > 0f ? LastGasSpeedMultiplier : 1f;
+
     public static bool HasTitanSense => IsUnlocked(AOTSkillId.TitanSense);
     public static bool HasSavior => IsUnlocked(AOTSkillId.Savior);
+    public static bool HasAutoNapeLock => IsUnlocked(AOTSkillId.AutoNapeLock);
 }

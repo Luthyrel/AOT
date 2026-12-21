@@ -50,6 +50,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
     float skillTreeFeedbackUntil;
     float skillTreeScrollY;
     AOTSkillId selectedSkillId = AOTSkillId.FastReload;
+    AOTSkillId? hoveredSkillId;
     Texture2D nodeCircleFillTex, nodeCircleRingTex, nodeDiamondFillTex, nodeDiamondRingTex;
 
     static readonly AOTMissionRank[] Ranks = {
@@ -159,7 +160,11 @@ public sealed class AOTGameRuntime : MonoBehaviour
             player.gameObject.AddComponent<AOTSkillEffects>();
 
         ConfigureTitans(scene.name);
-        if (scene.name == "ShiganshinaDistrict") AOTSupplyStation.EnsureInScene();
+        if (scene.name == "ShiganshinaDistrict")
+        {
+            AOTSupplyStation.EnsureInScene();
+            EnsureMapBoundaryBarriers();
+        }
         AOTAudioSettings.Apply();
         SetupAmbience(false);
         SetMusicForMenu(false);
@@ -181,6 +186,76 @@ public sealed class AOTGameRuntime : MonoBehaviour
         ambienceSource.spatialBlend = 0f;
         ambienceSource.volume = 0.1f * AOTAudioSettings.Effects;
         ambienceSource.Play();
+    }
+
+    static void EnsureMapBoundaryBarriers()
+    {
+        if (GameObject.Find("AOT_MapBoundaryBarriers") != null) return;
+
+        Bounds mapBounds = new Bounds(Vector3.zero, new Vector3(520f, 10f, 520f));
+        bool foundBounds = false;
+
+        GameObject rootGround = GameObject.Find("root ground");
+        if (rootGround != null)
+        {
+            Collider[] cols = rootGround.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < cols.Length; i++)
+            {
+                if (cols[i] == null) continue;
+                if (!foundBounds) { mapBounds = cols[i].bounds; foundBounds = true; }
+                else mapBounds.Encapsulate(cols[i].bounds);
+            }
+            if (!foundBounds)
+            {
+                Renderer[] rends = rootGround.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < rends.Length; i++)
+                {
+                    if (rends[i] == null) continue;
+                    if (!foundBounds) { mapBounds = rends[i].bounds; foundBounds = true; }
+                    else mapBounds.Encapsulate(rends[i].bounds);
+                }
+            }
+        }
+
+        if (!foundBounds)
+            mapBounds = new Bounds(Vector3.zero, new Vector3(520f, 10f, 520f));
+
+        int layer = LayerMask.NameToLayer("Ignore Raycast");
+        if (layer < 0) layer = 2;
+
+        const float thickness = 10f;
+        const float height = 420f;
+        const float inset = 1f;
+        float centerY = mapBounds.max.y + 180f; // -30m below ground to +390m above
+        float spanX = Mathf.Max(20f, mapBounds.size.x + thickness * 2f);
+        float spanZ = Mathf.Max(20f, mapBounds.size.z + thickness * 2f);
+
+        GameObject root = new GameObject("AOT_MapBoundaryBarriers");
+        root.layer = layer;
+
+        CreateBarrierWall(root.transform, "Barrier_North", layer,
+            new Vector3(mapBounds.center.x, centerY, mapBounds.max.z - inset + thickness * 0.5f),
+            new Vector3(spanX, height, thickness));
+        CreateBarrierWall(root.transform, "Barrier_South", layer,
+            new Vector3(mapBounds.center.x, centerY, mapBounds.min.z + inset - thickness * 0.5f),
+            new Vector3(spanX, height, thickness));
+        CreateBarrierWall(root.transform, "Barrier_East", layer,
+            new Vector3(mapBounds.max.x - inset + thickness * 0.5f, centerY, mapBounds.center.z),
+            new Vector3(thickness, height, spanZ));
+        CreateBarrierWall(root.transform, "Barrier_West", layer,
+            new Vector3(mapBounds.min.x + inset - thickness * 0.5f, centerY, mapBounds.center.z),
+            new Vector3(thickness, height, spanZ));
+    }
+
+    static void CreateBarrierWall(Transform parent, string wallName, int layer, Vector3 worldPos, Vector3 size)
+    {
+        GameObject wall = new GameObject(wallName);
+        wall.transform.SetParent(parent, false);
+        wall.transform.position = worldPos;
+        wall.layer = layer;
+        BoxCollider col = wall.AddComponent<BoxCollider>();
+        col.isTrigger = false;
+        col.size = size;
     }
 
     void SetupMusic()
@@ -642,10 +717,22 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(rx + 24f * scale, y + 193f * scale, 430f * scale, 36f * scale), "RESUPPLY  /  " + AOTProgression.GetSupplyCount(selectedRank), bodyStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 234f * scale, 450f * scale, 54f * scale),
             "GEREKLİ  /  " + AOTProgression.GetGradeName(AOTProgression.GetRequiredGrade(selectedRank)) + "  •  LVL " + AOTSkillSystem.GetRequiredLevel(selectedRank), mutedStyle);
-        AOTMultiplayer.DrawMissionPartyHint(scale,
-            new Rect(rx, y + 275f * scale, Screen.width * 0.34f, 34f * scale));
-        bool canDeploy = AOTProgression.IsMissionUnlocked(selectedRank) &&
-                         (!AOTMultiplayer.IsConnected || AOTMultiplayer.IsHost);
+        string partyBlockMessage = string.Empty;
+        bool partyEligible = !AOTMultiplayer.IsConnected ||
+                             (AOTMultiplayer.IsHost && AOTMultiplayer.AreAllPartyMembersEligibleForMission(selectedRank, out partyBlockMessage));
+        if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost && !partyEligible)
+        {
+            Color prevColor = GUI.color;
+            GUI.color = new Color(1f, 0.45f, 0.40f, 1f);
+            GUI.Label(new Rect(rx, y + 275f * scale, Screen.width * 0.34f, 34f * scale), partyBlockMessage, mutedStyle);
+            GUI.color = prevColor;
+        }
+        else
+        {
+            AOTMultiplayer.DrawMissionPartyHint(scale,
+                new Rect(rx, y + 275f * scale, Screen.width * 0.34f, 34f * scale));
+        }
+        bool canDeploy = AOTProgression.IsMissionUnlocked(selectedRank) && partyEligible;
         if (MenuButton(AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost ? "WAIT FOR LEADER" : "DEPLOY",
             new Rect(rx, y + 320f * scale, 250f * scale, 56f * scale), true, scale, canDeploy))
             StartMission();
@@ -746,7 +833,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         // --- WIDE DUAL-COLUMN VERTICAL SCROLLABLE SKILL TREE (BOTH PASSIVE & ACTIVE STRAIGHT DOWN) ---
         float detailBarH = 92f * scale;
         Rect viewport = new Rect(treeX, topY, treeW, contentH - detailBarH - 10f * scale);
-        float canvasH = 1040f * scale;
+        float canvasH = 1580f * scale;
         float maxScroll = Mathf.Max(0f, canvasH - viewport.height);
 
         // Mouse wheel scrolls ONLY inside the Skill Tree viewport when no modal is open.
@@ -767,6 +854,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.DrawTexture(new Rect(viewport.x, viewport.yMax - fb, viewport.width, fb), Texture2D.whiteTexture);
         GUI.color = Color.white;
 
+        hoveredSkillId = null;
         // BeginScrollView clips both nodes AND lines cleanly — zero overflow outside viewport!
         Vector2 scrollVec = new Vector2(0f, skillTreeScrollY);
         scrollVec = GUI.BeginScrollView(viewport, scrollVec, new Rect(0f, 0f, treeW - 18f * scale, canvasH), false, false, GUIStyle.none, GUIStyle.none);
@@ -793,28 +881,40 @@ public sealed class AOTGameRuntime : MonoBehaviour
         Vector2 pFastReload = new Vector2(passiveX, 140f * scale);
         Vector2 pSavior = new Vector2(passiveX, 360f * scale);
         Vector2 pGasSaver = new Vector2(passiveX, 580f * scale);
-        Vector2 pTitanSense = new Vector2(passiveX, 825f * scale);
+        Vector2 pTitanSense = new Vector2(passiveX, 815f * scale);
+        Vector2 pAutoNape = new Vector2(passiveX, 1055f * scale);
 
         DrawStraightVerticalLine(passiveX, pFastReload.y, pSavior.y, AOTSkillSystem.IsUnlocked(AOTSkillId.FastReload), scale);
         DrawStraightVerticalLine(passiveX, pSavior.y, pGasSaver.y, AOTSkillSystem.IsUnlocked(AOTSkillId.Savior), scale);
         DrawStraightVerticalLine(passiveX, pGasSaver.y, pTitanSense.y, AOTSkillSystem.IsUnlocked(AOTSkillId.GasSaver), scale);
+        DrawStraightVerticalLine(passiveX, pTitanSense.y, pAutoNape.y, AOTSkillSystem.IsUnlocked(AOTSkillId.TitanSense), scale);
 
         DrawAOTRSkillNode(AOTSkillId.FastReload, pFastReload, 108f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.Savior, pSavior, 108f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.GasSaver, pGasSaver, 108f * scale, false, scale, interactive);
-        DrawAOTRSkillNode(AOTSkillId.TitanSense, pTitanSense, 146f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.TitanSense, pTitanSense, 134f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.AutoNapeLock, pAutoNape, 134f * scale, false, scale, interactive);
 
         // Active Skills — straight vertical line downward
         Vector2 aWeakPoint = new Vector2(activeX, 140f * scale);
         Vector2 aBladeSwap = new Vector2(activeX, 395f * scale);
         Vector2 aInstantRevive = new Vector2(activeX, 665f * scale);
+        Vector2 aSharpReflex = new Vector2(activeX, 940f * scale);
+        Vector2 aDeadlyStrike = new Vector2(activeX, 1190f * scale);
+        Vector2 aLastGas = new Vector2(activeX, 1420f * scale);
 
         DrawStraightVerticalLine(activeX, aWeakPoint.y, aBladeSwap.y, AOTSkillSystem.IsUnlocked(AOTSkillId.WeakPointSense), scale);
         DrawStraightVerticalLine(activeX, aBladeSwap.y, aInstantRevive.y, AOTSkillSystem.IsUnlocked(AOTSkillId.EmergencyBladeSwap), scale);
+        DrawStraightVerticalLine(activeX, aInstantRevive.y, aSharpReflex.y, AOTSkillSystem.IsUnlocked(AOTSkillId.InstantRevive), scale);
+        DrawStraightVerticalLine(activeX, aSharpReflex.y, aDeadlyStrike.y, AOTSkillSystem.IsUnlocked(AOTSkillId.SharpReflex), scale);
+        DrawStraightVerticalLine(activeX, aDeadlyStrike.y, aLastGas.y, AOTSkillSystem.IsUnlocked(AOTSkillId.DeadlyStrike), scale);
 
         DrawAOTRSkillNode(AOTSkillId.WeakPointSense, aWeakPoint, 118f * scale, true, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.EmergencyBladeSwap, aBladeSwap, 118f * scale, true, scale, interactive);
-        DrawAOTRSkillNode(AOTSkillId.InstantRevive, aInstantRevive, 142f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.InstantRevive, aInstantRevive, 132f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.SharpReflex, aSharpReflex, 142f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.DeadlyStrike, aDeadlyStrike, 136f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.LastGas, aLastGas, 130f * scale, true, scale, interactive);
 
         GUIStyle endNote = new GUIStyle(mutedStyle) { alignment = TextAnchor.MiddleCenter };
         GUI.Label(new Rect(0f, canvasH - 65f * scale, innerW, 24f * scale), "•  SCOUT REGIMENT MASTERY  •", endNote);
@@ -915,7 +1015,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void DrawSelectedSkillBottomBar(Rect rect, float scale, bool interactive)
     {
-        AOTSkillDefinition def = AOTSkillSystem.GetDefinition(selectedSkillId);
+        AOTSkillDefinition def = AOTSkillSystem.GetDefinition(hoveredSkillId ?? selectedSkillId);
         if (def == null) return;
 
         bool unlocked = AOTSkillSystem.IsUnlocked(def.Id);
@@ -927,8 +1027,13 @@ public sealed class AOTGameRuntime : MonoBehaviour
         float textW = rect.width - btnW - pad * 3f;
 
         string header = def.Name + "   (" + def.Cost + " SP)";
-        if (def.Branch == AOTSkillBranch.Active && def.CooldownSeconds > 0f)
-            header += "   •   CD " + Mathf.RoundToInt(def.CooldownSeconds) + "s";
+        if (def.Branch == AOTSkillBranch.Active)
+        {
+            if (def.CooldownSeconds > 0f)
+                header += "   •   Bekleme: " + Mathf.RoundToInt(def.CooldownSeconds) + " sn";
+            if (def.DurationSeconds > 0f)
+                header += "   •   Süre: " + Mathf.RoundToInt(def.DurationSeconds) + " sn";
+        }
 
         GUI.Label(new Rect(rect.x + pad, rect.y + 10f * scale, textW, 26f * scale), header, headingStyle);
         GUI.Label(new Rect(rect.x + pad, rect.y + 38f * scale, textW, 44f * scale), def.Description, bodyStyle);
@@ -988,6 +1093,8 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
         Rect nodeRect = new Rect(center.x - size * 0.5f, center.y - size * 0.5f, size, size);
         bool hovered = interactive && nodeRect.Contains(Event.current.mousePosition);
+        if (hovered)
+            hoveredSkillId = id;
 
         // Selection / hover outer halo
         if (isSelected || hovered)
@@ -1097,12 +1204,12 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
         if (def.Branch == AOTSkillBranch.Active && def.CooldownSeconds > 0f)
         {
-            GUI.Label(new Rect(rect.x + pad, y, innerW, 24f * scale), "COOLDOWN  /  " + Mathf.RoundToInt(def.CooldownSeconds) + "s", mutedStyle);
+            GUI.Label(new Rect(rect.x + pad, y, innerW, 24f * scale), "BEKLEME  /  " + Mathf.RoundToInt(def.CooldownSeconds) + " sn", mutedStyle);
             y += 24f * scale;
         }
-        if (def.DurationSeconds > 0f)
+        if (def.Branch == AOTSkillBranch.Active && def.DurationSeconds > 0f)
         {
-            GUI.Label(new Rect(rect.x + pad, y, innerW, 24f * scale), "SÜRE  /  " + Mathf.RoundToInt(def.DurationSeconds) + "s", mutedStyle);
+            GUI.Label(new Rect(rect.x + pad, y, innerW, 24f * scale), "SÜRE  /  " + Mathf.RoundToInt(def.DurationSeconds) + " sn", mutedStyle);
             y += 24f * scale;
         }
 
@@ -1288,7 +1395,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             GUI.Label(new Rect(x + 32f * scale, y + (25f + i * 55f) * scale, 340f * scale, 35f * scale), labels[i], bodyStyle);
             GUI.Label(new Rect(x + Screen.width * 0.38f, y + (25f + i * 55f) * scale, 220f * scale, 35f * scale), values[i], headingStyle);
         }
-        if (MenuButton("BACK", new Rect(x, y + 345f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+        if (MenuButton("BACK", new Rect(x + 32f * scale, y + 345f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
     }
 
     void DrawProfile(float scale)
@@ -1307,7 +1414,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             "GEAR CLASS  /  " + AOTProgression.OverallGradeName + "   •   CREDITS  /  " + AOTProgression.Currency, bodyStyle);
         GUI.Label(new Rect(x + 35f * scale, y + 211f * scale, 650f * scale, 60f * scale),
             "The four equipment attributes share one grade ladder. Overall rank follows the lowest attribute.", mutedStyle);
-        if (MenuButton("BACK", new Rect(x, y + 320f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+        if (MenuButton("BACK", new Rect(x + 35f * scale, y + 320f * scale, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
     }
 
     void DrawResults(float scale)
@@ -1622,6 +1729,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
     void StartMission()
     {
         if (!AOTProgression.IsMissionUnlocked(selectedRank)) return;
+        if (AOTMultiplayer.IsConnected && !AOTMultiplayer.AreAllPartyMembersEligibleForMission(selectedRank, out _)) return;
         if (AOTMultiplayer.StartSharedMission(selectedRank))
         {
             missionPresenceStartUnix = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds();

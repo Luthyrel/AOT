@@ -9,6 +9,7 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
 
     public readonly NetworkVariable<int> MaxHealth = new();
     public readonly NetworkVariable<float> Health = new();
+    public readonly NetworkVariable<double> WeakPointMarkExpiresAt = new(0.0);
     readonly NetworkVariable<int> animatorState = new();
 
     Animator titanAnimator;
@@ -36,6 +37,7 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         if (titanHealth != null)
         {
             titanHealth.SetNetworkAuthority(true);
+            titanHealth.SetNetworkWeakPointMarkExpiry(WeakPointMarkExpiresAt.Value);
             if (!IsServer)
             {
                 titanHealth.SetNetworkMaximumHealth(MaxHealth.Value);
@@ -43,6 +45,7 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
             }
             MaxHealth.OnValueChanged += OnMaxHealthChanged;
             Health.OnValueChanged += OnHealthChanged;
+            WeakPointMarkExpiresAt.OnValueChanged += OnWeakPointMarkChanged;
         }
         if (titanAi != null) titanAi.SetNetworkAuthority(IsServer);
     }
@@ -51,6 +54,7 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
     {
         MaxHealth.OnValueChanged -= OnMaxHealthChanged;
         Health.OnValueChanged -= OnHealthChanged;
+        WeakPointMarkExpiresAt.OnValueChanged -= OnWeakPointMarkChanged;
         TitanODMController[] controllers = FindObjectsByType<TitanODMController>();
         foreach (TitanODMController controller in controllers)
             if (controller != null) controller.ReleaseHooksOnTarget(transform);
@@ -88,37 +92,61 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         titanHealth.SetReplicatedHealth(Health.Value);
     }
 
+    void OnWeakPointMarkChanged(double oldValue, double newValue)
+    {
+        if (titanHealth != null)
+            titanHealth.SetNetworkWeakPointMarkExpiry(newValue);
+    }
+
+    public void ApplyWeakPointMarkOnServer(float duration)
+    {
+        if (!IsServer || titanHealth == null || titanHealth.IsDead || duration <= 0f) return;
+        double now = NetworkManager != null ? NetworkManager.ServerTime.Time : Time.timeAsDouble;
+        double candidate = now + duration;
+        if (candidate > WeakPointMarkExpiresAt.Value)
+        {
+            WeakPointMarkExpiresAt.Value = candidate;
+            titanHealth.SetNetworkWeakPointMarkExpiry(candidate);
+        }
+    }
+
     public void RequestDamage(float damage)
     {
         Vector3 fallbackPoint = titanHealth != null ? titanHealth.NapeWorldPosition : transform.position;
         RequestDamage(damage, fallbackPoint, -transform.forward);
     }
 
-    public void RequestDamage(float damage, Vector3 hitPoint, Vector3 hitNormal)
+    public void RequestDamage(float damage, Vector3 hitPoint, Vector3 hitNormal, bool requestDeadlyStrike = false)
     {
         if (damage <= 0f) return;
-        if (IsServer) ApplyDamageOnServer(damage, NetworkManager.ServerClientId, hitPoint, hitNormal);
-        else RequestDamageServerRpc(damage, hitPoint, hitNormal);
+        if (IsServer) ApplyDamageOnServer(damage, NetworkManager.ServerClientId, hitPoint, hitNormal, requestDeadlyStrike);
+        else RequestDamageServerRpc(damage, hitPoint, hitNormal, requestDeadlyStrike);
     }
 
     // Titan NetworkObjects are server-owned. Join clients may request damage
     // after their local blade/nape test; ownership must not block that request.
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-    void RequestDamageServerRpc(float damage, Vector3 hitPoint, Vector3 hitNormal, RpcParams rpcParams = default)
+    void RequestDamageServerRpc(float damage, Vector3 hitPoint, Vector3 hitNormal, bool requestDeadlyStrike = false, RpcParams rpcParams = default)
     {
         // Friend-group co-op only: clamp requests and require the source to be near the Titan.
         ulong clientId = rpcParams.Receive.SenderClientId;
         if (!NetworkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) ||
             client.PlayerObject == null || Vector3.Distance(client.PlayerObject.transform.position, transform.position) > 9f)
             return;
-        ApplyDamageOnServer(damage, clientId, hitPoint, hitNormal);
+        ApplyDamageOnServer(damage, clientId, hitPoint, hitNormal, requestDeadlyStrike);
     }
 
-    void ApplyDamageOnServer(float damage, ulong attackerId, Vector3 hitPoint, Vector3 hitNormal)
+    void ApplyDamageOnServer(float damage, ulong attackerId, Vector3 hitPoint, Vector3 hitNormal, bool requestDeadlyStrike = false)
     {
         if (!IsServer || titanHealth == null || titanHealth.IsDead) return;
+        bool deadlyApplied = false;
+        if (requestDeadlyStrike && NetworkManager != null && NetworkManager.ConnectedClients.TryGetValue(attackerId, out NetworkClient attackerClient) && attackerClient.PlayerObject != null)
+        {
+            AOTNetworkPlayer attacker = attackerClient.PlayerObject.GetComponent<AOTNetworkPlayer>();
+            deadlyApplied = attacker != null && attacker.TryConsumeDeadlyStrikeOnServer();
+        }
         lastDamagerClientId = attackerId;
-        titanHealth.ApplyNetworkDamage(Mathf.Clamp(damage, 0f, 10000f));
+        titanHealth.ApplyNetworkDamage(Mathf.Clamp(damage, 0f, 10000f), deadlyApplied);
         Health.Value = titanHealth.CurrentHealth;
         PlayHitEffectClientRpc(hitPoint, hitNormal);
         if (titanHealth.IsDead) HandleDeathOnServer();

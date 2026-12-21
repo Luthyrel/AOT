@@ -37,9 +37,26 @@ public class TitanHealth : MonoBehaviour
     private Vector3 initialNeckLocalPosition;
     private bool hasNapeAnchor;
     private bool networkManaged;
+    private double localWeakPointMarkExpiresAt;
+    private bool useNetworkWeakPointMark;
+    private double networkWeakPointMarkExpiresAt;
 
     public int CurrentHealth => Mathf.CeilToInt(currentHealth);
     public bool IsDead => deathHandled || currentHealth <= 0;
+    public bool IsWeakPointMarked
+    {
+        get
+        {
+            if (IsDead) return false;
+            if (useNetworkWeakPointMark)
+            {
+                var nm = Unity.Netcode.NetworkManager.Singleton;
+                return nm != null && nm.ServerTime.Time < networkWeakPointMarkExpiresAt;
+            }
+            return Time.timeAsDouble < localWeakPointMarkExpiresAt;
+        }
+    }
+    public float WeakPointDamageMultiplier => IsWeakPointMarked ? AOTSkillSystem.WeakPointSenseDamageMultiplier : 1f;
     public Vector3 NapeHeadwardDirection
     {
         get
@@ -188,16 +205,16 @@ public class TitanHealth : MonoBehaviour
 
     public void TakeDamage(float damage) => TakeDamage(damage, NapeWorldPosition, -transform.forward);
 
-    public void TakeDamage(float damage, Vector3 hitPoint, Vector3 hitNormal)
+    public void TakeDamage(float damage, Vector3 hitPoint, Vector3 hitNormal, bool deadlyStrike = false)
     {
         AOTNetworkTitan networkTitan = GetComponent<AOTNetworkTitan>();
         if (networkManaged && networkTitan != null && networkTitan.IsSpawned)
         {
-            networkTitan.RequestDamage(damage, hitPoint, hitNormal);
+            networkTitan.RequestDamage(damage, hitPoint, hitNormal, deadlyStrike);
             return;
         }
 
-        ApplyDamage(damage, false, hitPoint, hitNormal);
+        ApplyDamage(damage, false, hitPoint, hitNormal, deadlyStrike);
     }
 
     public void SetNetworkAuthority(bool enabled)
@@ -219,9 +236,23 @@ public class TitanHealth : MonoBehaviour
         UpdateHealthBar();
     }
 
-    public void ApplyNetworkDamage(float damage)
+    public void ApplyWeakPointMarkLocal(float duration)
     {
-        ApplyDamage(damage, true, NapeWorldPosition, -transform.forward);
+        if (IsDead || duration <= 0f) return;
+        double candidate = Time.timeAsDouble + duration;
+        if (candidate > localWeakPointMarkExpiresAt)
+            localWeakPointMarkExpiresAt = candidate;
+    }
+
+    public void SetNetworkWeakPointMarkExpiry(double serverExpiryTime)
+    {
+        useNetworkWeakPointMark = true;
+        networkWeakPointMarkExpiresAt = serverExpiryTime;
+    }
+
+    public void ApplyNetworkDamage(float damage, bool deadlyStrike = false)
+    {
+        ApplyDamage(damage, true, NapeWorldPosition, -transform.forward, deadlyStrike);
     }
 
     public void PlayLocalHitEffect(Vector3 hitPoint, Vector3 hitNormal)
@@ -229,12 +260,17 @@ public class TitanHealth : MonoBehaviour
         AOTTitanHitEffectPool.Spawn(hitPoint, hitNormal);
     }
 
-    void ApplyDamage(float damage, bool networkDamage, Vector3 hitPoint, Vector3 hitNormal)
+    void ApplyDamage(float damage, bool networkDamage, Vector3 hitPoint, Vector3 hitNormal, bool deadlyStrike = false)
     {
         if (currentHealth <= 0 || damage <= 0)
             return;
 
-        currentHealth = Mathf.Max(0f, currentHealth - damage);
+        // Apply the strongest active skill bonus once without multiplying them together.
+        float skillMultiplier = deadlyStrike
+            ? Mathf.Max(WeakPointDamageMultiplier, AOTSkillSystem.DeadlyStrikeDamageMultiplier)
+            : WeakPointDamageMultiplier;
+        float finalDamage = damage * skillMultiplier;
+        currentHealth = Mathf.Max(0f, currentHealth - finalDamage);
         if (!networkDamage)
             PlayLocalHitEffect(hitPoint, hitNormal);
 
@@ -243,6 +279,8 @@ public class TitanHealth : MonoBehaviour
         if (currentHealth <= 0)
         {
             deathHandled = true;
+            localWeakPointMarkExpiresAt = 0.0;
+            networkWeakPointMarkExpiresAt = 0.0;
             if (networkDamage) return;
             AOTProgression.RecordTitanKilled();
 

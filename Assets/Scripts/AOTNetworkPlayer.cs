@@ -25,6 +25,8 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     public readonly NetworkVariable<ulong> ReviverClientId = new(NoReviver);
     public readonly NetworkVariable<bool> IsReviving = new();
     public readonly NetworkVariable<bool> HasSaviorPassive = new();
+    public readonly NetworkVariable<int> OverallGrade = new(0);
+    public readonly NetworkVariable<int> PlayerLevel = new(1);
 
     readonly NetworkVariable<int> animatorState = new();
     readonly NetworkVariable<float> animatorSpeed = new();
@@ -64,6 +66,11 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     bool holdingLocalRevive;
     AOTNetworkPlayer nearbyDownedTeammate;
     float serverInstantReviveReadyAt;
+    double serverWeakPointSenseReadyAt;
+    bool serverDeadlyStrikeReady;
+    double serverDeadlyStrikeReadyAt;
+    double serverLastGasReadyAt;
+    public readonly NetworkVariable<double> LastGasExpiresAt = new(0.0);
 
     public string DisplayName => Nickname.Value.ToString();
 
@@ -84,6 +91,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             HideScenePlayerCopies();
             SetLocalNicknameServerRpc(GetLocalNickname());
             SetSaviorPassiveServerRpc(AOTSkillSystem.HasSavior);
+            SyncLocalProgressionToServer();
         }
         else
         {
@@ -322,6 +330,22 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         HasSaviorPassive.Value = hasSavior;
     }
 
+    public void SyncLocalProgressionToServer()
+    {
+        if (!IsOwner || !IsSpawned) return;
+        int grade = AOTProgression.GetOverallGrade();
+        int level = AOTSkillSystem.Level;
+        if (OverallGrade.Value == grade && PlayerLevel.Value == level) return;
+        SetProgressionServerRpc(grade, level);
+    }
+
+    [ServerRpc]
+    void SetProgressionServerRpc(int grade, int level)
+    {
+        OverallGrade.Value = Mathf.Max(0, grade);
+        PlayerLevel.Value = Mathf.Max(1, level);
+    }
+
     [ServerRpc]
     void SendVisualStateServerRpc(int state, float speed, float horizontal, float vertical,
         bool flying, bool sliding, float lateral, int spinCount, int spinDir,
@@ -444,6 +468,95 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         float cd = def != null ? def.CooldownSeconds : 25f;
         reviver.serverInstantReviveReadyAt = Time.time + cd;
         CompleteReviveOnServer(reviver);
+    }
+
+    public void ActivateWeakPointSense()
+    {
+        if (!IsOwner || !IsSpawned || Downed.Value || Dead.Value) return;
+        if (IsServer) ApplyWeakPointSenseOnServer();
+        else RequestWeakPointSenseServerRpc();
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void RequestWeakPointSenseServerRpc()
+    {
+        ApplyWeakPointSenseOnServer();
+    }
+
+    void ApplyWeakPointSenseOnServer()
+    {
+        if (!IsServer || Downed.Value || Dead.Value) return;
+        double now = NetworkManager != null ? NetworkManager.ServerTime.Time : Time.timeAsDouble;
+        if (now < serverWeakPointSenseReadyAt) return;
+
+        AOTSkillDefinition def = AOTSkillSystem.GetDefinition(AOTSkillId.WeakPointSense);
+        float cd = def != null ? def.CooldownSeconds : 18f;
+        serverWeakPointSenseReadyAt = now + Mathf.Max(1f, cd - 0.5f);
+
+        float rangeSqr = AOTSkillSystem.WeakPointSenseRange * AOTSkillSystem.WeakPointSenseRange;
+        Vector3 origin = transform.position;
+        AOTNetworkTitan[] titans = FindObjectsByType<AOTNetworkTitan>();
+        for (int i = 0; i < titans.Length; i++)
+        {
+            AOTNetworkTitan netTitan = titans[i];
+            if (netTitan == null || !netTitan.IsSpawned || netTitan.titanHealth == null || netTitan.titanHealth.IsDead)
+                continue;
+            if ((netTitan.transform.position - origin).sqrMagnitude <= rangeSqr)
+                netTitan.ApplyWeakPointMarkOnServer(AOTSkillSystem.WeakPointSenseDuration);
+        }
+    }
+
+    public void ActivateDeadlyStrike()
+    {
+        if (!IsOwner || !IsSpawned || Downed.Value || Dead.Value) return;
+        if (IsServer) ApplyDeadlyStrikeOnServer();
+        else RequestDeadlyStrikeServerRpc();
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void RequestDeadlyStrikeServerRpc()
+    {
+        ApplyDeadlyStrikeOnServer();
+    }
+
+    void ApplyDeadlyStrikeOnServer()
+    {
+        if (!IsServer || Downed.Value || Dead.Value) return;
+        double now = NetworkManager != null ? NetworkManager.ServerTime.Time : Time.timeAsDouble;
+        if (now < serverDeadlyStrikeReadyAt) return;
+
+        serverDeadlyStrikeReadyAt = now + Mathf.Max(1f, AOTSkillSystem.DeadlyStrikeCooldown - 0.5f);
+        serverDeadlyStrikeReady = true;
+    }
+
+    public bool TryConsumeDeadlyStrikeOnServer()
+    {
+        if (!IsServer || !serverDeadlyStrikeReady) return false;
+        serverDeadlyStrikeReady = false;
+        return true;
+    }
+
+    public void ActivateLastGas()
+    {
+        if (!IsOwner || !IsSpawned || Downed.Value || Dead.Value) return;
+        if (IsServer) ApplyLastGasOnServer();
+        else RequestLastGasServerRpc();
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void RequestLastGasServerRpc()
+    {
+        ApplyLastGasOnServer();
+    }
+
+    void ApplyLastGasOnServer()
+    {
+        if (!IsServer || Downed.Value || Dead.Value) return;
+        double now = NetworkManager != null ? NetworkManager.ServerTime.Time : Time.timeAsDouble;
+        if (now < serverLastGasReadyAt) return;
+
+        serverLastGasReadyAt = now + Mathf.Max(1f, AOTSkillSystem.LastGasCooldown - 0.5f);
+        LastGasExpiresAt.Value = now + AOTSkillSystem.LastGasDuration;
     }
 
     void CancelActiveReviveOnServer()

@@ -215,8 +215,13 @@ public class TitanCombat : MonoBehaviour
         if (napeTarget == null) return false;
 
         float damage = AOTProgression.GetTitanNapeDamage(napeDamage) * napeDamageScale * chargeDamageMultiplier;
-        int appliedDamage = Mathf.CeilToInt(Mathf.Min(damage, napeTarget.CurrentHealth));
-        napeTarget.TakeDamage(damage, napeHitPoint, napeHitNormal);
+        bool useDeadlyStrike = AOTSkillSystem.ConsumeDeadlyStrike();
+        float effectiveSkillMultiplier = useDeadlyStrike
+            ? Mathf.Max(napeTarget.WeakPointDamageMultiplier, AOTSkillSystem.DeadlyStrikeDamageMultiplier)
+            : napeTarget.WeakPointDamageMultiplier;
+        // Local stat tracks effective damage; actual HP multiplier is applied once inside TitanHealth.ApplyDamage.
+        int appliedDamage = Mathf.CeilToInt(Mathf.Min(damage * effectiveSkillMultiplier, napeTarget.CurrentHealth));
+        napeTarget.TakeDamage(damage, napeHitPoint, napeHitNormal, useDeadlyStrike);
         AOTProgression.RecordOdmDamage(appliedDamage);
         damageAppliedThisSwing = true;
         PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);

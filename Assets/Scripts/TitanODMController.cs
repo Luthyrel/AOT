@@ -103,6 +103,7 @@ public class TitanODMController : MonoBehaviour
     private Vector3 forwardBoostDirection;
     private float forwardBoostDistanceTravelled;
     private float forwardBoostPreviousProgress;
+    private bool forwardBoostUsesCameraDirection;
 
     private float sideJumpTimer;
     private float sideJumpCooldownTimer;
@@ -122,10 +123,17 @@ public class TitanODMController : MonoBehaviour
     private Vector3 rightMarkerWorldPos;
     private Texture2D crosshairTexture;
     private readonly RaycastHit[] hookQueryHits = new RaycastHit[48];
+    [Header("Auto Nape Lock & Indicators")]
+    private const float EffectiveHookIndicatorOffset = 17f;
+    [Range(0.03f, 0.2f)] public float autoNapeLockViewportRadius = 0.085f;
     private bool leftHookAvailable;
     private bool rightHookAvailable;
     private float rightHookTargetDistance;
     private float nextHookQueryTime;
+    private bool hasPreviewHookTarget;
+    private Vector3 previewHookWorldPos;
+    private bool previewHookIsAutoNape;
+    private TitanHealth previewHookTitan;
     private AudioSource odmAudioSource;
     private AudioSource gasFlowAudioSource;
     private AudioSource boostAudioSource;
@@ -340,11 +348,27 @@ public class TitanODMController : MonoBehaviour
         float size = Mathf.Clamp(Screen.height * 0.014f, 9f, 16f);
         float half = size * 0.5f;
         float t = Mathf.Clamp(size * 0.16f, 1.5f, 2.5f);
+        float gap = size * 0.14f;
+        float seg = (size - gap) * 0.5f;
 
-        GUI.DrawTexture(new Rect(sx - half, sy - half, size, t), crosshairTexture);
-        GUI.DrawTexture(new Rect(sx - half, sy + half - t, size, t), crosshairTexture);
-        GUI.DrawTexture(new Rect(sx - half, sy - half, t, size), crosshairTexture);
-        GUI.DrawTexture(new Rect(sx + half - t, sy - half, t, size), crosshairTexture);
+        Matrix4x4 prevMatrix = GUI.matrix;
+        float angle = Mathf.Repeat(Time.unscaledTime * 90f, 360f);
+        GUIUtility.RotateAroundPivot(angle, new Vector2(sx, sy));
+
+        // Top edge (two symmetric segments with a subtle center gap)
+        GUI.DrawTexture(new Rect(sx - half, sy - half, seg, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(sx + half - seg, sy - half, seg, t), crosshairTexture);
+        // Bottom edge
+        GUI.DrawTexture(new Rect(sx - half, sy + half - t, seg, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(sx + half - seg, sy + half - t, seg, t), crosshairTexture);
+        // Left edge
+        GUI.DrawTexture(new Rect(sx - half, sy - half, t, seg), crosshairTexture);
+        GUI.DrawTexture(new Rect(sx - half, sy + half - seg, t, seg), crosshairTexture);
+        // Right edge
+        GUI.DrawTexture(new Rect(sx + half - t, sy - half, t, seg), crosshairTexture);
+        GUI.DrawTexture(new Rect(sx + half - t, sy + half - seg, t, seg), crosshairTexture);
+
+        GUI.matrix = prevMatrix;
     }
 
     void CreateCrosshair()
@@ -370,6 +394,29 @@ public class TitanODMController : MonoBehaviour
         GUI.DrawTexture(new Rect(x - crosshairThickness * 0.5f, y - crosshairSize * 0.5f,
             crosshairThickness, crosshairSize), crosshairTexture);
 
+        // Lock >, < and + rigidly to screen center so mouse turns produce zero lag or trailing.
+        float lockScreenX = x;
+        float lockScreenY = y;
+        bool autoLockActive = false;
+        if (hasPreviewHookTarget && previewHookIsAutoNape)
+        {
+            if (previewHookTitan != null && !previewHookTitan.IsDead)
+                previewHookWorldPos = previewHookTitan.NapeWorldPosition;
+            Vector3 sp = playerCamera.WorldToScreenPoint(previewHookWorldPos);
+            if (sp.z > 0.01f)
+            {
+                lockScreenX = Mathf.Clamp(sp.x, 48f, Screen.width - 48f);
+                lockScreenY = Mathf.Clamp(Screen.height - sp.y, 48f, Screen.height - 48f);
+                autoLockActive = true;
+            }
+        }
+
+        if (autoLockActive)
+            DrawAutoNapeLockFrame(lockScreenX, lockScreenY, 1f);
+
+        float gap = EffectiveHookIndicatorOffset;
+        Color indicatorTint = autoLockActive ? new Color(1f, 0.88f, 0.48f, 1f) : Color.white;
+
         GUIStyle hookStyle = new GUIStyle(GUI.skin.label)
         {
             fontSize = Mathf.Clamp(fontSizeForScreen(), 20, 34),
@@ -377,20 +424,55 @@ public class TitanODMController : MonoBehaviour
             alignment = TextAnchor.MiddleCenter
         };
         hookStyle.normal.textColor = new Color(1f, 1f, 1f, 0.95f);
-        GUI.color = leftHookAvailable ? Color.white : new Color(1f, 1f, 1f, 0.2f);
-        GUI.Label(new Rect(x - 76f, y - 20f, 34f, 40f), ">", hookStyle);
-        GUI.color = rightHookAvailable ? Color.white : new Color(1f, 1f, 1f, 0.2f);
-        GUI.Label(new Rect(x + 42f, y - 20f, 34f, 40f), "<", hookStyle);
+
+        // Symmetrical left '>' and right '<' locked rigidly around '+' at (x, y).
+        GUI.color = leftHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.2f);
+        GUI.Label(new Rect(x - gap - 17f, y - 20f, 34f, 40f), ">", hookStyle);
+        GUI.color = rightHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.2f);
+        GUI.Label(new Rect(x + gap - 17f, y - 20f, 34f, 40f), "<", hookStyle);
+
         hookStyle.fontSize = 11;
-        GUI.color = leftHookAvailable ? Color.white : new Color(1f, 1f, 1f, 0.35f);
-        GUI.Label(new Rect(x - 80f, y + 17f, 42f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.LeftHook).ToString(), hookStyle);
+        GUI.color = leftHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.35f);
+        GUI.Label(new Rect(x - gap - 21f, y + 17f, 42f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.LeftHook).ToString(), hookStyle);
         if (rightHookAvailable)
         {
-            GUI.color = Color.white;
-            GUI.Label(new Rect(x + 33f, y + 17f, 56f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.RightHook).ToString(), hookStyle);
-            GUI.Label(new Rect(x + 29f, y + 32f, 64f, 16f), rightHookTargetDistance.ToString("0") + " m", hookStyle);
+            GUI.color = indicatorTint;
+            GUI.Label(new Rect(x + gap - 28f, y + 17f, 56f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.RightHook).ToString(), hookStyle);
+            GUI.Label(new Rect(x + gap - 32f, y + 32f, 64f, 16f), rightHookTargetDistance.ToString("0") + " m", hookStyle);
         }
         GUI.color = Color.white;
+    }
+
+    void DrawAutoNapeLockFrame(float cx, float cy, float anim)
+    {
+        if (crosshairTexture == null) CreateCrosshair();
+        float ease = 1f - (1f - anim) * (1f - anim);
+        float half = Mathf.Lerp(26f, 16f, ease);
+        float arm = Mathf.Lerp(8f, 6.5f, ease);
+        float t = 1.8f;
+
+        Color prev = GUI.color;
+        GUI.color = new Color(1f, 0.86f, 0.42f, 0.92f * anim);
+
+        // Top-left corner
+        GUI.DrawTexture(new Rect(cx - half, cy - half, arm, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(cx - half, cy - half, t, arm), crosshairTexture);
+        // Top-right corner
+        GUI.DrawTexture(new Rect(cx + half - arm, cy - half, arm, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(cx + half - t, cy - half, t, arm), crosshairTexture);
+        // Bottom-left corner
+        GUI.DrawTexture(new Rect(cx - half, cy + half - t, arm, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(cx - half, cy + half - arm, t, arm), crosshairTexture);
+        // Bottom-right corner
+        GUI.DrawTexture(new Rect(cx + half - arm, cy + half - t, arm, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(cx + half - t, cy + half - arm, t, arm), crosshairTexture);
+
+        // Crisp center nape dot
+        float dot = 4f;
+        GUI.color = new Color(1f, 0.95f, 0.72f, 0.95f * anim);
+        GUI.DrawTexture(new Rect(cx - dot * 0.5f, cy - dot * 0.5f, dot, dot), crosshairTexture);
+
+        GUI.color = prev;
     }
 
     int fontSizeForScreen() => Mathf.RoundToInt(Screen.height * 0.026f);
@@ -427,7 +509,7 @@ public class TitanODMController : MonoBehaviour
         if (Time.unscaledTime >= nextHookQueryTime)
         {
             UpdateHookAvailability();
-            nextHookQueryTime = Time.unscaledTime + 0.08f;
+            nextHookQueryTime = Time.unscaledTime + 0.016f;
         }
 
         if (TitanKeybinds.GetKeyDown(TitanKeybinds.Action.LeftHook)) FireHook(true);
@@ -525,7 +607,7 @@ public class TitanODMController : MonoBehaviour
             return;
         if (CurrentGas <= 0f || playerCamera == null) return;
         // Only play launch/gas audio after a valid surface has actually caught the hook.
-        if (!TryFindHookTarget(out Transform target, out Vector3 point, out _)) return;
+        if (!TryFindHookTarget(isLeft, out Transform target, out Vector3 point, out _, out _, out _)) return;
 
         Vector3 localPoint = target.InverseTransformPoint(point);
         if (isLeft)
@@ -649,15 +731,27 @@ public class TitanODMController : MonoBehaviour
         SideBoostSpinCounter++;
         if (playerController != null)
             playerController.TriggerSideBoostSpin(SideBoostSpinDirection, Mathf.Max(0.12f, backJumpDuration));
+        PlayBoostSound(true);
     }
 
     void StartForwardBoost()
     {
-        forwardBoostDirection = transform.forward;
-        forwardBoostDirection.y = 0f;
-        if (forwardBoostDirection.sqrMagnitude < 0.001f)
-            forwardBoostDirection = Vector3.forward;
-        forwardBoostDirection.Normalize();
+        forwardBoostUsesCameraDirection = !IsGrappling && playerCamera != null;
+        if (forwardBoostUsesCameraDirection)
+        {
+            forwardBoostDirection = playerCamera.transform.forward;
+            if (forwardBoostDirection.sqrMagnitude < 0.001f)
+                forwardBoostDirection = transform.forward;
+            forwardBoostDirection.Normalize();
+        }
+        else
+        {
+            forwardBoostDirection = transform.forward;
+            forwardBoostDirection.y = 0f;
+            if (forwardBoostDirection.sqrMagnitude < 0.001f)
+                forwardBoostDirection = Vector3.forward;
+            forwardBoostDirection.Normalize();
+        }
 
         forwardBoostDistanceTravelled = 0f;
         forwardBoostPreviousProgress = 0f;
@@ -788,6 +882,15 @@ public class TitanODMController : MonoBehaviour
             float nextHeight = JumpHeight(progress, forwardBoostHeight);
             Vector3 movement = forwardBoostDirection * step;
             movement.y += nextHeight - previousHeight;
+            if (forwardBoostUsesCameraDirection)
+            {
+                Vector3 lookHorizontal = new Vector3(forwardBoostDirection.x, 0f, forwardBoostDirection.z);
+                if (lookHorizontal.sqrMagnitude > 0.0001f)
+                {
+                    Quaternion targetRot = Quaternion.LookRotation(lookHorizontal.normalized, Vector3.up);
+                    transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, 1f - Mathf.Exp(-14f * dt));
+                }
+            }
             Vector3 before = transform.position;
             IsBoosting = CurrentGas > 0f;
             characterController.Move(movement);
@@ -929,7 +1032,7 @@ public class TitanODMController : MonoBehaviour
         if (distance > stopDistance)
         {
             float speedFactor = Mathf.Clamp01((distance - stopDistance) / 8f);
-            float targetSpeed = pullSpeed * speedFactor;
+            float targetSpeed = pullSpeed * speedFactor * AOTSkillSystem.GetMovementSpeedMultiplier();
             if (IsBoosting) targetSpeed *= spaceBoostMultiplier;
             desiredVelocity = toTarget.normalized * targetSpeed;
         }
@@ -951,14 +1054,38 @@ public class TitanODMController : MonoBehaviour
         ConsumeGasForDistance(Vector3.Distance(movementBefore, transform.position), IsBoosting);
     }
 
-    bool TryFindHookTarget(out Transform hitTransform, out Vector3 hitPoint, out float hitDistance)
+    Ray GetHookIndicatorRay(bool isLeft, out Vector2 viewportCenter)
+    {
+        float gap = EffectiveHookIndicatorOffset;
+        float screenW = Mathf.Max(1f, Screen.width);
+        float screenH = Mathf.Max(1f, Screen.height);
+        float screenX = screenW * 0.5f + (isLeft ? -gap : gap);
+        float screenY = screenH * 0.5f;
+        viewportCenter = new Vector2(screenX / screenW, screenY / screenH);
+        return playerCamera.ScreenPointToRay(new Vector3(screenX, screenY, 0f));
+    }
+
+    bool TryFindHookTarget(bool isLeft, out Transform hitTransform, out Vector3 hitPoint, out float hitDistance,
+        out bool isAutoNapeTarget, out TitanHealth autoNapeTitan)
     {
         hitTransform = null;
         hitPoint = Vector3.zero;
         hitDistance = 0f;
+        isAutoNapeTarget = false;
+        autoNapeTitan = null;
         if (playerCamera == null) return false;
-        Ray ray = playerCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+
+        Ray ray = GetHookIndicatorRay(isLeft, out Vector2 viewportCenter);
         float maxRange = EffectiveHookRange;
+
+        // 1) Automatic nape lock-on when Passive skill is unlocked and aiming near a living Titan's head/nape.
+        if (TryFindAutoNapeTarget(ray, viewportCenter, maxRange, out hitTransform, out hitPoint, out hitDistance, out autoNapeTitan))
+        {
+            isAutoNapeTarget = true;
+            return true;
+        }
+
+        // 2) Standard hook raycast along the exact '>' or '<' indicator ray.
         int count = Physics.RaycastNonAlloc(ray, hookQueryHits, maxRange,
             Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
         float nearest = float.MaxValue;
@@ -996,6 +1123,83 @@ public class TitanODMController : MonoBehaviour
             found = true;
         }
         return found;
+    }
+
+    bool TryFindAutoNapeTarget(Ray ray, Vector2 viewportCenter, float maxRange, out Transform attachTransform,
+        out Vector3 napeWorldPos, out float hitDistance, out TitanHealth bestTitan)
+    {
+        attachTransform = null;
+        napeWorldPos = Vector3.zero;
+        hitDistance = 0f;
+        bestTitan = null;
+
+        if (!AOTSkillSystem.HasAutoNapeLock)
+            return false;
+
+        float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
+        float radiusSqr = autoNapeLockViewportRadius * autoNapeLockViewportRadius;
+        float bestScore = float.MaxValue;
+
+        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
+        for (int i = 0; i < titans.Length; i++)
+        {
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy) continue;
+
+            Vector3 napePos = titan.NapeWorldPosition;
+            float distToNape = Vector3.Distance(ray.origin, napePos);
+            if (distToNape > maxRange || distToNape < 0.5f) continue;
+
+            Animator anim = titan.GetComponentInChildren<Animator>();
+            Transform headBone = null;
+            Transform neckBone = null;
+            if (anim != null && anim.isHuman && anim.avatar != null && anim.avatar.isValid)
+            {
+                headBone = anim.GetBoneTransform(HumanBodyBones.Head);
+                neckBone = anim.GetBoneTransform(HumanBodyBones.Neck);
+            }
+
+            Vector3 headPos = headBone != null ? headBone.position : (napePos + titan.NapeHeadwardDirection * 0.45f);
+
+            float headScore = GetReticleViewportDistSqr(headPos, aspect, viewportCenter);
+            float napeScore = GetReticleViewportDistSqr(napePos, aspect, viewportCenter);
+            float score = Mathf.Min(headScore, napeScore);
+            if (score > radiusSqr) continue;
+
+            // Ensure no solid world wall blocks line of sight to the Titan's nape.
+            if (Physics.Linecast(ray.origin, napePos, out RaycastHit occluder,
+                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            {
+                Transform occT = occluder.transform;
+                if (occT != null && occT != titan.transform && !occT.IsChildOf(titan.transform) &&
+                    occT != transform && !occT.IsChildOf(transform))
+                    continue;
+            }
+
+            // Slight distance tie-break when two Titan heads overlap near the reticle.
+            float weightedScore = score + (distToNape / Mathf.Max(1f, maxRange)) * 0.0005f;
+            if (weightedScore < bestScore)
+            {
+                bestScore = weightedScore;
+                bestTitan = titan;
+                napeWorldPos = napePos;
+                hitDistance = distToNape;
+                attachTransform = neckBone != null ? neckBone
+                    : (headBone != null ? headBone
+                    : (titan.napePoint != null ? titan.napePoint : titan.transform));
+            }
+        }
+
+        return bestTitan != null;
+    }
+
+    float GetReticleViewportDistSqr(Vector3 worldPos, float aspect, Vector2 viewportCenter)
+    {
+        Vector3 vp = playerCamera.WorldToViewportPoint(worldPos);
+        if (vp.z <= 0.5f) return float.MaxValue;
+        float dx = (vp.x - viewportCenter.x) * aspect;
+        float dy = vp.y - viewportCenter.y;
+        return dx * dx + dy * dy;
     }
 
     static Transform FindTitanBone(Animator anim, Transform[] allBones, HumanBodyBones humanBone, string mixamoName)
@@ -1151,11 +1355,43 @@ public class TitanODMController : MonoBehaviour
     void UpdateHookAvailability()
     {
         leftHookAvailable = rightHookAvailable = false;
+        hasPreviewHookTarget = false;
+        previewHookIsAutoNape = false;
+        previewHookTitan = null;
         rightHookTargetDistance = 0f;
-        if (CurrentGas <= 0f || !TryFindHookTarget(out _, out _, out float hitDistance)) return;
-        leftHookAvailable = !leftHookActive && Time.time >= leftHookNextFireTime;
-        rightHookAvailable = !rightHookActive && Time.time >= rightHookNextFireTime;
-        rightHookTargetDistance = hitDistance;
+        if (CurrentGas <= 0f) return;
+
+        bool leftHit = TryFindHookTarget(true, out _, out Vector3 leftPoint, out _, out bool leftAuto, out TitanHealth leftTitan);
+        bool rightHit = TryFindHookTarget(false, out _, out Vector3 rightPoint, out float rightDistance, out bool rightAuto, out TitanHealth rightTitan);
+
+        leftHookAvailable = leftHit && !leftHookActive && Time.time >= leftHookNextFireTime;
+        rightHookAvailable = rightHit && !rightHookActive && Time.time >= rightHookNextFireTime;
+        if (rightHit) rightHookTargetDistance = rightDistance;
+
+        if (leftHit && leftAuto)
+        {
+            hasPreviewHookTarget = true;
+            previewHookWorldPos = leftPoint;
+            previewHookIsAutoNape = true;
+            previewHookTitan = leftTitan;
+        }
+        else if (rightHit && rightAuto)
+        {
+            hasPreviewHookTarget = true;
+            previewHookWorldPos = rightPoint;
+            previewHookIsAutoNape = true;
+            previewHookTitan = rightTitan;
+        }
+        else if (rightHit)
+        {
+            hasPreviewHookTarget = true;
+            previewHookWorldPos = rightPoint;
+        }
+        else if (leftHit)
+        {
+            hasPreviewHookTarget = true;
+            previewHookWorldPos = leftPoint;
+        }
     }
 
     void ConsumeGasForDistance(float distance, bool boosted)
@@ -1240,6 +1476,12 @@ public class TitanODMController : MonoBehaviour
     {
         GasCapacity = 100f * AOTProgression.GetGasCapacityMultiplier();
         CurrentGas = GasCapacity;
+    }
+
+    public void RestoreGasPercent(float percent)
+    {
+        if (GasCapacity <= 0f || percent <= 0f) return;
+        CurrentGas = Mathf.Clamp(CurrentGas + GasCapacity * percent, 0f, GasCapacity);
     }
 
     public void ResetMissionGas() => RefillGas();

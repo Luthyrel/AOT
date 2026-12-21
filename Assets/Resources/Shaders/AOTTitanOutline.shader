@@ -7,9 +7,15 @@ Shader "Hidden/AOT/TitanOutline"
     }
     SubShader
     {
-        Tags { "Queue"="Transparent+50" "RenderType"="Transparent" "IgnoreProjector"="True" }
+        Tags
+        {
+            "RenderPipeline"="UniversalPipeline"
+            "Queue"="Transparent+50"
+            "RenderType"="Transparent"
+            "IgnoreProjector"="True"
+        }
 
-        // Pass 1: Write Titan interior silhouette into stencil bit 2 without drawing color
+        // Pass 0: Write Titan interior silhouette into stencil bit 2 without writing color or depth.
         Pass
         {
             Name "TitanSenseMask"
@@ -27,36 +33,36 @@ Shader "Hidden/AOT/TitanOutline"
                 Pass Replace
             }
 
-            CGPROGRAM
+            HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            #include "UnityCG.cginc"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 
-            struct appdata
+            struct Attributes
             {
-                float4 vertex : POSITION;
+                float4 positionOS : POSITION;
             };
 
-            struct v2f
+            struct Varyings
             {
-                float4 pos : SV_POSITION;
+                float4 positionCS : SV_POSITION;
             };
 
-            v2f vert(appdata v)
+            Varyings vert(Attributes input)
             {
-                v2f o;
-                o.pos = UnityObjectToClipPos(v.vertex);
-                return o;
+                Varyings output;
+                output.positionCS = TransformObjectToHClip(input.positionOS.xyz);
+                return output;
             }
 
-            fixed4 frag(v2f i) : SV_Target
+            half4 frag(Varyings input) : SV_Target
             {
                 return 0;
             }
-            ENDCG
+            ENDHLSL
         }
 
-        // Pass 2: Draw thin screen-space white outline ONLY outside the masked interior, always visible
+        // Pass 1: Draw thin screen-space white outer contour only outside stencil bit 2, always visible.
         Pass
         {
             Name "TitanSenseOutline"
@@ -74,51 +80,54 @@ Shader "Hidden/AOT/TitanOutline"
                 Pass Keep
             }
 
-            CGPROGRAM
+            HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            #include "UnityCG.cginc"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 
-            float4 _OutlineColor;
-            float _OutlineWidth;
+            CBUFFER_START(UnityPerMaterial)
+                half4 _OutlineColor;
+                float _OutlineWidth;
+            CBUFFER_END
 
-            struct appdata
+            struct Attributes
             {
-                float4 vertex : POSITION;
-                float3 normal : NORMAL;
+                float4 positionOS : POSITION;
+                float3 normalOS : NORMAL;
             };
 
-            struct v2f
+            struct Varyings
             {
-                float4 pos : SV_POSITION;
+                float4 positionCS : SV_POSITION;
             };
 
-            v2f vert(appdata v)
+            Varyings vert(Attributes input)
             {
-                v2f o;
-                float4 clipPos = UnityObjectToClipPos(v.vertex);
-                float3 worldNormal = mul((float3x3)unity_ObjectToWorld, v.normal);
+                Varyings output;
+                float4 clipPos = TransformObjectToHClip(input.positionOS.xyz);
+                float3 worldNormal = TransformObjectToWorldNormal(input.normalOS);
                 float3 clipNormal = mul((float3x3)UNITY_MATRIX_VP, worldNormal);
                 float2 dir = clipNormal.xy;
                 float len = length(dir);
                 if (len > 0.0001)
                 {
                     dir /= len;
-                    float2 pxOffset = dir * (_OutlineWidth / max(_ScreenParams.xy, float2(1.0, 1.0))) * 2.0;
-                    clipPos.xy += pxOffset * clipPos.w;
+                    float2 screenSize = max(_ScreenParams.xy, float2(1.0, 1.0));
+                    float2 ndcOffset = dir * (_OutlineWidth / screenSize) * 2.0;
+                    clipPos.xy += ndcOffset * clipPos.w;
                 }
-                o.pos = clipPos;
-                return o;
+                output.positionCS = clipPos;
+                return output;
             }
 
-            fixed4 frag(v2f i) : SV_Target
+            half4 frag(Varyings input) : SV_Target
             {
                 return _OutlineColor;
             }
-            ENDCG
+            ENDHLSL
         }
 
-        // Pass 3: Clear stencil bit 2 so overlapping Titans do not clip each other's outlines
+        // Pass 2: Clear stencil bit 2 so overlapping Titans and subsequent passes stay clean.
         Pass
         {
             Name "TitanSenseClearMask"
@@ -136,33 +145,33 @@ Shader "Hidden/AOT/TitanOutline"
                 Pass Replace
             }
 
-            CGPROGRAM
+            HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            #include "UnityCG.cginc"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 
-            struct appdata
+            struct Attributes
             {
-                float4 vertex : POSITION;
+                float4 positionOS : POSITION;
             };
 
-            struct v2f
+            struct Varyings
             {
-                float4 pos : SV_POSITION;
+                float4 positionCS : SV_POSITION;
             };
 
-            v2f vert(appdata v)
+            Varyings vert(Attributes input)
             {
-                v2f o;
-                o.pos = UnityObjectToClipPos(v.vertex);
-                return o;
+                Varyings output;
+                output.positionCS = TransformObjectToHClip(input.positionOS.xyz);
+                return output;
             }
 
-            fixed4 frag(v2f i) : SV_Target
+            half4 frag(Varyings input) : SV_Target
             {
                 return 0;
             }
-            ENDCG
+            ENDHLSL
         }
     }
     Fallback Off

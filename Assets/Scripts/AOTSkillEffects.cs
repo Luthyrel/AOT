@@ -7,8 +7,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
     private sealed class TitanOutlineEntry
     {
         public TitanHealth titan;
-        public readonly List<GameObject> outlineObjects = new List<GameObject>();
-        public bool visible;
+        public readonly AOTTitanOutlineFeature.TitanOutlineGroup group = new AOTTitanOutlineFeature.TitanOutlineGroup();
     }
 
     private TitanPlayerController player;
@@ -18,6 +17,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
     private float skillFeedbackExpiresAt;
     private string skillFeedbackText = string.Empty;
     private readonly Dictionary<TitanHealth, TitanOutlineEntry> outlineEntries = new Dictionary<TitanHealth, TitanOutlineEntry>();
+    private readonly List<AOTTitanOutlineFeature.TitanOutlineGroup> activeOutlineGroups = new List<AOTTitanOutlineFeature.TitanOutlineGroup>();
     private readonly List<TitanHealth> staleTitans = new List<TitanHealth>();
     private static readonly KeyCode[] SlotKeys = { KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4, KeyCode.Alpha5 };
     private GUIStyle slotNumberStyle, slotLabelStyle, slotCooldownStyle, napeStyle, feedbackStyle;
@@ -29,6 +29,11 @@ public sealed class AOTSkillEffects : MonoBehaviour
         networkPlayer = GetComponent<AOTNetworkPlayer>();
         BuildTextures();
         EnsureOutlineMaterial();
+    }
+
+    void OnDisable()
+    {
+        ClearAllOutlines();
     }
 
     void OnDestroy()
@@ -50,7 +55,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
         {
             hideFlags = HideFlags.HideAndDontSave
         };
-        outlineMaterial.SetColor("_OutlineColor", new Color(1f, 1f, 1f, 0.92f));
+        outlineMaterial.SetColor("_OutlineColor", new Color(1f, 1f, 1f, 0.95f));
         outlineMaterial.SetFloat("_OutlineWidth", 2.5f);
     }
 
@@ -59,16 +64,16 @@ public sealed class AOTSkillEffects : MonoBehaviour
         if (player == null) player = GetComponent<TitanPlayerController>();
         if (networkPlayer == null) networkPlayer = GetComponent<AOTNetworkPlayer>();
 
+        // In multiplayer, only the local owning player controls skills and Titan Sense outlines.
+        if (AOTMultiplayer.IsConnected && networkPlayer != null && !networkPlayer.IsOwner)
+            return;
+
         bool isLocalActive = player != null && !AOTGameRuntime.IsMenuOpen && AOTProgression.MissionActive;
         if (!isLocalActive)
         {
-            SetAllOutlinesActive(false);
+            ClearAllOutlines();
             return;
         }
-
-        // Only tick & read input for the local player
-        if (AOTMultiplayer.IsConnected && networkPlayer != null && !networkPlayer.IsOwner)
-            return;
 
         if (!TitanPauseMenu.IsLocalPaused && Time.timeScale > 0f)
         {
@@ -106,7 +111,18 @@ public sealed class AOTSkillEffects : MonoBehaviour
         {
             case AOTSkillId.WeakPointSense:
                 AOTSkillSystem.ActivateWeakPointSense();
-                ShowFeedback("ZAYIF NOKTA ALGISI AKTİF");
+                if (AOTMultiplayer.IsConnected && networkPlayer != null && networkPlayer.IsSpawned)
+                {
+                    networkPlayer.ActivateWeakPointSense();
+                    ShowFeedback("ZAYIF NOKTA ALGISI AKTİF (2X HASAR)");
+                }
+                else
+                {
+                    int marked = MarkNearbyTitansLocal();
+                    ShowFeedback(marked > 0
+                        ? $"ZAYIF NOKTA ALGISI: {marked} TİTAN (2X HASAR)"
+                        : "MENZİLDE TİTAN YOK");
+                }
                 break;
 
             case AOTSkillId.EmergencyBladeSwap:
@@ -138,6 +154,27 @@ public sealed class AOTSkillEffects : MonoBehaviour
                 AOTSkillSystem.StartCooldown(AOTSkillId.InstantRevive);
                 ShowFeedback("INSTANT REVIVE KULLANILDI");
                 break;
+
+            case AOTSkillId.SharpReflex:
+                AOTSkillSystem.ActivateSharpReflex();
+                ShowFeedback("KESKİN REFLEKS AKTİF (6s)");
+                break;
+
+            case AOTSkillId.DeadlyStrike:
+                AOTSkillSystem.ActivateDeadlyStrike();
+                if (AOTMultiplayer.IsConnected && networkPlayer != null && networkPlayer.IsSpawned)
+                    networkPlayer.ActivateDeadlyStrike();
+                ShowFeedback("ÖLÜMCÜL DARBE HAZIR (2X HASAR)");
+                break;
+
+            case AOTSkillId.LastGas:
+                AOTSkillSystem.ActivateLastGas();
+                if (player != null && player.odmController != null)
+                    player.odmController.RestoreGasPercent(AOTSkillSystem.LastGasRestorePercent);
+                if (AOTMultiplayer.IsConnected && networkPlayer != null && networkPlayer.IsSpawned)
+                    networkPlayer.ActivateLastGas();
+                ShowFeedback("SON GAZ AKTİF (+%5 GAZ, +%15 HIZ)");
+                break;
         }
     }
 
@@ -151,13 +188,16 @@ public sealed class AOTSkillEffects : MonoBehaviour
     {
         if (!AOTSkillSystem.HasTitanSense)
         {
-            SetAllOutlinesActive(false);
+            ClearAllOutlines();
             return;
         }
 
         EnsureOutlineMaterial();
         if (outlineMaterial == null)
+        {
+            AOTTitanOutlineFeature.ClearState();
             return;
+        }
 
         if (Time.unscaledTime >= nextTitanScanTime)
         {
@@ -165,44 +205,25 @@ public sealed class AOTSkillEffects : MonoBehaviour
             ScanAndRegisterTitans();
         }
 
-        Camera cam = Camera.main;
-        if (cam == null) return;
-        Vector3 camPos = cam.transform.position;
-
         staleTitans.Clear();
+        activeOutlineGroups.Clear();
         foreach (var kv in outlineEntries)
         {
             TitanHealth titan = kv.Key;
             TitanOutlineEntry entry = kv.Value;
-            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy)
+            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy || entry.group.renderers.Count == 0)
             {
                 staleTitans.Add(titan);
                 continue;
             }
 
-            SetEntryOutlineActive(entry, true);
+            activeOutlineGroups.Add(entry.group);
         }
 
         for (int i = 0; i < staleTitans.Count; i++)
-        {
-            TitanHealth dead = staleTitans[i];
-            if (dead != null && outlineEntries.TryGetValue(dead, out TitanOutlineEntry entry))
-                DestroyEntryOutlines(entry);
-            outlineEntries.Remove(dead);
-        }
-    }
+            outlineEntries.Remove(staleTitans[i]);
 
-    bool IsTitanOccluded(Vector3 camPos, Vector3 titanPoint, Transform titanRoot)
-    {
-        if (!Physics.Linecast(camPos, titanPoint, out RaycastHit hit,
-                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
-            return false;
-
-        Transform hitTransform = hit.transform;
-        if (hitTransform == null) return false;
-        if (hitTransform == titanRoot || hitTransform.IsChildOf(titanRoot)) return false;
-        if (hitTransform == transform || hitTransform.IsChildOf(transform)) return false;
-        return true;
+        AOTTitanOutlineFeature.SetState(activeOutlineGroups.Count > 0, outlineMaterial, activeOutlineGroups);
     }
 
     void ScanAndRegisterTitans()
@@ -211,95 +232,47 @@ public sealed class AOTSkillEffects : MonoBehaviour
         for (int i = 0; i < titans.Length; i++)
         {
             TitanHealth titan = titans[i];
-            if (titan == null || titan.IsDead || outlineEntries.ContainsKey(titan)) continue;
-            CreateOutlineForTitan(titan);
+            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy || outlineEntries.ContainsKey(titan))
+                continue;
+            RegisterOutlineForTitan(titan);
         }
     }
 
-    void CreateOutlineForTitan(TitanHealth titan)
+    void RegisterOutlineForTitan(TitanHealth titan)
     {
-        var entry = new TitanOutlineEntry { titan = titan, visible = false };
+        var entry = new TitanOutlineEntry { titan = titan };
 
         SkinnedMeshRenderer[] skinned = titan.GetComponentsInChildren<SkinnedMeshRenderer>(false);
         for (int i = 0; i < skinned.Length; i++)
         {
-            SkinnedMeshRenderer src = skinned[i];
-            if (src == null || src.sharedMesh == null || src.name.StartsWith("AOT_Outline_")) continue;
-
-            var cloneObj = new GameObject("AOT_Outline_" + src.name);
-            cloneObj.transform.SetParent(src.transform, false);
-            var clone = cloneObj.AddComponent<SkinnedMeshRenderer>();
-            clone.sharedMesh = src.sharedMesh;
-            clone.bones = src.bones;
-            clone.rootBone = src.rootBone;
-            clone.localBounds = src.localBounds;
-            clone.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            clone.receiveShadows = false;
-            clone.sharedMaterials = BuildMaterialArray(src.sharedMesh.subMeshCount);
-            cloneObj.SetActive(false);
-            entry.outlineObjects.Add(cloneObj);
+            SkinnedMeshRenderer smr = skinned[i];
+            if (smr == null || smr.sharedMesh == null) continue;
+            int submeshes = AOTTitanOutlineFeature.GetSubMeshCount(smr);
+            if (submeshes <= 0) continue;
+            entry.group.renderers.Add(smr);
+            entry.group.submeshCounts.Add(submeshes);
         }
 
-        MeshFilter[] filters = titan.GetComponentsInChildren<MeshFilter>(false);
-        for (int i = 0; i < filters.Length; i++)
+        MeshRenderer[] meshRenderers = titan.GetComponentsInChildren<MeshRenderer>(false);
+        for (int i = 0; i < meshRenderers.Length; i++)
         {
-            MeshFilter mf = filters[i];
-            if (mf == null || mf.sharedMesh == null || mf.name.StartsWith("AOT_Outline_")) continue;
-            MeshRenderer srcMr = mf.GetComponent<MeshRenderer>();
-            if (srcMr == null) continue;
-
-            var cloneObj = new GameObject("AOT_Outline_" + mf.name);
-            cloneObj.transform.SetParent(mf.transform, false);
-            var cloneMf = cloneObj.AddComponent<MeshFilter>();
-            cloneMf.sharedMesh = mf.sharedMesh;
-            var cloneMr = cloneObj.AddComponent<MeshRenderer>();
-            cloneMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            cloneMr.receiveShadows = false;
-            cloneMr.sharedMaterials = BuildMaterialArray(mf.sharedMesh.subMeshCount);
-            cloneObj.SetActive(false);
-            entry.outlineObjects.Add(cloneObj);
+            MeshRenderer mr = meshRenderers[i];
+            if (mr == null) continue;
+            int submeshes = AOTTitanOutlineFeature.GetSubMeshCount(mr);
+            if (submeshes <= 0) continue;
+            entry.group.renderers.Add(mr);
+            entry.group.submeshCounts.Add(submeshes);
         }
 
-        outlineEntries[titan] = entry;
-    }
-
-    Material[] BuildMaterialArray(int count)
-    {
-        int n = Mathf.Max(1, count);
-        var arr = new Material[n];
-        for (int i = 0; i < n; i++) arr[i] = outlineMaterial;
-        return arr;
-    }
-
-    static void SetEntryOutlineActive(TitanOutlineEntry entry, bool active)
-    {
-        if (entry == null || entry.visible == active) return;
-        entry.visible = active;
-        for (int i = 0; i < entry.outlineObjects.Count; i++)
-            if (entry.outlineObjects[i] != null)
-                entry.outlineObjects[i].SetActive(active);
-    }
-
-    void SetAllOutlinesActive(bool active)
-    {
-        foreach (var kv in outlineEntries)
-            SetEntryOutlineActive(kv.Value, active);
-    }
-
-    static void DestroyEntryOutlines(TitanOutlineEntry entry)
-    {
-        if (entry == null) return;
-        for (int i = 0; i < entry.outlineObjects.Count; i++)
-            if (entry.outlineObjects[i] != null)
-                Destroy(entry.outlineObjects[i]);
-        entry.outlineObjects.Clear();
+        if (entry.group.renderers.Count > 0)
+            outlineEntries[titan] = entry;
     }
 
     void ClearAllOutlines()
     {
-        foreach (var kv in outlineEntries)
-            DestroyEntryOutlines(kv.Value);
         outlineEntries.Clear();
+        activeOutlineGroups.Clear();
+        AOTTitanOutlineFeature.ClearState();
     }
 
     void OnGUI()
@@ -312,8 +285,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
         float scale = Mathf.Clamp(Mathf.Min(Screen.width / 1600f, Screen.height / 900f), 0.55f, 1.25f);
         EnsureStyles(scale);
 
-        if (AOTSkillSystem.WeakPointSenseRemaining > 0f)
-            DrawWeakPointMarkers(scale);
+        DrawWeakPointMarkers(scale);
 
         DrawActiveSkillSlots(scale);
 
@@ -324,6 +296,26 @@ public sealed class AOTSkillEffects : MonoBehaviour
             GUI.DrawTexture(rect, darkSlotTex);
             GUI.Label(rect, skillFeedbackText, feedbackStyle);
         }
+    }
+
+    int MarkNearbyTitansLocal()
+    {
+        if (player == null) return 0;
+        float rangeSqr = AOTSkillSystem.WeakPointSenseRange * AOTSkillSystem.WeakPointSenseRange;
+        Vector3 origin = player.transform.position;
+        int marked = 0;
+        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
+        for (int i = 0; i < titans.Length; i++)
+        {
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy) continue;
+            if ((titan.transform.position - origin).sqrMagnitude <= rangeSqr)
+            {
+                titan.ApplyWeakPointMarkLocal(AOTSkillSystem.WeakPointSenseDuration);
+                marked++;
+            }
+        }
+        return marked;
     }
 
     void DrawWeakPointMarkers(float scale)
@@ -338,7 +330,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
         for (int i = 0; i < titans.Length; i++)
         {
             TitanHealth titan = titans[i];
-            if (titan == null || titan.IsDead) continue;
+            if (titan == null || titan.IsDead || !titan.IsWeakPointMarked) continue;
 
             Vector3 nape = titan.NapeWorldPosition;
             Vector3 screen = cam.WorldToScreenPoint(nape);
@@ -358,8 +350,8 @@ public sealed class AOTSkillEffects : MonoBehaviour
 
             int dist = Mathf.RoundToInt(screen.z);
             GUI.color = Color.white;
-            GUI.Label(new Rect(sx - 36f * scale, sy + size * 0.55f, 72f * scale, 18f * scale),
-                "ENSE " + dist + "m", napeStyle);
+            GUI.Label(new Rect(sx - 48f * scale, sy + size * 0.55f, 96f * scale, 18f * scale),
+                "2X ENSE " + dist + "m", napeStyle);
         }
 
         GUI.color = prev;
@@ -379,9 +371,13 @@ public sealed class AOTSkillEffects : MonoBehaviour
             Rect r = new Rect(startX + i * (slotSize + gap), startY, slotSize, slotSize);
             bool hasSkill = AOTSkillSystem.TryGetSlotSkill(i, out AOTSkillId skillId);
             bool isWeakActive = hasSkill && skillId == AOTSkillId.WeakPointSense && AOTSkillSystem.WeakPointSenseRemaining > 0f;
+            bool isReflexActive = hasSkill && skillId == AOTSkillId.SharpReflex && AOTSkillSystem.SharpReflexRemaining > 0f;
+            bool isDeadlyReady = hasSkill && skillId == AOTSkillId.DeadlyStrike && AOTSkillSystem.DeadlyStrikeReady;
+            bool isLastGasActive = hasSkill && skillId == AOTSkillId.LastGas && AOTSkillSystem.LastGasRemaining > 0f;
+            bool isSkillActive = isWeakActive || isReflexActive || isDeadlyReady || isLastGasActive;
             float cooldown = hasSkill ? AOTSkillSystem.GetCooldownRemaining(skillId) : 0f;
 
-            GUI.DrawTexture(r, isWeakActive ? activeTex : darkSlotTex);
+            GUI.DrawTexture(r, isSkillActive ? activeTex : darkSlotTex);
 
             // Border
             float b = Mathf.Max(1f, 1.5f * scale);
@@ -408,10 +404,13 @@ public sealed class AOTSkillEffects : MonoBehaviour
                     GUI.DrawTexture(new Rect(r.x, r.yMax - fillH, r.width, fillH), cooldownTex);
                     GUI.Label(r, Mathf.CeilToInt(cooldown) + "s", slotCooldownStyle);
                 }
-                else if (isWeakActive)
+                else if (isSkillActive)
                 {
+                    string activeText = isDeadlyReady
+                        ? "2X" :
+                        Mathf.CeilToInt(isWeakActive ? AOTSkillSystem.WeakPointSenseRemaining : (isReflexActive ? AOTSkillSystem.SharpReflexRemaining : AOTSkillSystem.LastGasRemaining)) + "s";
                     GUI.Label(new Rect(r.x, r.yMax - 18f * scale, r.width, 16f * scale),
-                        Mathf.CeilToInt(AOTSkillSystem.WeakPointSenseRemaining) + "s", slotNumberStyle);
+                        activeText, slotNumberStyle);
                 }
             }
         }
