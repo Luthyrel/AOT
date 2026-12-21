@@ -25,3 +25,11 @@ The executable is created under \`bin\\Release\\net8.0-windows\\win-x64\\publish
 The launcher installs by default under the user's LocalAppData folder. Unity PlayerPrefs and Unity persistent data are outside the game install folder and are not removed by normal updates. A local \`UserData\` folder, if present, is also copied forward.
 
 The repository and its GitHub Releases must remain public so players can download updates without signing in. The launcher currently updates the game, not itself.
+
+## Downloading the first launcher
+
+After the initial successful main-branch build, GitHub Actions automatically publishes the launcher at:
+
+`https://github.com/Luthyrel/AOT/releases/download/launcher-v0.1.0/ShiganshinaLauncher.exe`
+
+Share this link for the initial launcher download. Game updates are then delivered through releases tagged `game-v*`.
