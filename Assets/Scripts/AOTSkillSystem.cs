@@ -16,6 +16,9 @@ public enum AOTSkillId
     GasSaver = 2,
     TitanSense = 3,
     AutoNapeLock = 4,
+    StrongPreparation = 5,
+    AutoReload = 6,
+    SupplyHeal = 7,
 
     // Active Skills
     WeakPointSense = 100,
@@ -23,7 +26,8 @@ public enum AOTSkillId
     InstantRevive = 102,
     SharpReflex = 103,
     DeadlyStrike = 104,
-    LastGas = 105
+    LastGas = 105,
+    LifeSupport = 106
 }
 
 public sealed class AOTSkillDefinition
@@ -53,6 +57,9 @@ public static class AOTSkillSystem
     public const float FastReloadDurationMultiplier = 0.65f; // -35% reload time
     public const float SaviorReviveDurationMultiplier = 0.60f; // -40% revive time
     public const float GasSaverConsumptionMultiplier = 0.75f; // -25% gas consumption
+    public const float StrongPrepMinMultiplier = 1f;
+    public const float StrongPrepMaxMultiplier = 1.65f;
+    public const float SupplyHealPercent = 0.25f;
     public const float WeakPointSenseRange = 45f;
     public const float WeakPointSenseDuration = 8f;
     public const float WeakPointSenseDamageMultiplier = 2f;
@@ -65,6 +72,8 @@ public static class AOTSkillSystem
     public const float LastGasDuration = 5f;
     public const float LastGasRestorePercent = 0.05f;
     public const float LastGasSpeedMultiplier = 1.15f;
+    public const float LifeSupportCooldown = 25f;
+    public const float LifeSupportHealPercent = 0.30f;
 
     private const string LevelKey = "AOT_PlayerLevel";
     private const string XpKey = "AOT_PlayerXP";
@@ -94,7 +103,7 @@ public static class AOTSkillSystem
             DurationSeconds = 0f,
             Tier = 0,
             Column = 0,
-            Prerequisites = Array.Empty<AOTSkillId>()
+            Prerequisites = new[] { AOTSkillId.StrongPreparation }
         },
         new AOTSkillDefinition
         {
@@ -151,6 +160,48 @@ public static class AOTSkillSystem
             Tier = 4,
             Column = 0,
             Prerequisites = new[] { AOTSkillId.TitanSense }
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.StrongPreparation,
+            Branch = AOTSkillBranch.Passive,
+            Name = "Güçlü Hazırlık",
+            ShortLabel = "GÜÇLÜ\nHAZIRLIK",
+            Description = "Kılıç saldırısını hazırlık/şarj aşamasında ne kadar uzun tutarsan hasar o kadar artar (en fazla +%65). Bu beceri olmadan şarj süresi ekstra hasar vermez.",
+            Cost = 1,
+            CooldownSeconds = 0f,
+            DurationSeconds = 0f,
+            Tier = -1,
+            Column = 0,
+            Prerequisites = Array.Empty<AOTSkillId>()
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.AutoReload,
+            Branch = AOTSkillBranch.Passive,
+            Name = "Otomatik Yenileme",
+            ShortLabel = "OTO\nYENİLEME",
+            Description = "Kılıç mühimmatı tamamen bittiğinde R tuşuna basmadan normal yenileme animasyonunu ve süresini otomatik başlatır.",
+            Cost = 1,
+            CooldownSeconds = 0f,
+            DurationSeconds = 0f,
+            Tier = 5,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.AutoNapeLock }
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.SupplyHeal,
+            Branch = AOTSkillBranch.Passive,
+            Name = "İkmal Tedavisi",
+            ShortLabel = "İKMAL\nTEDAVİSİ",
+            Description = "İkmal istasyonunda başarılı ikmal yaptığında maksimum canının %25'ini yeniler. Blouse Family bonusuyla birlikte (%75'e kadar) çalışır.",
+            Cost = 1,
+            CooldownSeconds = 0f,
+            DurationSeconds = 0f,
+            Tier = 6,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.AutoReload }
         },
 
         // ACTIVE SKILLS
@@ -237,6 +288,20 @@ public static class AOTSkillSystem
             Tier = 5,
             Column = 0,
             Prerequisites = new[] { AOTSkillId.DeadlyStrike }
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.LifeSupport,
+            Branch = AOTSkillBranch.Active,
+            Name = "Yaşam Desteği",
+            ShortLabel = "YAŞAM\nDESTEĞİ",
+            Description = "Anında maksimum canının %30'unu yeniler (canı maks. sınırı aşmaz; tam canda kullanılamaz). Cooldown: 25 saniye.",
+            Cost = 2,
+            CooldownSeconds = LifeSupportCooldown,
+            DurationSeconds = 0f,
+            Tier = 6,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.LastGas }
         }
     };
 
@@ -330,6 +395,23 @@ public static class AOTSkillSystem
 
         MissionXpEarned += xpGain;
         MissionCreditsEarned += creditGain;
+    }
+
+    /// <summary>Awards bonus XP and coin rewards (e.g. completed optional objectives) without altering Titan kill payouts.</summary>
+    public static void AwardBonusRewards(int xpGain, int creditGain)
+    {
+        int safeXp = Mathf.Max(0, xpGain);
+        int safeCredits = Mathf.Max(0, creditGain);
+        if (safeXp > 0)
+        {
+            AddXp(safeXp);
+            MissionXpEarned += safeXp;
+        }
+        if (safeCredits > 0)
+        {
+            AOTProgression.AddCurrency(safeCredits);
+            MissionCreditsEarned += safeCredits;
+        }
     }
 
     public static int AddXp(int amount)
@@ -569,4 +651,13 @@ public static class AOTSkillSystem
     public static bool HasTitanSense => IsUnlocked(AOTSkillId.TitanSense);
     public static bool HasSavior => IsUnlocked(AOTSkillId.Savior);
     public static bool HasAutoNapeLock => IsUnlocked(AOTSkillId.AutoNapeLock);
+    public static bool HasStrongPreparation => IsUnlocked(AOTSkillId.StrongPreparation);
+    public static bool HasAutoReload => IsUnlocked(AOTSkillId.AutoReload);
+    public static bool HasSupplyHeal => IsUnlocked(AOTSkillId.SupplyHeal);
+
+    public static float GetChargeDamageMultiplier(float chargeRatio)
+    {
+        if (!HasStrongPreparation) return 1f;
+        return Mathf.Lerp(StrongPrepMinMultiplier, StrongPrepMaxMultiplier, Mathf.Clamp01(chargeRatio));
+    }
 }

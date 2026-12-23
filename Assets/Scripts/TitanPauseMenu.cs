@@ -490,14 +490,10 @@ public class TitanPauseMenu : MonoBehaviour
         PlayerPrefs.Save();
         if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
         {
-            var manager = Unity.Netcode.NetworkManager.Singleton;
-            if (manager != null && manager.SceneManager != null)
-            {
-                if (menuPanel != null) menuPanel.SetActive(false);
-                if (settingsPanel != null) settingsPanel.SetActive(false);
-                manager.SceneManager.LoadScene("AOTMenu", LoadSceneMode.Single);
-                return;
-            }
+            if (menuPanel != null) menuPanel.SetActive(false);
+            if (settingsPanel != null) settingsPanel.SetActive(false);
+            AOTMultiplayer.LeavePartyFromPause();
+            return;
         }
         Time.timeScale = 1f;
         SceneManager.LoadScene("AOTMenu");

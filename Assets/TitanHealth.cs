@@ -57,6 +57,7 @@ public class TitanHealth : MonoBehaviour
         }
     }
     public float WeakPointDamageMultiplier => IsWeakPointMarked ? AOTSkillSystem.WeakPointSenseDamageMultiplier : 1f;
+    public Vector3 MarkerWorldPosition => headBone != null ? headBone.position + Vector3.up * 1.4f : (transform.position + Vector3.up * (barHeight + 1.2f));
     public Vector3 NapeHeadwardDirection
     {
         get
@@ -253,6 +254,23 @@ public class TitanHealth : MonoBehaviour
     public void ApplyNetworkDamage(float damage, bool deadlyStrike = false)
     {
         ApplyDamage(damage, true, NapeWorldPosition, -transform.forward, deadlyStrike);
+    }
+
+    /// <summary>Non-recursive reflected damage used by Leonhart passive so reflection can never loop.</summary>
+    public void ApplyReflectedDamage(float damage)
+    {
+        if (currentHealth <= 0f || damage <= 0f) return;
+        if (networkManaged)
+        {
+            AOTNetworkTitan networkTitan = GetComponent<AOTNetworkTitan>();
+            if (networkTitan != null && networkTitan.IsSpawned)
+            {
+                if (networkTitan.IsServer)
+                    networkTitan.ApplyReflectedDamageOnServer(damage);
+                return;
+            }
+        }
+        ApplyDamage(damage, false, NapeWorldPosition, -transform.forward, false);
     }
 
     public void PlayLocalHitEffect(Vector3 hitPoint, Vector3 hitNormal)

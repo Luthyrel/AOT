@@ -28,7 +28,7 @@ public class TitanPlayerController : MonoBehaviour
     [Min(0.02f)] public float chargeCancelTransition = 0.18f;
 
     [Header("Manual Blade Reload")]
-    [Min(0.1f)] public float manualReloadDuration = 1f;
+    [Min(0.1f)] public float manualReloadDuration = 2.58f;
 
     [Header("ODM Flight Pose")]
     [Tooltip("False = Blender ODMFlightLeft/Straight/Right Animator kliplerini kullanır. True = eski prosedürel kemik eğimini kullanır.")]
@@ -80,8 +80,34 @@ public class TitanPlayerController : MonoBehaviour
     private float attackDuration;
     private bool isReloading;
     private float manualReloadFinishTime;
+    private float currentManualReloadDuration = 2.58f;
+    private bool networkManualReloading;
+    private float networkManualReloadProgress;
+    private bool reloadBonesInitialized;
+    private Transform reloadLeftUpperArm;
+    private Transform reloadLeftForearm;
+    private Transform reloadLeftHand;
+    private Transform reloadRightUpperArm;
+    private Transform reloadRightForearm;
+    private Transform reloadRightHand;
+    private Transform reloadPelvis;
+    private Transform reloadLeftScabbard;
+    private Transform reloadRightScabbard;
+    private Transform reloadLeftScabbardAnchor;
+    private Transform reloadRightScabbardAnchor;
+    private Transform reloadLeftHiltBone;
+    private Transform reloadRightHiltBone;
+    private Transform reloadLeftBladeBone;
+    private Transform reloadRightBladeBone;
+    private Vector3 reloadLeftBladeBaseLocalPos;
+    private Vector3 reloadLeftBladeBaseLocalScale = Vector3.one;
+    private Vector3 reloadRightBladeBaseLocalPos;
+    private Vector3 reloadRightBladeBaseLocalScale = Vector3.one;
+    private bool reloadBladeVisualModified;
     private AudioSource reloadAudioSource;
     private AudioClip stationReloadClip;
+    private AudioSource manualBladeReloadAudioSource;
+    private AudioClip manualBladeReloadClip;
     private bool isStationReloading;
     private float stationReloadFinishTime;
     private string combatNotice;
@@ -115,6 +141,47 @@ public class TitanPlayerController : MonoBehaviour
     public bool IsReviving => isReviving;
     public bool IsGroundSliding => networkRemoteVisualOnly ? networkGroundSliding : isGroundSliding;
     public bool IsReloading => isReloading || isStationReloading;
+    public bool IsManualReloading => isReloading;
+    public bool IsAttackingVisual => isAttacking && !isChargingAttack;
+    public bool IsChargingAttackVisual => isChargingAttack;
+    public float AttackNormalizedTimeVisual => Mathf.Clamp01(attackNormalizedTime);
+    private bool networkAttacking;
+    private bool networkChargingAttack;
+    private float networkAttackNormalizedTime;
+    private float networkAttackDuration = 0.85f;
+
+    public void SetNetworkAttackState(bool attacking, bool charging, float normalizedTime)
+    {
+        bool wasAttacking = networkAttacking;
+        networkAttacking = attacking;
+        networkChargingAttack = charging;
+        float clamped = Mathf.Clamp01(normalizedTime);
+        if (attacking && !wasAttacking)
+        {
+            // Fresh swing started: snap cleanly to synced start progress.
+            networkAttackNormalizedTime = clamped;
+            float speedMul = AOTSkillSystem.GetAttackSpeedDurationMultiplier();
+            networkAttackDuration = Mathf.Max(0.15f, (cachedSwordAttackDuration > 0.05f ? cachedSwordAttackDuration : 0.85f) * speedMul);
+        }
+        else if (attacking && clamped > networkAttackNormalizedTime + 0.14f)
+        {
+            // Only catch up forward if significantly behind; never jump backward on stale packets.
+            networkAttackNormalizedTime = clamped;
+        }
+        else if (!attacking)
+        {
+            networkAttackNormalizedTime = 0f;
+        }
+    }
+    public float ManualReloadNormalizedProgress
+    {
+        get
+        {
+            if (!isReloading) return 0f;
+            float duration = Mathf.Max(0.1f, currentManualReloadDuration);
+            return Mathf.Clamp01(1f - (manualReloadFinishTime - Time.time) / duration);
+        }
+    }
     public bool IsStationReloading => isStationReloading;
     public string CombatNotice
     {
@@ -259,8 +326,13 @@ public class TitanPlayerController : MonoBehaviour
     {
         if (networkSpawnLocked || networkRemoteVisualOnly)
             return;
-        if (Time.timeScale == 0f || isDead || isDowned || isReviving || (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused))
+        if (Time.timeScale == 0f || isDead || isDowned || isReviving)
             return;
+        if (AOTMultiplayer.IsConnected && TitanPauseMenu.IsLocalPaused)
+        {
+            ApplyPausedGravityOnly();
+            return;
+        }
 
         Look();
         UpdateManualReload();
@@ -271,6 +343,22 @@ public class TitanPlayerController : MonoBehaviour
         UpdateGroundSlideState();
         HandleAttack();
         HandleManualReload();
+        TryAutoReloadIfEmpty();
+    }
+
+    void ApplyPausedGravityOnly()
+    {
+        if (controller == null || !controller.enabled)
+            return;
+        if (odmController != null && odmController.IsGrappling)
+            return;
+
+        if (controller.isGrounded && verticalVelocity < 0f)
+            verticalVelocity = -2f;
+        else
+            verticalVelocity += gravity * Time.deltaTime;
+
+        controller.Move(Vector3.up * (verticalVelocity * Time.deltaTime));
     }
 
     void LateUpdate()
@@ -288,24 +376,17 @@ public class TitanPlayerController : MonoBehaviour
         UpdateProceduralVisuals();
         LockSlideHipsInPlace();
         ApplyUpperBodyAttackAndChargePose();
+        ApplyManualReloadPose();
 
-        if (isAttacking && !isChargingAttack && animator != null)
+        if (!networkRemoteVisualOnly && isAttacking && !isChargingAttack && animator != null)
         {
-            const float hitWindowStart = 0.5f;
-            float hitWindowEnd = Mathf.Clamp01(hitWindowStart + damageWindowHalfWidth);
-            if (!damageApplied && attackNormalizedTime >= hitWindowStart && attackNormalizedTime <= hitWindowEnd)
+            const float hitWindowEnd = 0.88f;
+            if (!damageApplied && attackNormalizedTime >= attackStartNormalizedTime && attackNormalizedTime <= hitWindowEnd)
             {
                 damageApplied = titanCombat != null && titanCombat.Attack();
             }
 
-            bool strikeWindowEnded = attackNormalizedTime > hitWindowEnd;
-            if (!damageApplied && !swingSoundPlayed && strikeWindowEnded && titanCombat != null)
-            {
-                titanCombat.PlaySwingSound();
-                swingSoundPlayed = true;
-            }
-
-            if (attackNormalizedTime >= 0.88f ||
+            if (attackNormalizedTime >= hitWindowEnd ||
                 Time.time >= attackUnlockTime ||
                 Time.time - attackStartTime >= Mathf.Max(attackFailsafeTime, 1f))
             {
@@ -1180,23 +1261,41 @@ public class TitanPlayerController : MonoBehaviour
 
     void ApplyUpperBodyAttackAndChargePose()
     {
-        if (isAttacking && !isChargingAttack && animator != null && !isDead && !isDowned)
+        bool visualAttacking = networkRemoteVisualOnly ? networkAttacking : (isAttacking && !isChargingAttack);
+        bool visualCharging = networkRemoteVisualOnly ? networkChargingAttack : isChargingAttack;
+
+        if (visualAttacking && animator != null && !isDead && !isDowned)
         {
             EnsureChargePoseCached();
-            float dur = Mathf.Max(0.05f, attackDuration);
-            attackNormalizedTime += Time.deltaTime / dur;
+            float t;
+            float blendIn;
+            float blendOut;
 
-            float blendIn = attackStartNormalizedTime > 0f
-                ? 1f
-                : Mathf.Clamp01((Time.time - attackStartTime) / 0.06f);
-            float blendOut = attackNormalizedTime > 0.78f
-                ? Mathf.Clamp01((0.88f - attackNormalizedTime) / 0.10f)
-                : 1f;
+            if (networkRemoteVisualOnly)
+            {
+                float remoteDur = Mathf.Max(0.15f, networkAttackDuration);
+                networkAttackNormalizedTime = Mathf.Min(1f, networkAttackNormalizedTime + Time.deltaTime / remoteDur);
+                t = Mathf.Clamp01(networkAttackNormalizedTime);
+                blendIn = Mathf.Clamp01(t / 0.08f);
+                blendOut = t > 0.78f ? Mathf.Clamp01((0.96f - t) / 0.18f) : 1f;
+            }
+            else
+            {
+                float dur = Mathf.Max(0.05f, attackDuration);
+                attackNormalizedTime += Time.deltaTime / dur;
+                t = Mathf.Clamp01(attackNormalizedTime);
+                blendIn = attackStartNormalizedTime > 0f
+                    ? 1f
+                    : Mathf.Clamp01((Time.time - attackStartTime) / 0.06f);
+                blendOut = attackNormalizedTime > 0.78f
+                    ? Mathf.Clamp01((0.88f - attackNormalizedTime) / 0.10f)
+                    : 1f;
+            }
+
             float slashWeight = blendIn * blendOut;
-
             if (slashWeight > 0.001f && chargePoseCached && chargeUpperBones != null)
             {
-                SampleUpperBodyFromSwordAttack(Mathf.Clamp01(attackNormalizedTime), sampledAttackRotations);
+                SampleUpperBodyFromSwordAttack(t, sampledAttackRotations);
                 for (int i = 0; i < chargeUpperBones.Length; i++)
                 {
                     Transform bone = chargeUpperBones[i];
@@ -1210,7 +1309,7 @@ public class TitanPlayerController : MonoBehaviour
             return;
         }
 
-        float targetWeight = isChargingAttack && !isDead && !isDowned ? 1f : 0f;
+        float targetWeight = visualCharging && !isDead && !isDowned ? 1f : 0f;
         float speedMul = AOTSkillSystem.GetAttackSpeedDurationMultiplier();
         float blendDuration = (targetWeight > chargePoseWeight
             ? Mathf.Max(0.02f, chargeEnterTransition)
@@ -1289,7 +1388,8 @@ public class TitanPlayerController : MonoBehaviour
         chargePoseWeight = 0f;
 
         float chargeRatio = Mathf.Clamp01(heldTime / Mathf.Max(0.1f, chargeDamageMaxTime));
-        float damageMultiplier = Mathf.Lerp(1f, Mathf.Max(1f, chargeMaxDamageMultiplier), chargeRatio);
+        // Strong Preparation passive gates bonus damage; animation/timing stay identical for everyone.
+        float damageMultiplier = AOTSkillSystem.GetChargeDamageMultiplier(chargeRatio);
         float startOffset = heldTime >= chargeEnterTransition ? chargeHoldNormalizedTime : 0f;
         StartAttackSwing(damageMultiplier, startOffset);
     }
@@ -1313,6 +1413,11 @@ public class TitanPlayerController : MonoBehaviour
         attackNormalizedTime = attackStartNormalizedTime;
         titanCombat?.BeginSwing();
         titanCombat?.SetChargeMultiplier(chargeMultiplier);
+        if (titanCombat != null)
+        {
+            titanCombat.PlaySwingSound();
+            swingSoundPlayed = true;
+        }
 
         EnsureChargePoseCached();
         float speedMul = AOTSkillSystem.GetAttackSpeedDurationMultiplier();
@@ -1325,7 +1430,7 @@ public class TitanPlayerController : MonoBehaviour
     {
         if (!isAttacking)
             return;
-        if (!damageApplied && !swingSoundPlayed && titanCombat != null)
+        if (!swingSoundPlayed && titanCombat != null)
         {
             titanCombat.PlaySwingSound();
             swingSoundPlayed = true;
@@ -1374,7 +1479,9 @@ public class TitanPlayerController : MonoBehaviour
         isReloading = true;
         combatNotice = string.Empty;
         float reloadTime = Mathf.Max(0.1f, manualReloadDuration * AOTSkillSystem.GetReloadDurationMultiplier());
+        currentManualReloadDuration = reloadTime;
         manualReloadFinishTime = Time.time + reloadTime;
+        PlayManualBladeReloadSound();
     }
 
     void UpdateManualReload()
@@ -1383,15 +1490,36 @@ public class TitanPlayerController : MonoBehaviour
             return;
 
         isReloading = false;
+        StopManualBladeReloadSound();
         if (AOTProgression.TryUseManualReload())
             ShowCombatNotice("KILIÇLAR HAZIR", 1.2f);
         else
             ShowCombatNotice("MANUEL RELOAD HAKKI KALMADI", 2.2f);
     }
 
+    void TryAutoReloadIfEmpty()
+    {
+        if (!AOTSkillSystem.HasAutoReload || !AOTProgression.MissionActive)
+            return;
+        if (IsReloading || isAttacking || isChargingAttack || isDowned || isDead || isReviving)
+            return;
+        if (AOTProgression.MissionBladeUsesRemaining > 0 || AOTProgression.MissionReloadsRemaining <= 0)
+            return;
+        if (AOTSupplyStation.IsAnyInRange(transform))
+            return;
+
+        isReloading = true;
+        combatNotice = string.Empty;
+        float reloadTime = Mathf.Max(0.1f, manualReloadDuration * AOTSkillSystem.GetReloadDurationMultiplier());
+        currentManualReloadDuration = reloadTime;
+        manualReloadFinishTime = Time.time + reloadTime;
+        PlayManualBladeReloadSound();
+    }
+
     public void TriggerInstantBladeSwap()
     {
         isReloading = false;
+        StopManualBladeReloadSound();
         AOTProgression.RefillBladesInstant();
         ShowCombatNotice("ACİL BIÇAK DEĞİŞİMİ", 1.4f);
     }
@@ -1414,6 +1542,391 @@ public class TitanPlayerController : MonoBehaviour
         reloadAudioSource.PlayOneShot(stationReloadClip, 0.7f);
     }
 
+    void PlayManualBladeReloadSound()
+    {
+        if (manualBladeReloadClip == null)
+            manualBladeReloadClip = Resources.Load<AudioClip>("AOTAudio/Library/BladeReloadCustom");
+        if (manualBladeReloadClip == null)
+            return;
+
+        if (manualBladeReloadAudioSource == null)
+        {
+            manualBladeReloadAudioSource = gameObject.AddComponent<AudioSource>();
+            manualBladeReloadAudioSource.playOnAwake = false;
+            manualBladeReloadAudioSource.loop = false;
+            manualBladeReloadAudioSource.spatialBlend = 0f;
+        }
+
+        manualBladeReloadAudioSource.Stop();
+        manualBladeReloadAudioSource.clip = manualBladeReloadClip;
+        manualBladeReloadAudioSource.volume = 0.7f;
+        manualBladeReloadAudioSource.pitch = 1f;
+        manualBladeReloadAudioSource.Play();
+    }
+
+    void StopManualBladeReloadSound()
+    {
+        if (manualBladeReloadAudioSource != null && manualBladeReloadAudioSource.isPlaying)
+            manualBladeReloadAudioSource.Stop();
+    }
+
+    public void SetNetworkManualReloadState(bool reloading, float progress)
+    {
+        networkManualReloading = reloading;
+        networkManualReloadProgress = Mathf.Clamp01(progress);
+    }
+
+    void InitializeReloadBones()
+    {
+        if (reloadBonesInitialized || animator == null)
+            return;
+
+        reloadBonesInitialized = true;
+        reloadLeftUpperArm = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+        reloadLeftForearm = animator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+        reloadLeftHand = animator.GetBoneTransform(HumanBodyBones.LeftHand);
+        reloadRightUpperArm = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+        reloadRightForearm = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+        reloadRightHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+        reloadPelvis = animator.GetBoneTransform(HumanBodyBones.Hips);
+
+        Transform[] allTransforms = animator.GetComponentsInChildren<Transform>(true);
+        for (int i = 0; i < allTransforms.Length; i++)
+        {
+            Transform t = allTransforms[i];
+            if (t == null) continue;
+            string n = t.name;
+            if (reloadLeftScabbard == null && n == "Point006")
+                reloadLeftScabbard = t;
+            else if (reloadRightScabbard == null && n == "Point002")
+                reloadRightScabbard = t;
+            else if (reloadLeftHiltBone == null && n == "L1")
+                reloadLeftHiltBone = t;
+            else if (reloadRightHiltBone == null && n == "R1")
+                reloadRightHiltBone = t;
+            else if (reloadLeftBladeBone == null && n == "L2")
+                reloadLeftBladeBone = t;
+            else if (reloadRightBladeBone == null && n == "R2")
+                reloadRightBladeBone = t;
+        }
+
+        if (reloadLeftBladeBone != null)
+        {
+            reloadLeftBladeBaseLocalPos = reloadLeftBladeBone.localPosition;
+            reloadLeftBladeBaseLocalScale = reloadLeftBladeBone.localScale;
+        }
+        if (reloadRightBladeBone != null)
+        {
+            reloadRightBladeBaseLocalPos = reloadRightBladeBone.localPosition;
+            reloadRightBladeBaseLocalScale = reloadRightBladeBone.localScale;
+        }
+
+        reloadLeftScabbardAnchor = EnsureScabbardAnchor(reloadLeftScabbard, "ReloadScabbardAnchor_L");
+        reloadRightScabbardAnchor = EnsureScabbardAnchor(reloadRightScabbard, "ReloadScabbardAnchor_R");
+    }
+
+    static Transform EnsureScabbardAnchor(Transform scabbardBone, string anchorName)
+    {
+        if (scabbardBone == null)
+            return null;
+
+        Transform existing = scabbardBone.Find(anchorName);
+        if (existing != null)
+            return existing;
+
+        GameObject anchorObj = new GameObject(anchorName);
+        Transform anchor = anchorObj.transform;
+        anchor.SetParent(scabbardBone, false);
+        anchor.localPosition = Vector3.zero;
+        anchor.localRotation = Quaternion.identity;
+        anchor.localScale = Vector3.one;
+        return anchor;
+    }
+
+    void RestoreReloadBladeBones()
+    {
+        if (!reloadBladeVisualModified)
+            return;
+
+        if (reloadLeftBladeBone != null)
+        {
+            reloadLeftBladeBone.localPosition = reloadLeftBladeBaseLocalPos;
+            reloadLeftBladeBone.localScale = reloadLeftBladeBaseLocalScale;
+        }
+        if (reloadRightBladeBone != null)
+        {
+            reloadRightBladeBone.localPosition = reloadRightBladeBaseLocalPos;
+            reloadRightBladeBone.localScale = reloadRightBladeBaseLocalScale;
+        }
+        reloadBladeVisualModified = false;
+    }
+
+    static float Smooth01(float t)
+    {
+        t = Mathf.Clamp01(t);
+        return t * t * (3f - 2f * t);
+    }
+
+    void ApplyManualReloadPose()
+    {
+        bool active = !isDead && !isDowned && (networkRemoteVisualOnly ? networkManualReloading : isReloading);
+        if (!active)
+        {
+            RestoreReloadBladeBones();
+            return;
+        }
+
+        InitializeReloadBones();
+        if (reloadLeftUpperArm == null && reloadRightUpperArm == null)
+            return;
+
+        float p = networkRemoteVisualOnly ? Mathf.Clamp01(networkManualReloadProgress) : ManualReloadNormalizedProgress;
+
+        // Verified geometry from AoTWAErenYeager.blend (5_-ODM_1.0_0_0.007, 5_-SwordL/R_1.0_0_0.006):
+        // - Hilts: L1 (990 verts) / R1 (997 verts) stay locked inside the hands at all times.
+        // - Blades: L2 (15 verts) / R2 (15 verts), 0.835m long along L1->L2 / R1->R2.
+        // - Scabbard boxes (0.853m long, outside thighs):
+        //   Left  (Point006): mouth - boneHead = (0.0118, 0.0370, 0.2719), insertDir = (-0.0518, -0.1921, -0.9800)
+        //   Right (Point002): mouth - boneHead = (-0.0093, 0.0370, 0.2719), insertDir = (0.0506, -0.1935, -0.9798)
+        float armBlend;
+        if (p < 0.18f)
+            armBlend = Smooth01(p / 0.18f);
+        else if (p > 0.82f)
+            armBlend = 1f - Smooth01((p - 0.82f) / 0.18f);
+        else
+            armBlend = 1f;
+
+        float wristAlignBlend;
+        if (p < 0.10f)
+            wristAlignBlend = 0f;
+        else if (p < 0.26f)
+            wristAlignBlend = Smooth01((p - 0.10f) / 0.16f);
+        else if (p < 0.80f)
+            wristAlignBlend = 1f;
+        else
+            wristAlignBlend = 1f - Smooth01((p - 0.80f) / 0.20f);
+
+        // Build an orthonormal torso frame directly from the animated bones so
+        // the upper body reloads cleanly while lower body continues Idle/Walk/Run/Slide/Flight.
+        Transform root = animator != null ? animator.transform : transform;
+        Vector3 pelvisPos = reloadPelvis != null ? reloadPelvis.position : root.position + root.up * 0.9408f;
+        Vector3 shoulderMid = (reloadLeftUpperArm != null && reloadRightUpperArm != null)
+            ? (reloadLeftUpperArm.position + reloadRightUpperArm.position) * 0.5f
+            : pelvisPos + root.up * 0.4312f;
+
+        Vector3 torsoRight = (reloadLeftUpperArm != null && reloadRightUpperArm != null)
+            ? (reloadRightUpperArm.position - reloadLeftUpperArm.position)
+            : root.right;
+        if (torsoRight.sqrMagnitude < 0.0001f)
+            torsoRight = root.right;
+        torsoRight.Normalize();
+
+        Vector3 torsoUp = shoulderMid - pelvisPos;
+        if (torsoUp.sqrMagnitude < 0.0001f)
+            torsoUp = root.up;
+        torsoUp.Normalize();
+
+        Vector3 torsoFwd = Vector3.Cross(torsoRight, torsoUp);
+        if (torsoFwd.sqrMagnitude < 0.0001f)
+            torsoFwd = root.forward;
+        torsoFwd.Normalize();
+        torsoUp = Vector3.Cross(torsoFwd, torsoRight).normalized;
+
+        // Exact scabbard mouth anchors and insertion axes from 5_-ODM_1.0_0_0.007 mesh geometry:
+        // - Front opening plate (Y = -0.30..-0.20): X = ±0.146..±0.224 (center X = ±0.185m),
+        //   Z = 0.795..0.897 (center Z = 0.846m, i.e. -0.095m below pelvis at 0.941m), front mouth ~+0.250m.
+        // Update the explicit child anchors (ReloadScabbardAnchor_L/R) so the mouth position and
+        // insertion axis (+forward) are directly inspectable in the Hierarchy.
+        Vector3 leftInsertDir = (-torsoRight * 0.052f - torsoUp * 0.192f - torsoFwd * 0.980f).normalized;
+        Vector3 rightInsertDir = (torsoRight * 0.051f - torsoUp * 0.194f - torsoFwd * 0.980f).normalized;
+
+        Vector3 leftMouthPelvis = pelvisPos - torsoRight * 0.185f - torsoUp * 0.095f + torsoFwd * 0.250f;
+        Vector3 rightMouthPelvis = pelvisPos + torsoRight * 0.185f - torsoUp * 0.095f + torsoFwd * 0.250f;
+        Vector3 leftMouth = reloadLeftScabbard != null
+            ? Vector3.Lerp(leftMouthPelvis, reloadLeftScabbard.position + torsoRight * 0.0118f + torsoUp * 0.0370f + torsoFwd * 0.2719f, 0.5f)
+            : leftMouthPelvis;
+        Vector3 rightMouth = reloadRightScabbard != null
+            ? Vector3.Lerp(rightMouthPelvis, reloadRightScabbard.position - torsoRight * 0.0093f + torsoUp * 0.0370f + torsoFwd * 0.2719f, 0.5f)
+            : rightMouthPelvis;
+
+        if (reloadLeftScabbardAnchor != null)
+        {
+            reloadLeftScabbardAnchor.position = leftMouth;
+            reloadLeftScabbardAnchor.rotation = Quaternion.LookRotation(leftInsertDir, torsoUp);
+        }
+        if (reloadRightScabbardAnchor != null)
+        {
+            reloadRightScabbardAnchor.position = rightMouth;
+            reloadRightScabbardAnchor.rotation = Quaternion.LookRotation(rightInsertDir, torsoUp);
+        }
+
+        // Exact mirror-symmetric 2.58s timeline driven by a single scalar insertDepth (0 = at mouth lead, 1 = fully inside).
+        // 0.00 - 0.18: Approach mouth anchor along its axis (bladeScale = 1).
+        // 0.18 - 0.26: Hold squarely aligned with insertDir right in front of the mouth (bladeScale = 1).
+        // 0.26 - 0.46: Insert straight along +insertDir (insertDepth: 0 -> 1); blade disappears cleanly before d = 1.
+        // 0.46 - 0.58: Fully hidden inside scabbard (insertDepth = 1, bladeScale = 0). No lateral or vertical jump.
+        // 0.58 - 0.80: Draw straight back along -insertDir (insertDepth: 1 -> 0) — exact mirror inverse of insert.
+        // 0.80 - 1.00: Release IK and return to combat-ready stance (bladeScale = 1).
+        float insertDepth;
+        if (p < 0.26f)
+            insertDepth = 0f;
+        else if (p < 0.46f)
+            insertDepth = Smooth01((p - 0.26f) / 0.20f);
+        else if (p < 0.58f)
+            insertDepth = 1f;
+        else if (p < 0.80f)
+            insertDepth = 1f - Smooth01((p - 0.58f) / 0.22f);
+        else
+            insertDepth = 0f;
+
+        // Distance of the blade base (L2/R2) in front of the scabbard mouth along -insertDir.
+        // Reaches 0 exactly at full insertion (insertDepth = 1).
+        float bladeBaseLead = Mathf.Lerp(0.18f, 0f, insertDepth);
+
+        // Keep the blade completely hidden (scale 0) for the entire time the hands are back near/behind
+        // the scabbard (0.12 - 0.86) so it never clips through the torso or pokes out the back.
+        float bladeScale;
+        if (p < 0.12f)
+            bladeScale = 1f - Smooth01(p / 0.12f);
+        else if (p <= 0.86f)
+            bladeScale = 0f;
+        else
+            bladeScale = Smooth01((p - 0.86f) / 0.14f);
+
+        // Solve IK FROM the blade base (L2/R2) back to the wrist so rotating the wrist never swings the blade off-axis.
+        if (reloadLeftUpperArm != null && reloadLeftForearm != null && reloadLeftHand != null)
+        {
+            Vector3 leftBladeTarget = leftMouth - leftInsertDir * bladeBaseLead;
+            Vector3 leftPole = reloadLeftUpperArm.position - torsoRight * 0.28f - torsoFwd * 0.24f - torsoUp * 0.18f;
+            SolveArmForBladeBaseAndAxis(
+                reloadLeftUpperArm, reloadLeftForearm, reloadLeftHand,
+                reloadLeftHiltBone, reloadLeftBladeBone,
+                leftBladeTarget, leftInsertDir, leftPole, torsoUp,
+                armBlend, wristAlignBlend);
+        }
+
+        if (reloadRightUpperArm != null && reloadRightForearm != null && reloadRightHand != null)
+        {
+            Vector3 rightBladeTarget = rightMouth - rightInsertDir * bladeBaseLead;
+            Vector3 rightPole = reloadRightUpperArm.position + torsoRight * 0.28f - torsoFwd * 0.24f - torsoUp * 0.18f;
+            SolveArmForBladeBaseAndAxis(
+                reloadRightUpperArm, reloadRightForearm, reloadRightHand,
+                reloadRightHiltBone, reloadRightBladeBone,
+                rightBladeTarget, rightInsertDir, rightPole, torsoUp,
+                armBlend, wristAlignBlend);
+        }
+
+        // Keep blade base pinned to hilt socket (localPosition unchanged) and scale proportionally to 0 inside the scabbard.
+        ApplyBladeOnlyReloadTransform(reloadLeftBladeBone, reloadLeftBladeBaseLocalPos, reloadLeftBladeBaseLocalScale, bladeScale);
+        ApplyBladeOnlyReloadTransform(reloadRightBladeBone, reloadRightBladeBaseLocalPos, reloadRightBladeBaseLocalScale, bladeScale);
+        reloadBladeVisualModified = true;
+    }
+
+    static void SolveArmForBladeBaseAndAxis(
+        Transform upper, Transform fore, Transform hand,
+        Transform hiltBone, Transform bladeBone,
+        Vector3 targetBladeBaseWorld, Vector3 targetBladeDir,
+        Vector3 poleWorld, Vector3 fallbackUp,
+        float armWeight, float wristWeight)
+    {
+        if (upper == null || fore == null || hand == null || armWeight <= 0.001f)
+            return;
+
+        if (hiltBone == null || bladeBone == null)
+        {
+            SolveTwoBoneArmIK(upper, fore, hand, targetBladeBaseWorld, poleWorld, fallbackUp, armWeight);
+            return;
+        }
+
+        // Two iterations eliminate the ~21.8cm wrist->L1->L2 arc offset caused by rotating the hand after IK.
+        for (int iter = 0; iter < 2; iter++)
+        {
+            Quaternion origHandRot = hand.rotation;
+            Vector3 curBladeDir = bladeBone.position - hiltBone.position;
+            Quaternion desiredHandRot = origHandRot;
+            if (curBladeDir.sqrMagnitude > 0.00001f)
+            {
+                curBladeDir.Normalize();
+                Quaternion alignDelta = Quaternion.FromToRotation(curBladeDir, targetBladeDir);
+                desiredHandRot = Quaternion.Slerp(origHandRot, alignDelta * origHandRot, wristWeight);
+            }
+
+            Vector3 localHandToBlade = Quaternion.Inverse(origHandRot) * (bladeBone.position - hand.position);
+            Vector3 wristTarget = targetBladeBaseWorld - (desiredHandRot * localHandToBlade);
+            SolveTwoBoneArmIK(upper, fore, hand, wristTarget, poleWorld, fallbackUp, armWeight);
+
+            if (wristWeight > 0.001f)
+            {
+                Vector3 postBladeDir = bladeBone.position - hiltBone.position;
+                if (postBladeDir.sqrMagnitude > 0.00001f)
+                {
+                    postBladeDir.Normalize();
+                    Quaternion alignDelta = Quaternion.FromToRotation(postBladeDir, targetBladeDir);
+                    hand.rotation = Quaternion.Slerp(hand.rotation, alignDelta * hand.rotation, wristWeight);
+                }
+            }
+        }
+    }
+
+    static void ApplyBladeOnlyReloadTransform(Transform bladeBone, Vector3 baseLocalPos,
+        Vector3 baseLocalScale, float scaleFactor)
+    {
+        if (bladeBone == null)
+            return;
+
+        bladeBone.localPosition = baseLocalPos;
+        float clamped = Mathf.Clamp01(scaleFactor);
+        bladeBone.localScale = baseLocalScale * clamped;
+    }
+
+    static void SolveTwoBoneArmIK(Transform upper, Transform fore, Transform hand,
+        Vector3 targetWorld, Vector3 poleWorld, Vector3 fallbackUp, float weight)
+    {
+        if (upper == null || fore == null || hand == null || weight <= 0.001f)
+            return;
+
+        Vector3 upperPos = upper.position;
+        Vector3 forePos = fore.position;
+        Vector3 handPos = hand.position;
+
+        float len1 = Vector3.Distance(upperPos, forePos);
+        float len2 = Vector3.Distance(forePos, handPos);
+        if (len1 < 0.001f || len2 < 0.001f)
+            return;
+
+        Vector3 toTarget = targetWorld - upperPos;
+        float maxReach = Mathf.Max(0.05f, (len1 + len2) - 0.005f);
+        float minReach = Mathf.Max(0.04f, Mathf.Abs(len1 - len2) + 0.005f);
+        float dist = Mathf.Clamp(toTarget.magnitude, minReach, maxReach);
+        Vector3 dir = toTarget.sqrMagnitude > 0.00001f ? toTarget.normalized : (handPos - upperPos).normalized;
+
+        Vector3 poleDir = poleWorld - upperPos;
+        Vector3 bendNormal = Vector3.Cross(dir, poleDir);
+        if (bendNormal.sqrMagnitude < 0.00001f)
+            bendNormal = Vector3.Cross(dir, fallbackUp);
+        if (bendNormal.sqrMagnitude < 0.00001f)
+            return;
+        bendNormal.Normalize();
+
+        float cosAngle = Mathf.Clamp((len1 * len1 + dist * dist - len2 * len2) / (2f * len1 * dist), -1f, 1f);
+        float angle = Mathf.Acos(cosAngle) * Mathf.Rad2Deg;
+        Vector3 desiredUpperDir = Quaternion.AngleAxis(angle, bendNormal) * dir;
+        Vector3 desiredElbowPos = upperPos + desiredUpperDir * len1;
+        Vector3 desiredForeDir = (upperPos + dir * dist - desiredElbowPos).normalized;
+
+        Quaternion origUpperRot = upper.rotation;
+        Vector3 curUpperDir = (forePos - upperPos).normalized;
+        Quaternion targetUpperRot = Quaternion.FromToRotation(curUpperDir, desiredUpperDir) * origUpperRot;
+        upper.rotation = Quaternion.Slerp(origUpperRot, targetUpperRot, weight);
+
+        Vector3 updatedForePos = fore.position;
+        Vector3 updatedHandPos = hand.position;
+        Vector3 curForeDir = (updatedHandPos - updatedForePos).normalized;
+        Quaternion postUpperForeRot = fore.rotation;
+        Quaternion targetForeRot = Quaternion.FromToRotation(curForeDir, desiredForeDir) * postUpperForeRot;
+        fore.rotation = Quaternion.Slerp(postUpperForeRot, targetForeRot, weight);
+    }
+
     bool UpdateStationReload()
     {
         if (!isStationReloading || Time.time < stationReloadFinishTime)
@@ -1421,10 +1934,33 @@ public class TitanPlayerController : MonoBehaviour
 
         isStationReloading = false;
         if (AOTSupplyStation.CompleteReload(this, odmController))
+        {
+            ApplyStationReloadHealing();
             ShowCombatNotice("İKMAL TAMAMLANDI", 1.2f);
+        }
         else
+        {
             ShowCombatNotice("İKMAL BAŞARISIZ", 2.2f);
+        }
         return true;
+    }
+
+    void ApplyStationReloadHealing()
+    {
+        if (AOTMultiplayer.IsConnected)
+        {
+            AOTNetworkPlayer netPlayer = GetComponent<AOTNetworkPlayer>();
+            if (netPlayer != null && netPlayer.IsSpawned && netPlayer.IsOwner)
+                netPlayer.NotifyStationReloadCompleted(AOTSkillSystem.HasSupplyHeal);
+            return;
+        }
+
+        // Solo: Blouse (+50%) and SupplyHeal (+25%) stack cleanly up to 75% max HP.
+        float healPct = 0f;
+        if (AOTFamilySystem.IsActiveFamily(AOTFamilyId.Blouse)) healPct += 0.50f;
+        if (AOTSkillSystem.HasSupplyHeal) healPct += AOTSkillSystem.SupplyHealPercent;
+        if (healPct > 0f)
+            Heal(Mathf.Max(1, Mathf.RoundToInt(maxHealth * healPct)));
     }
 
     void ShowCombatNotice(string message, float duration)
@@ -1518,8 +2054,9 @@ public class TitanPlayerController : MonoBehaviour
             if (sideFlipTimer <= 0f && animator != null)
                 animator.SetBool(IsSideFlippingHash, false);
         }
-        downedPoseBlend = Mathf.MoveTowards(downedPoseBlend, isDowned ? 1f : 0f, dt * 6f);
-        revivePoseBlend = Mathf.MoveTowards(revivePoseBlend, !isDowned && isReviving ? 1f : 0f, dt * 7f);
+        bool lyingDown = isDowned || isDead;
+        downedPoseBlend = Mathf.MoveTowards(downedPoseBlend, lyingDown ? 1f : 0f, dt * 6f);
+        revivePoseBlend = Mathf.MoveTowards(revivePoseBlend, !lyingDown && isReviving ? 1f : 0f, dt * 7f);
         bool slideLiftActive = !isDowned && !isReviving && !isDead && IsInRunningSlideVisualState();
         slideVisualLiftBlend = Mathf.MoveTowards(slideVisualLiftBlend, slideLiftActive ? 1f : 0f, dt * (slideLiftActive ? 30f : 9f));
 
@@ -1622,8 +2159,10 @@ public class TitanPlayerController : MonoBehaviour
         if (downedPoseBlend > 0.001f)
         {
             float easedDown = downedPoseBlend * downedPoseBlend * (3f - 2f * downedPoseBlend);
-            rotationOffset = Quaternion.AngleAxis(82f * easedDown, Vector3.right) * rotationOffset;
-            positionOffset += Vector3.down * (0.45f * easedDown);
+            // Lay supine (-88 deg around X = face up) and lift slightly so the back and limbs
+            // rest on top of the ground instead of sinking into the floor.
+            rotationOffset = Quaternion.AngleAxis(-88f * easedDown, Vector3.right) * rotationOffset;
+            positionOffset += Vector3.up * (0.14f * easedDown);
         }
         else if (revivePoseBlend > 0.001f)
         {
@@ -1636,14 +2175,55 @@ public class TitanPlayerController : MonoBehaviour
         visual.localPosition = visualBaseLocalPosition + positionOffset;
     }
 
+    AOTFamilyId GetEffectiveFamily()
+    {
+        if (AOTMultiplayer.IsConnected)
+        {
+            AOTNetworkPlayer netPlayer = GetComponent<AOTNetworkPlayer>();
+            if (netPlayer != null && netPlayer.IsSpawned)
+                return (AOTFamilyId)netPlayer.SelectedFamily.Value;
+        }
+        return AOTFamilySystem.SelectedFamily;
+    }
+
     public void TakeDamage(int damage)
+    {
+        TakeDamage(damage, null);
+    }
+
+    public void TakeDamage(int damage, TitanHealth attackerTitan)
     {
         if (isDead || isDowned || damage <= 0)
             return;
-        int actualDamage = Mathf.Min(damage, currentHealth);
-        currentHealth -= damage;
-        currentHealth = Mathf.Clamp(currentHealth, 0, maxHealth);
+
+        AOTFamilyId family = GetEffectiveFamily();
+        int finalDamage = damage;
+
+        // Reiss passive: -50% incoming damage while HP is between 30% and 50% inclusive.
+        if (family == AOTFamilyId.Reiss && maxHealth > 0)
+        {
+            float hpRatio = currentHealth / (float)maxHealth;
+            if (hpRatio >= 0.30f && hpRatio <= 0.50f)
+                finalDamage = Mathf.Max(1, Mathf.RoundToInt(damage * 0.5f));
+        }
+
+        int actualDamage = Mathf.Min(finalDamage, currentHealth);
+        currentHealth = Mathf.Clamp(currentHealth - finalDamage, 0, maxHealth);
         AOTProgression.RecordPlayerDamage(actualDamage);
+        if (actualDamage > 0 && AOTMultiplayer.IsConnected)
+        {
+            AOTNetworkPlayer dmgNetPlayer = GetComponent<AOTNetworkPlayer>();
+            if (dmgNetPlayer != null && dmgNetPlayer.IsSpawned)
+                dmgNetPlayer.NotifyDamageTakenForObjectives();
+        }
+
+        // Leonhart passive: reflect 10% of the attacking Titan's max HP back to it (non-recursive).
+        if (family == AOTFamilyId.Leonhart && attackerTitan != null && actualDamage > 0)
+        {
+            float reflected = Mathf.Max(0.1f, attackerTitan.maxHealth * 0.10f);
+            attackerTitan.ApplyReflectedDamage(reflected);
+        }
+
         if (currentHealth <= 0)
         {
             if (AOTMultiplayer.IsConnected)
@@ -1655,8 +2235,48 @@ public class TitanPlayerController : MonoBehaviour
                     return;
                 }
             }
+
+            // Solo Braun passive: prevent lethal damage once per mission, keep 50% HP without going down.
+            if (family == AOTFamilyId.Braun && !AOTFamilySystem.BraunUsedThisMission)
+            {
+                AOTFamilySystem.MarkBraunUsed();
+                currentHealth = Mathf.Clamp(Mathf.RoundToInt(maxHealth * 0.50f), 1, maxHealth);
+                ShowCombatNotice("BRAUN: SON DİRENİŞ!", 2.2f);
+                return;
+            }
+
+            // Solo Yeager passive: auto-revive once per mission with 100% HP, gas, and blades.
+            if (family == AOTFamilyId.Yeager && !AOTFamilySystem.YeagerUsedThisMission)
+            {
+                AOTFamilySystem.MarkYeagerUsed();
+                ReviveFromDowned(maxHealth);
+                if (odmController != null) odmController.RefillGas();
+                AOTProgression.RefillBladesInstant();
+                ShowCombatNotice("YEAGER: OTOMATİK DİRİLİŞ!", 2.4f);
+                return;
+            }
+
+            // Solo Smith passive: once per mission, save from mission failure with 50% HP.
+            if (family == AOTFamilyId.Smith && !AOTFamilySystem.SmithUsedThisMission)
+            {
+                AOTFamilySystem.MarkSmithUsed();
+                ReviveFromDowned(Mathf.Max(1, Mathf.RoundToInt(maxHealth * 0.50f)));
+                ShowCombatNotice("SMITH: SON UMUT!", 2.4f);
+                return;
+            }
+
             Die();
         }
+    }
+
+    public int Heal(int amount)
+    {
+        if (isDead || isDowned || amount <= 0 || currentHealth >= maxHealth)
+            return 0;
+
+        int previousHealth = currentHealth;
+        currentHealth = Mathf.Clamp(currentHealth + amount, 0, maxHealth);
+        return currentHealth - previousHealth;
     }
 
     public void Die()

@@ -114256,6 +114256,7 @@ MonoBehaviour:
   hookReleaseClip: {fileID: 0}
   gasReleaseClip: {fileID: 0}
   boostClip: {fileID: 0}
+  autoNapeLockViewportRadius: 0.085
 --- !u!114 &1510457413
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -114279,9 +114280,27 @@ MonoBehaviour:
   damageMoment: 0.5
   damageWindowHalfWidth: 0.25
   attackFailsafeTime: 5
+  chargeDamageMaxTime: 2
+  chargeMaxDamageMultiplier: 2
+  chargeCancelTime: 6
+  chargeEnterTransition: 0.16
+  chargeHoldNormalizedTime: 0.28
+  chargeCancelTransition: 0.18
+  manualReloadDuration: 2.58
+  useProceduralFlightPose: 0
+  flightModelVerticalOffset: 1.35
+  flightPoseTransitionDuration: 0.35
+  flightLateralResponse: 0.14
+  flightBankAmount: 0.18
+  flightTorsoLean: -0.42
+  flightLegTrail: 0.35
+  flightForwardLeanDegrees: 8
+  flightCameraTransition: 0.22
+  flightCameraSideOffset: 0.85
   maxHealth: 100
   currentHealth: 100
   isDead: 0
+  slideVisualVerticalOffset: 0.48
 --- !u!143 &1510457414
 CharacterController:
   m_ObjectHideFlags: 0
@@ -174036,14 +174055,6 @@ BoxCollider:
   serializedVersion: 3
   m_Size: {x: 39, y: 3.8, z: 37}
   m_Center: {x: 0, y: 0, z: 0}
---- !u!1660057539 &9223372036854775807
-SceneRoots:
-  m_ObjectHideFlags: 0
-  m_Roots:
-  - {fileID: 843335213}
-  - {fileID: 1871975668}
-  - {fileID: 1510457418}
-  - {fileID: 1314994662}
 --- !u!64 &2147310001
 MeshCollider:
   m_ObjectHideFlags: 0
@@ -178136,3 +178147,11 @@ MeshCollider:
   m_Convex: 0
   m_CookingOptions: 30
   m_Mesh: {fileID: 4300000, guid: 7db3f4b39e77c744290b0a9c072fda7f, type: 2}
+--- !u!1660057539 &9223372036854775807
+SceneRoots:
+  m_ObjectHideFlags: 0
+  m_Roots:
+  - {fileID: 843335213}
+  - {fileID: 1871975668}
+  - {fileID: 1510457418}
+  - {fileID: 1314994662}

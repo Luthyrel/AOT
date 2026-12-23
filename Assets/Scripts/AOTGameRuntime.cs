@@ -5,7 +5,20 @@ using UnityEngine.SceneManagement;
 /// <summary>Connects the existing Eren, ODM and Titan components to the mission flow.</summary>
 public sealed class AOTGameRuntime : MonoBehaviour
 {
-    enum Page { Main, Missions, Party, Equipment, SkillTree, Settings, Stats, Profile, Leaderboards, Results }
+    enum Page { Main, Missions, Party, Equipment, SkillTree, Family, Settings, Stats, Profile, Leaderboards, Results }
+
+    // Family Spin UI state
+    private bool familySpinning;
+    private float familySpinStartTime;
+    private float familySpinDuration = 3.2f;
+    private AOTFamilyId familySpinTarget = AOTFamilyId.None;
+    private AOTFamilyId familySpinDisplay = AOTFamilyId.None;
+    private bool familySpinWasNew;
+    private float familyNextRollTick;
+    private bool familyHasResult;
+    private float familyCollectionScrollY;
+    private AOTFamilyId familySpinPrevSelected = AOTFamilyId.None;
+    private int familySpinPrevOwnedCount;
     static AOTGameRuntime instance;
     public static bool IsRunning => instance != null;
     public static bool IsMenuOpen => instance != null && instance.menuScene;
@@ -320,9 +333,9 @@ public sealed class AOTGameRuntime : MonoBehaviour
             }
         }
 
-        if (active >= targetCount) return;
+        if (active >= targetCount) { AOTOptionalObjectives.SyncTotalTitansOnMap(active); return; }
         GameObject prefab = Resources.Load<GameObject>("AOTBasicTitan");
-        if (prefab == null) return;
+        if (prefab == null) { AOTOptionalObjectives.SyncTotalTitansOnMap(active); return; }
         for (int i = active; i < targetCount; i++)
         {
             Vector3 position = GetTitanSpawnPoint(i, targetCount);
@@ -339,6 +352,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
                 if (networkObject != null) networkObject.Spawn();
             }
         }
+        AOTOptionalObjectives.SyncTotalTitansOnMap(targetCount);
     }
 
     Vector3 GetTitanSpawnPoint(int index, int count)
@@ -449,15 +463,18 @@ public sealed class AOTGameRuntime : MonoBehaviour
         }
         if (!sceneReady || !AOTProgression.MissionActive || resultShown) return;
         AOTProgression.TickMission(Time.deltaTime);
-        if (player != null && player.isDead) FinishMission(false);
-        else if (AOTProgression.MissionTitanKills >= AOTProgression.MissionTitanTarget) FinishMission(true);
+        if (player != null && player.isDead && (!AOTMultiplayer.IsConnected || AOTMultiplayer.AreAllConnectedPlayersDead()))
+            FinishMission(false);
+        else if (AOTProgression.MissionTitanKills >= AOTProgression.MissionTitanTarget)
+            FinishMission(true);
     }
 
-    void FinishMission(bool success)
+    void FinishMission(bool success, bool fromNetworkSync = false)
     {
         if (resultShown) return;
+        resultShown = true;
         missionSuccess = success;
-        if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
+        if (!fromNetworkSync && AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost)
         {
             AOTNetworkPlayer hostPlayer = AOTMultiplayer.LocalPlayer != null
                 ? AOTMultiplayer.LocalPlayer.GetComponent<AOTNetworkPlayer>()
@@ -470,7 +487,6 @@ public sealed class AOTGameRuntime : MonoBehaviour
             AOTProgression.MissionPersonalTitanKills, AOTProgression.MissionOdmDamage,
             success, AOTProgression.MissionBestKillStreak);
         missionReward = AOTProgression.FinishMission(success);
-        resultShown = true;
         UpdateDiscordPresence();
         page = Page.Results;
         if (!AOTMultiplayer.IsConnected)
@@ -482,7 +498,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
     public static void ApplySyncedMissionResults(bool success)
     {
         if (instance == null || instance.resultShown) return;
-        instance.FinishMission(success);
+        instance.FinishMission(success, true);
     }
 
     void OnGUI()
@@ -545,10 +561,35 @@ public sealed class AOTGameRuntime : MonoBehaviour
             case Page.Party: AOTMultiplayer.DrawPartyMenu(scale); break;
             case Page.Equipment: DrawEquipment(scale); break;
             case Page.SkillTree: DrawSkillTree(scale); break;
+            case Page.Family: DrawFamilyPage(scale); break;
             case Page.Settings: DrawSettings(scale); break;
             case Page.Stats: DrawStats(scale); break;
             case Page.Profile: DrawProfile(scale); break;
             case Page.Leaderboards: DrawLeaderboards(scale); break;
+        }
+
+        string notice = AOTMultiplayer.DisconnectNotice;
+        if (!string.IsNullOrEmpty(notice))
+        {
+            float nw = Mathf.Clamp(560f * scale, 360f, Screen.width * 0.82f);
+            float nh = 54f * scale;
+            float btnW = 112f * scale;
+            float nx = (Screen.width - nw) * 0.5f;
+            float ny = Screen.height - nh - 26f * scale;
+            GUI.color = new Color(0.88f, 0.34f, 0.28f, 0.85f);
+            GUI.DrawTexture(new Rect(nx - 1f, ny - 1f, nw + 2f, nh + 2f), Texture2D.whiteTexture);
+            GUI.color = new Color(0.08f, 0.05f, 0.05f, 0.94f);
+            GUI.DrawTexture(new Rect(nx, ny, nw, nh), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+            GUI.Label(new Rect(nx + 16f * scale, ny + 6f * scale, nw - btnW - 40f * scale, nh - 12f * scale), notice, bodyStyle);
+            GUIStyle okStyle = new GUIStyle(GUI.skin.button)
+            {
+                fontSize = Mathf.Max(12, Mathf.RoundToInt(14f * scale)),
+                alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(8, 8, 2, 2)
+            };
+            if (GUI.Button(new Rect(nx + nw - btnW - 14f * scale, ny + 9f * scale, btnW, nh - 18f * scale), "TAMAM", okStyle))
+                AOTMultiplayer.ClearDisconnectNotice();
         }
     }
 
@@ -568,11 +609,16 @@ public sealed class AOTGameRuntime : MonoBehaviour
             showResetConfirm = false;
             page = Page.SkillTree;
         }
-        if (MenuButton("STATS", new Rect(x, y + 176f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Stats;
-        if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 176f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Profile;
-        if (MenuButton("SETTINGS", new Rect(x, y + 230f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Settings;
-        if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 284f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Party;
-        GUI.Label(new Rect(x - 100f * scale, y + 340f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
+        string familyLabel = AOTFamilySystem.AvailableSpins > 0
+            ? "FAMILY  (" + AOTFamilySystem.AvailableSpins + " SPIN)"
+            : "FAMILY";
+        if (MenuButton(familyLabel, new Rect(x, y + 176f * scale, 350f * scale, 46f * scale), AOTFamilySystem.AvailableSpins > 0, scale))
+            page = Page.Family;
+        if (MenuButton("STATS", new Rect(x, y + 230f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Stats;
+        if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 230f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Profile;
+        if (MenuButton("SETTINGS", new Rect(x, y + 284f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Settings;
+        if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 338f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Party;
+        GUI.Label(new Rect(x - 100f * scale, y + 394f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
         DrawOnlineProfile(scale);
     }
 
@@ -591,35 +637,48 @@ public sealed class AOTGameRuntime : MonoBehaviour
         {
             GUI.Label(new Rect(x + 18f * scale, y + 49f * scale, width - 36f * scale, 65f * scale),
                 "Cloud profile is not configured. You can still play missions offline.", mutedStyle);
-            GUI.Label(new Rect(x + 18f * scale, y + 110f * scale, width - 36f * scale, 48f * scale),
+            if (MenuButton("ONLINE LEADERBOARDS", new Rect(x + 18f * scale, y + 130f * scale, width - 36f * scale, 34f * scale), true, scale))
+                page = Page.Leaderboards;
+            GUI.Label(new Rect(x + 18f * scale, y + 169f * scale, width - 36f * scale, 28f * scale),
                 "No local-only leaderboard is shown.", mutedStyle);
         }
         else if (!online.IsReady)
         {
-            GUI.Label(new Rect(x + 18f * scale, y + 49f * scale, width - 36f * scale, 90f * scale),
+            GUI.Label(new Rect(x + 18f * scale, y + 49f * scale, width - 36f * scale, 70f * scale),
                 online.Status, mutedStyle);
+            if (MenuButton("ONLINE LEADERBOARDS", new Rect(x + 18f * scale, y + 130f * scale, width - 36f * scale, 34f * scale), true, scale))
+            {
+                page = Page.Leaderboards;
+                _ = online.RefreshLeaderboardsAsync();
+            }
         }
-        else if (online.NeedsNickname || editingNickname)
+        else if (editingNickname)
         {
             GUI.Label(new Rect(x + 18f * scale, y + 48f * scale, width - 36f * scale, 28f * scale),
                 online.NeedsNickname ? "Choose your unique nickname" : "Change nickname (old names stay reserved)", bodyStyle);
             nicknameDraft = GUI.TextField(new Rect(x + 18f * scale, y + 83f * scale, width - 36f * scale, 34f * scale),
                 nicknameDraft ?? string.Empty, 16);
-            if (MenuButton(online.IsBusy ? "SAVING…" : "SAVE ONLINE NICKNAME",
-                new Rect(x + 18f * scale, y + 126f * scale, width - 36f * scale, 34f * scale), true, scale,
+            float halfBtnW = (width - 44f * scale) * 0.5f;
+            if (MenuButton(online.IsBusy ? "SAVING…" : "SAVE NICKNAME",
+                new Rect(x + 18f * scale, y + 126f * scale, halfBtnW, 34f * scale), true, scale,
                 !online.IsBusy))
                 SaveNicknameAsync(online);
+            if (MenuButton("CANCEL",
+                new Rect(x + 26f * scale + halfBtnW, y + 126f * scale, halfBtnW, 34f * scale), false, scale,
+                !online.IsBusy))
+                editingNickname = false;
             GUI.Label(new Rect(x + 18f * scale, y + 165f * scale, width - 36f * scale, 32f * scale),
                 online.Status, mutedStyle);
         }
         else
         {
+            string displayName = string.IsNullOrEmpty(online.Nickname) ? "—" : online.Nickname;
             GUI.Label(new Rect(x + 18f * scale, y + 50f * scale, width - 36f * scale, 30f * scale),
-                "SCOUT  /  " + online.Nickname, bodyStyle);
+                "SCOUT  /  " + displayName, bodyStyle);
             if (MenuButton("CHANGE NICKNAME", new Rect(x + 18f * scale, y + 86f * scale, width - 36f * scale, 34f * scale), false, scale))
             {
                 editingNickname = true;
-                nicknameDraft = online.Nickname;
+                nicknameDraft = online.Nickname ?? string.Empty;
             }
             if (MenuButton("ONLINE LEADERBOARDS", new Rect(x + 18f * scale, y + 130f * scale, width - 36f * scale, 34f * scale), true, scale))
             {
@@ -627,12 +686,6 @@ public sealed class AOTGameRuntime : MonoBehaviour
                 _ = online.RefreshLeaderboardsAsync();
             }
             GUI.Label(new Rect(x + 18f * scale, y + 169f * scale, width - 36f * scale, 28f * scale), online.Status, mutedStyle);
-        }
-        if (online.IsReady && online.NeedsNickname && !editingNickname)
-        {
-            // The first-run name prompt stays available until a unique cloud name is saved.
-            editingNickname = true;
-            nicknameDraft = string.Empty;
         }
     }
 
@@ -833,7 +886,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         // --- WIDE DUAL-COLUMN VERTICAL SCROLLABLE SKILL TREE (BOTH PASSIVE & ACTIVE STRAIGHT DOWN) ---
         float detailBarH = 92f * scale;
         Rect viewport = new Rect(treeX, topY, treeW, contentH - detailBarH - 10f * scale);
-        float canvasH = 1580f * scale;
+        float canvasH = 1810f * scale;
         float maxScroll = Mathf.Max(0f, canvasH - viewport.height);
 
         // Mouse wheel scrolls ONLY inside the Skill Tree viewport when no modal is open.
@@ -878,22 +931,31 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.color = Color.white;
 
         // Passive Skills — straight vertical line downward (no side branches!)
-        Vector2 pFastReload = new Vector2(passiveX, 140f * scale);
-        Vector2 pSavior = new Vector2(passiveX, 360f * scale);
-        Vector2 pGasSaver = new Vector2(passiveX, 580f * scale);
-        Vector2 pTitanSense = new Vector2(passiveX, 815f * scale);
-        Vector2 pAutoNape = new Vector2(passiveX, 1055f * scale);
+        Vector2 pStrongPrep = new Vector2(passiveX, 140f * scale);
+        Vector2 pFastReload = new Vector2(passiveX, 345f * scale);
+        Vector2 pSavior = new Vector2(passiveX, 550f * scale);
+        Vector2 pGasSaver = new Vector2(passiveX, 755f * scale);
+        Vector2 pTitanSense = new Vector2(passiveX, 975f * scale);
+        Vector2 pAutoNape = new Vector2(passiveX, 1195f * scale);
+        Vector2 pAutoReload = new Vector2(passiveX, 1415f * scale);
+        Vector2 pSupplyHeal = new Vector2(passiveX, 1635f * scale);
 
+        DrawStraightVerticalLine(passiveX, pStrongPrep.y, pFastReload.y, AOTSkillSystem.IsUnlocked(AOTSkillId.StrongPreparation), scale);
         DrawStraightVerticalLine(passiveX, pFastReload.y, pSavior.y, AOTSkillSystem.IsUnlocked(AOTSkillId.FastReload), scale);
         DrawStraightVerticalLine(passiveX, pSavior.y, pGasSaver.y, AOTSkillSystem.IsUnlocked(AOTSkillId.Savior), scale);
         DrawStraightVerticalLine(passiveX, pGasSaver.y, pTitanSense.y, AOTSkillSystem.IsUnlocked(AOTSkillId.GasSaver), scale);
         DrawStraightVerticalLine(passiveX, pTitanSense.y, pAutoNape.y, AOTSkillSystem.IsUnlocked(AOTSkillId.TitanSense), scale);
+        DrawStraightVerticalLine(passiveX, pAutoNape.y, pAutoReload.y, AOTSkillSystem.IsUnlocked(AOTSkillId.AutoNapeLock), scale);
+        DrawStraightVerticalLine(passiveX, pAutoReload.y, pSupplyHeal.y, AOTSkillSystem.IsUnlocked(AOTSkillId.AutoReload), scale);
 
+        DrawAOTRSkillNode(AOTSkillId.StrongPreparation, pStrongPrep, 128f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.FastReload, pFastReload, 108f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.Savior, pSavior, 108f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.GasSaver, pGasSaver, 108f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.TitanSense, pTitanSense, 134f * scale, true, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.AutoNapeLock, pAutoNape, 134f * scale, false, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.AutoReload, pAutoReload, 130f * scale, false, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.SupplyHeal, pSupplyHeal, 130f * scale, false, scale, interactive);
 
         // Active Skills — straight vertical line downward
         Vector2 aWeakPoint = new Vector2(activeX, 140f * scale);
@@ -902,12 +964,14 @@ public sealed class AOTGameRuntime : MonoBehaviour
         Vector2 aSharpReflex = new Vector2(activeX, 940f * scale);
         Vector2 aDeadlyStrike = new Vector2(activeX, 1190f * scale);
         Vector2 aLastGas = new Vector2(activeX, 1420f * scale);
+        Vector2 aLifeSupport = new Vector2(activeX, 1650f * scale);
 
         DrawStraightVerticalLine(activeX, aWeakPoint.y, aBladeSwap.y, AOTSkillSystem.IsUnlocked(AOTSkillId.WeakPointSense), scale);
         DrawStraightVerticalLine(activeX, aBladeSwap.y, aInstantRevive.y, AOTSkillSystem.IsUnlocked(AOTSkillId.EmergencyBladeSwap), scale);
         DrawStraightVerticalLine(activeX, aInstantRevive.y, aSharpReflex.y, AOTSkillSystem.IsUnlocked(AOTSkillId.InstantRevive), scale);
         DrawStraightVerticalLine(activeX, aSharpReflex.y, aDeadlyStrike.y, AOTSkillSystem.IsUnlocked(AOTSkillId.SharpReflex), scale);
         DrawStraightVerticalLine(activeX, aDeadlyStrike.y, aLastGas.y, AOTSkillSystem.IsUnlocked(AOTSkillId.DeadlyStrike), scale);
+        DrawStraightVerticalLine(activeX, aLastGas.y, aLifeSupport.y, AOTSkillSystem.IsUnlocked(AOTSkillId.LastGas), scale);
 
         DrawAOTRSkillNode(AOTSkillId.WeakPointSense, aWeakPoint, 118f * scale, true, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.EmergencyBladeSwap, aBladeSwap, 118f * scale, true, scale, interactive);
@@ -915,6 +979,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         DrawAOTRSkillNode(AOTSkillId.SharpReflex, aSharpReflex, 142f * scale, true, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.DeadlyStrike, aDeadlyStrike, 136f * scale, true, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.LastGas, aLastGas, 130f * scale, true, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.LifeSupport, aLifeSupport, 134f * scale, true, scale, interactive);
 
         GUIStyle endNote = new GUIStyle(mutedStyle) { alignment = TextAnchor.MiddleCenter };
         GUI.Label(new Rect(0f, canvasH - 65f * scale, innerW, 24f * scale), "•  SCOUT REGIMENT MASTERY  •", endNote);
@@ -1436,15 +1501,40 @@ public sealed class AOTGameRuntime : MonoBehaviour
         string levelUpNote = AOTSkillSystem.MissionLevelUps > 0
             ? "   •   LEVEL UP! (+" + AOTSkillSystem.MissionLevelUps + " SP)"
             : string.Empty;
+        int objXp = AOTOptionalObjectives.LastBonusXp;
+        int objCr = AOTOptionalObjectives.LastBonusCredits;
+        string objBonusSuffix = (objXp > 0 || objCr > 0) ? "  (+" + objCr + " CR / +" + objXp + " XP Yan Görev)" : string.Empty;
         string[] rows = {
             "TOPLAM SÜRE  /  " + FormatTime(displayElapsed),
             "TAKIM TİTAN ÖLDÜRME  /  " + displayTeamKills + " / " + displayTarget,
             "BİREYSEL ÖLDÜRME  /  " + AOTProgression.MissionPersonalTitanKills + " Titan",
-            "KAZANILAN ÖDÜL  /  " + missionReward + " CREDITS  •  " + AOTSkillSystem.MissionXpEarned + " XP" + levelUpNote,
+            "KAZANILAN ÖDÜL  /  " + missionReward + " CREDITS  •  " + AOTSkillSystem.MissionXpEarned + " XP" + objBonusSuffix + levelUpNote,
             "SEVİYE  /  LVL " + AOTSkillSystem.Level + "  (" + AOTSkillSystem.CurrentXp + "/" + AOTSkillSystem.XpRequiredForNextLevel + " XP)"
         };
         for (int i = 0; i < rows.Length; i++)
             GUI.Label(new Rect(cx - 340f * scale, y + (114f + i * 34f) * scale, 680f * scale, 28f * scale), rows[i], bodyStyle);
+
+        if (AOTOptionalObjectives.HasActiveObjectives)
+        {
+            float objBoxX = Screen.width - 330f * scale;
+            float objBoxY = y + 114f * scale;
+            float objBoxW = 290f * scale;
+            float objBoxH = (32f + AOTOptionalObjectives.ActiveObjectives.Count * 24f) * scale;
+            DrawCard(new Rect(objBoxX, objBoxY, objBoxW, objBoxH));
+            GUIStyle ohStyle = new GUIStyle(bodyStyle) { fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * scale)), fontStyle = FontStyle.Bold };
+            ohStyle.normal.textColor = new Color(0.88f, 0.72f, 0.36f, 1f);
+            GUI.Label(new Rect(objBoxX + 12f * scale, objBoxY + 6f * scale, objBoxW - 24f * scale, 20f * scale), "YAN GÖREVLER", ohStyle);
+            int maxKills = GetBestPartyKills(displayTeamKills);
+            for (int i = 0; i < AOTOptionalObjectives.ActiveObjectives.Count; i++)
+            {
+                AOTObjectiveId oid = AOTOptionalObjectives.ActiveObjectives[i];
+                AOTObjectiveState st = AOTOptionalObjectives.GetState(oid, displayTeamKills, displayTarget, AOTProgression.MissionPersonalTitanKills, maxKills, AOTMultiplayer.IsConnected, true);
+                string mark = st == AOTObjectiveState.Completed ? "[✓] " : "[✗] ";
+                GUIStyle orStyle = new GUIStyle(bodyStyle) { fontSize = Mathf.Max(10, Mathf.RoundToInt(11f * scale)) };
+                orStyle.normal.textColor = st == AOTObjectiveState.Completed ? new Color(0.35f, 0.90f, 0.52f, 1f) : new Color(0.92f, 0.36f, 0.34f, 1f);
+                GUI.Label(new Rect(objBoxX + 12f * scale, objBoxY + (28f + i * 24f) * scale, objBoxW - 24f * scale, 22f * scale), mark + AOTOptionalObjectives.GetTitle(oid), orStyle);
+            }
+        }
 
         float tableY = y + 296f * scale;
         GUI.Label(new Rect(cx - 340f * scale, tableY, 680f * scale, 28f * scale),
@@ -1606,6 +1696,236 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
         GUI.Label(new Rect(Screen.width * 0.82f, 22f * scale, Screen.width * 0.15f, 32f * scale),
             FormatTime(AOTProgression.MissionElapsed), bodyStyle);
+        DrawOptionalObjectivesHUD(scale);
+    }
+
+    static int GetBestPartyKills(int fallbackKills)
+    {
+        if (!AOTMultiplayer.IsConnected) return fallbackKills;
+        var nm = Unity.Netcode.NetworkManager.Singleton;
+        if (nm == null || !nm.IsListening) return fallbackKills;
+        int best = 0;
+        foreach (var client in nm.ConnectedClientsList)
+        {
+            if (client.PlayerObject == null) continue;
+            AOTNetworkPlayer np = client.PlayerObject.GetComponent<AOTNetworkPlayer>();
+            if (np != null && np.MissionKills.Value > best) best = np.MissionKills.Value;
+        }
+        return best;
+    }
+
+    static Texture2D objectivesPillTex;
+
+    static Texture2D GetObjectivesPillTexture()
+    {
+        if (objectivesPillTex != null) return objectivesPillTex;
+        const int w = 256;
+        const int h = 64;
+        objectivesPillTex = new Texture2D(w, h, TextureFormat.ARGB32, false)
+        {
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        float r = h * 0.5f - 1f;
+        float cy = h * 0.5f;
+        float border = 3.0f;
+        Color fillCol = new Color(0.03f, 0.03f, 0.025f, 0.90f);
+        Color borderCol = new Color(0.90f, 0.79f, 0.45f, 0.96f);
+        Color clearCol = new Color(0f, 0f, 0f, 0f);
+
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float dist;
+                if (x < r + 1f)
+                {
+                    float dx = x - (r + 1f);
+                    float dy = y - cy;
+                    dist = Mathf.Sqrt(dx * dx + dy * dy) - r;
+                }
+                else
+                {
+                    dist = Mathf.Abs(y - cy) - r;
+                }
+
+                if (dist > 1f)
+                    objectivesPillTex.SetPixel(x, y, clearCol);
+                else if (dist >= -border)
+                {
+                    float aa = Mathf.Clamp01(1f - dist);
+                    Color c = borderCol;
+                    c.a *= aa;
+                    objectivesPillTex.SetPixel(x, y, c);
+                }
+                else
+                    objectivesPillTex.SetPixel(x, y, fillCol);
+            }
+        }
+        objectivesPillTex.Apply();
+        return objectivesPillTex;
+    }
+
+    static void DrawCrestDiamond(Vector2 center, float size, Color color)
+    {
+        Color prev = GUI.color;
+        Matrix4x4 prevMat = GUI.matrix;
+        GUI.color = color;
+        GUIUtility.RotateAroundPivot(45f, center);
+        GUI.DrawTexture(new Rect(center.x - size * 0.5f, center.y - size * 0.5f, size, size), Texture2D.whiteTexture);
+        GUI.matrix = prevMat;
+        GUI.color = prev;
+    }
+
+    static void DrawObjectiveCheckbox(Rect rect, AOTObjectiveState state, float scale)
+    {
+        Color prev = GUI.color;
+        float b = Mathf.Max(1.2f, 1.6f * scale);
+        Color boxColor = state == AOTObjectiveState.Completed
+            ? new Color(0.45f, 0.95f, 0.58f, 0.98f)
+            : state == AOTObjectiveState.Failed
+                ? new Color(0.95f, 0.38f, 0.34f, 0.98f)
+                : new Color(0.96f, 0.96f, 0.94f, 0.96f);
+
+        // Subtle dark drop shadow behind hollow checkbox
+        GUI.color = new Color(0f, 0f, 0f, 0.55f);
+        GUI.DrawTexture(new Rect(rect.x + 1f, rect.y + 1f, rect.width, b), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x + 1f, rect.yMax - b + 1f, rect.width, b), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x + 1f, rect.y + 1f, b, rect.height), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.xMax - b + 1f, rect.y + 1f, b, rect.height), Texture2D.whiteTexture);
+
+        // Crisp hollow outline
+        GUI.color = boxColor;
+        GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, b), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x, rect.yMax - b, rect.width, b), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x, rect.y, b, rect.height), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.xMax - b, rect.y, b, rect.height), Texture2D.whiteTexture);
+
+        if (state == AOTObjectiveState.Completed)
+        {
+            GUI.color = new Color(0.32f, 0.88f, 0.50f, 0.92f);
+            float pad = Mathf.Max(3f, 3.5f * scale);
+            GUI.DrawTexture(new Rect(rect.x + pad, rect.y + pad, rect.width - pad * 2f, rect.height - pad * 2f), Texture2D.whiteTexture);
+        }
+        else if (state == AOTObjectiveState.Failed)
+        {
+            GUIStyle xStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = Mathf.Max(10, Mathf.RoundToInt(rect.height * 0.82f)),
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter
+            };
+            xStyle.normal.textColor = new Color(0.96f, 0.38f, 0.34f, 1f);
+            GUI.color = Color.white;
+            GUI.Label(rect, "×", xStyle);
+        }
+
+        GUI.color = prev;
+    }
+
+    static string FormatObjectiveBracketProgress(AOTObjectiveId id, int teamKills, int localKills, int bestKills)
+    {
+        switch (id)
+        {
+            case AOTObjectiveId.KillAllTitans:
+                return "[" + teamKills + "/" + AOTOptionalObjectives.TotalMissionTitans + "]";
+            case AOTObjectiveId.NoDamage:
+                return (AOTOptionalObjectives.LocalTookDamage || AOTProgression.MissionDamageTaken > 0) ? "[Alındı]" : "[0 Hasar]";
+            case AOTObjectiveId.NoSupplyStation:
+                return AOTOptionalObjectives.LocalUsedSupply ? "[Kullanıldı]" : "[0]";
+            case AOTObjectiveId.TopKiller:
+                return bestKills > 0 ? "[" + localKills + "/" + bestKills + "]" : "[" + localKills + "]";
+            default:
+                return string.Empty;
+        }
+    }
+
+    void DrawOptionalObjectivesHUD(float scale)
+    {
+        if (!AOTOptionalObjectives.HasActiveObjectives) return;
+        var list = AOTOptionalObjectives.ActiveObjectives;
+
+        int teamKills = AOTProgression.MissionTitanKills;
+        int target = AOTProgression.MissionTitanTarget;
+        int localKills = AOTProgression.MissionPersonalTitanKills;
+        int bestKills = GetBestPartyKills(localKills);
+        bool isMp = AOTMultiplayer.IsConnected;
+
+        int completedCount = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (AOTOptionalObjectives.GetState(list[i], teamKills, target, localKills, bestKills, isMp, false) == AOTObjectiveState.Completed)
+                completedCount++;
+        }
+
+        float pillW = Mathf.Clamp(295f * scale, 220f, Screen.width * 0.30f);
+        float pillH = 38f * scale;
+        float rightPad = 12f * scale;
+        float pillX = Screen.width - pillW + 10f * scale; // slight bleed past right edge like AOTR reference
+        float pillY = (AOTMultiplayer.IsConnected ? 116f : 92f) * scale;
+
+        // Pill header with rounded left cap and gold border
+        GUI.color = Color.white;
+        GUI.DrawTexture(new Rect(pillX, pillY, pillW, pillH), GetObjectivesPillTexture());
+
+        // Left gold diamond crest
+        Vector2 crestCenter = new Vector2(pillX + 24f * scale, pillY + pillH * 0.5f);
+        DrawCrestDiamond(crestCenter, 17f * scale, new Color(0.95f, 0.86f, 0.54f, 1f));
+        DrawCrestDiamond(crestCenter, 11f * scale, new Color(0.05f, 0.04f, 0.03f, 1f));
+        DrawCrestDiamond(crestCenter, 6f * scale, new Color(0.95f, 0.86f, 0.54f, 1f));
+
+        GUIStyle headerTitle = new GUIStyle(bodyStyle)
+        {
+            fontSize = Mathf.Max(11, Mathf.RoundToInt(17f * scale)),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft
+        };
+        headerTitle.normal.textColor = new Color(0.93f, 0.83f, 0.48f, 1f);
+        GUI.Label(new Rect(pillX + 42f * scale, pillY, pillW * 0.60f, pillH), "GÖREVLER", headerTitle);
+
+        GUIStyle headerCount = new GUIStyle(headerTitle)
+        {
+            fontSize = Mathf.Max(11, Mathf.RoundToInt(16f * scale)),
+            alignment = TextAnchor.MiddleRight
+        };
+        headerCount.normal.textColor = new Color(0.96f, 0.92f, 0.78f, 1f);
+        GUI.Label(new Rect(pillX, pillY, pillW - rightPad - 10f * scale, pillH), "[" + completedCount + "/" + list.Count + "]", headerCount);
+
+        // Clean floating objective rows below pill (no background box)
+        float rowH = 26f * scale;
+        float rowStartY = pillY + pillH + 10f * scale;
+        float checkSize = 16f * scale;
+
+        GUIStyle rowText = new GUIStyle(bodyStyle)
+        {
+            fontSize = Mathf.Max(10, Mathf.RoundToInt(14f * scale)),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft
+        };
+        GUIStyle rowShadow = new GUIStyle(rowText);
+        rowShadow.normal.textColor = new Color(0f, 0f, 0f, 0.72f);
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            AOTObjectiveId id = list[i];
+            AOTObjectiveState state = AOTOptionalObjectives.GetState(id, teamKills, target, localKills, bestKills, isMp, false);
+            float ry = rowStartY + i * rowH;
+            float rx = pillX + 12f * scale;
+
+            DrawObjectiveCheckbox(new Rect(rx, ry + (rowH - checkSize) * 0.5f, checkSize, checkSize), state, scale);
+
+            string line = AOTOptionalObjectives.GetTitle(id) + " " + FormatObjectiveBracketProgress(id, teamKills, localKills, bestKills);
+            Rect textRect = new Rect(rx + checkSize + 10f * scale, ry, pillW - checkSize - 24f * scale, rowH);
+
+            rowText.normal.textColor = state == AOTObjectiveState.Completed
+                ? new Color(0.76f, 0.98f, 0.80f, 0.98f)
+                : state == AOTObjectiveState.Failed
+                    ? new Color(0.98f, 0.62f, 0.58f, 0.95f)
+                    : new Color(0.97f, 0.97f, 0.95f, 0.98f);
+
+            GUI.Label(new Rect(textRect.x + 1f, textRect.y + 1f, textRect.width, textRect.height), line, rowShadow);
+            GUI.Label(textRect, line, rowText);
+        }
     }
 
     static void DrawGoldOrnamentPeak(float centerX, float baseY, float scale, Color gold)
@@ -1651,6 +1971,237 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.DrawTexture(new Rect(rect.xMax, rect.y, b, rect.height), tex);
 
         GUI.color = prev;
+    }
+
+    void DrawFamilyPage(float scale)
+    {
+        // Update spin reel deceleration animation (winner was ALREADY determined in TryRollSpin before animation started).
+        if (familySpinning)
+        {
+            float elapsed = Time.unscaledTime - familySpinStartTime;
+            float t = Mathf.Clamp01(elapsed / familySpinDuration);
+            if (t >= 1f)
+            {
+                familySpinning = false;
+                familySpinDisplay = familySpinTarget;
+                familyHasResult = true;
+                AudioClip chime = AOTAudioSynthesis.Get(AOTSoundEvent.TitanImpact);
+                if (chime != null && AudioListener.volume > 0.01f)
+                    AudioSource.PlayClipAtPoint(chime, Camera.main != null ? Camera.main.transform.position : Vector3.zero, 0.35f * AOTAudioSettings.EffectGain);
+            }
+            else if (Time.unscaledTime >= familyNextRollTick)
+            {
+                // Fast at start, smoothly slowing down near the end.
+                float interval = Mathf.Lerp(0.045f, 0.30f, t * t);
+                familyNextRollTick = Time.unscaledTime + interval;
+                familySpinDisplay = AOTFamilySystem.GetRandomDisplayFamily();
+            }
+        }
+
+        float pad = 42f * scale;
+        float topY = Screen.height * 0.205f;
+        float contentW = Screen.width - pad * 2f;
+        float contentH = Screen.height - topY - 26f * scale;
+
+        // Left column: Active Family + Spin Reel + Tier Odds
+        float leftW = Mathf.Clamp(contentW * 0.36f, 300f * scale, 440f * scale);
+        Rect spinCard = new Rect(pad, topY, leftW, contentH);
+        DrawCard(spinCard);
+
+        float lx = spinCard.x + 20f * scale;
+        float lw = spinCard.width - 40f * scale;
+        float ly = spinCard.y + 18f * scale;
+
+        GUI.Label(new Rect(lx, ly, lw, 30f * scale), "FAMILY  •  SPIN", headingStyle);
+        ly += 34f * scale;
+
+        AOTFamilyId shownSelected = familySpinning ? familySpinPrevSelected : AOTFamilySystem.SelectedFamily;
+        AOTFamilyDefinition equippedDef = AOTFamilySystem.GetDefinition(shownSelected);
+        string equippedText = equippedDef != null
+            ? "SEÇİLİ: " + equippedDef.UpperName + " (" + AOTFamilySystem.GetTierName(equippedDef.Tier) + ")"
+            : "SEÇİLİ: YOK";
+        Color equippedColor = equippedDef != null ? AOTFamilySystem.GetTierColor(equippedDef.Tier) : new Color(0.70f, 0.72f, 0.74f, 1f);
+        GUIStyle eqStyle = new GUIStyle(bodyStyle) { fontStyle = FontStyle.Bold };
+        eqStyle.normal.textColor = equippedColor;
+        GUI.Label(new Rect(lx, ly, lw, 24f * scale), equippedText, eqStyle);
+        ly += 26f * scale;
+
+        int shownOwnedCount = familySpinning ? familySpinPrevOwnedCount : AOTFamilySystem.GetOwnedCount();
+        GUI.Label(new Rect(lx, ly, lw, 22f * scale),
+            "Mevcut Spin: " + AOTFamilySystem.AvailableSpins + "  •  Koleksiyon: " + shownOwnedCount + " / " + AOTFamilySystem.AllFamilies.Count,
+            mutedStyle);
+        ly += 32f * scale;
+
+        // Spin Reel Display Box
+        float reelH = 148f * scale;
+        Rect reelRect = new Rect(lx, ly, lw, reelH);
+        AOTFamilyDefinition displayDef = AOTFamilySystem.GetDefinition(
+            familySpinning || familyHasResult ? familySpinDisplay : AOTFamilySystem.SelectedFamily);
+        Color reelColor = displayDef != null ? AOTFamilySystem.GetTierColor(displayDef.Tier) : new Color(0.55f, 0.58f, 0.62f, 1f);
+
+        GUI.color = new Color(reelColor.r, reelColor.g, reelColor.b, familySpinning ? 0.55f : 0.90f);
+        GUI.DrawTexture(new Rect(reelRect.x - 2f, reelRect.y - 2f, reelRect.width + 4f, reelRect.height + 4f), Texture2D.whiteTexture);
+        GUI.color = new Color(0.055f, 0.065f, 0.08f, 0.96f);
+        GUI.DrawTexture(reelRect, Texture2D.whiteTexture);
+        GUI.color = Color.white;
+
+        GUIStyle reelTierStyle = new GUIStyle(mutedStyle) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+        reelTierStyle.normal.textColor = reelColor;
+        GUIStyle reelNameStyle = new GUIStyle(titleStyle) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.Max(20, Mathf.RoundToInt(34f * scale)) };
+        reelNameStyle.normal.textColor = reelColor;
+        GUIStyle reelSubStyle = new GUIStyle(bodyStyle) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.Max(11, Mathf.RoundToInt(13f * scale)) };
+
+        if (displayDef != null)
+        {
+            GUI.Label(new Rect(reelRect.x, reelRect.y + 18f * scale, reelRect.width, 22f * scale),
+                AOTFamilySystem.GetTierName(displayDef.Tier), reelTierStyle);
+            GUI.Label(new Rect(reelRect.x, reelRect.y + 42f * scale, reelRect.width, 48f * scale),
+                displayDef.UpperName, reelNameStyle);
+            string sub = familySpinning
+                ? "ÇEVRİLİYOR…"
+                : (familyHasResult ? (familySpinWasNew ? "★ YENİ FAMILY KAZANILDI!" : "KOLEKSİYONDA MEVCUT") : displayDef.PassiveTitle);
+            reelSubStyle.normal.textColor = familyHasResult && familySpinWasNew ? new Color(0.98f, 0.84f, 0.34f, 1f) : new Color(0.84f, 0.86f, 0.88f, 1f);
+            GUI.Label(new Rect(reelRect.x + 8f * scale, reelRect.y + 100f * scale, reelRect.width - 16f * scale, 26f * scale), sub, reelSubStyle);
+        }
+        else
+        {
+            GUI.Label(reelRect, "SPIN YAP", reelNameStyle);
+        }
+        ly += reelH + 14f * scale;
+
+        bool canSpin = !familySpinning && AOTFamilySystem.AvailableSpins > 0;
+        if (MenuButton(familySpinning ? "SPIN DÖNÜYOR…" : "SPIN  (" + AOTFamilySystem.AvailableSpins + ")",
+            new Rect(lx, ly, lw, 46f * scale), canSpin, scale, canSpin))
+        {
+            AOTFamilyId prevSelected = AOTFamilySystem.SelectedFamily;
+            int prevOwned = AOTFamilySystem.GetOwnedCount();
+            if (AOTFamilySystem.TryRollSpin(out AOTFamilyId rolledId, out bool isNew))
+            {
+                familySpinPrevSelected = prevSelected;
+                familySpinPrevOwnedCount = prevOwned;
+                familySpinTarget = rolledId;
+                familySpinWasNew = isNew;
+                familySpinDisplay = AOTFamilySystem.GetRandomDisplayFamily();
+                familySpinStartTime = Time.unscaledTime;
+                familyNextRollTick = Time.unscaledTime;
+                familySpinning = true;
+                familyHasResult = false;
+            }
+        }
+        ly += 54f * scale;
+
+#if UNITY_EDITOR
+        if (MenuButton("+10 TEST SPIN (EDITOR)", new Rect(lx, ly, lw, 30f * scale), false, scale, !familySpinning))
+            AOTFamilySystem.AddSpins(10);
+        ly += 38f * scale;
+#endif
+
+        // Tier Probabilities Legend (sums strictly to 100%)
+        GUI.Label(new Rect(lx, ly, lw, 22f * scale), "TİER OLASILIKLARI", headingStyle);
+        ly += 24f * scale;
+        AOTFamilyTier[] allTiers = (AOTFamilyTier[])System.Enum.GetValues(typeof(AOTFamilyTier));
+        GUIStyle chanceStyle = new GUIStyle(bodyStyle) { fontSize = Mathf.Max(11, Mathf.RoundToInt(12f * scale)) };
+        for (int i = 0; i < allTiers.Length; i++)
+        {
+            AOTFamilyTier tier = allTiers[i];
+            Color tc = AOTFamilySystem.GetTierColor(tier);
+            GUI.color = tc;
+            GUI.DrawTexture(new Rect(lx, ly + 5f * scale, 10f * scale, 10f * scale), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+            chanceStyle.normal.textColor = tc;
+            GUI.Label(new Rect(lx + 16f * scale, ly, lw * 0.6f, 20f * scale), AOTFamilySystem.GetTierName(tier), chanceStyle);
+            chanceStyle.normal.textColor = new Color(0.88f, 0.90f, 0.92f, 1f);
+            GUIStyle pctStyle = new GUIStyle(chanceStyle) { alignment = TextAnchor.MiddleRight };
+            GUI.Label(new Rect(lx, ly, lw, 20f * scale), "%" + AOTFamilySystem.GetTierChancePercent(tier), pctStyle);
+            ly += 22f * scale;
+        }
+
+        if (MenuButton("BACK", new Rect(lx, spinCard.yMax - 58f * scale, lw, 42f * scale), false, scale, !familySpinning))
+            page = Page.Main;
+
+        // Right column: Scrollable Collection of all 13 Families
+        float rightX = spinCard.xMax + 18f * scale;
+        float rightW = Screen.width - rightX - pad;
+        Rect colCard = new Rect(rightX, topY, rightW, contentH);
+        DrawCard(colCard);
+
+        GUI.Label(new Rect(colCard.x + 20f * scale, colCard.y + 16f * scale, colCard.width - 40f * scale, 28f * scale),
+            "FAMILY KOLEKSİYONU", headingStyle);
+
+        Rect colViewport = new Rect(colCard.x + 14f * scale, colCard.y + 50f * scale, colCard.width - 28f * scale, colCard.height - 64f * scale);
+        var families = AOTFamilySystem.AllFamilies;
+        float rowH = 82f * scale;
+        float rowGap = 10f * scale;
+        float colCanvasH = families.Count * (rowH + rowGap) + 12f * scale;
+        float maxColScroll = Mathf.Max(0f, colCanvasH - colViewport.height);
+
+        Event ev = Event.current;
+        if (ev != null && ev.type == EventType.ScrollWheel && colViewport.Contains(ev.mousePosition))
+        {
+            familyCollectionScrollY = Mathf.Clamp(familyCollectionScrollY + ev.delta.y * 42f * scale, 0f, maxColScroll);
+            ev.Use();
+        }
+        familyCollectionScrollY = Mathf.Clamp(familyCollectionScrollY, 0f, maxColScroll);
+
+        Vector2 colScroll = GUI.BeginScrollView(colViewport, new Vector2(0f, familyCollectionScrollY),
+            new Rect(0f, 0f, colViewport.width - 14f * scale, colCanvasH), false, false, GUIStyle.none, GUIStyle.none);
+        familyCollectionScrollY = colScroll.y;
+
+        float itemW = colViewport.width - 18f * scale;
+        GUIStyle famNameStyle = new GUIStyle(headingStyle) { fontSize = Mathf.Max(13, Mathf.RoundToInt(16f * scale)) };
+        GUIStyle famDescStyle = new GUIStyle(bodyStyle) { wordWrap = true, fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * scale)) };
+
+        for (int i = 0; i < families.Count; i++)
+        {
+            AOTFamilyDefinition def = families[i];
+            bool hideReveal = familySpinning && familySpinWasNew && def.Id == familySpinTarget;
+            bool owned = !hideReveal && AOTFamilySystem.IsOwned(def.Id);
+            bool active = !familySpinning
+                ? AOTFamilySystem.SelectedFamily == def.Id
+                : familySpinPrevSelected == def.Id;
+            Color tc = AOTFamilySystem.GetTierColor(def.Tier);
+
+            Rect r = new Rect(2f, i * (rowH + rowGap), itemW, rowH);
+            GUI.color = active
+                ? new Color(tc.r, tc.g, tc.b, 0.85f)
+                : (owned ? new Color(tc.r, tc.g, tc.b, 0.42f) : new Color(0.25f, 0.27f, 0.30f, 0.35f));
+            GUI.DrawTexture(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), Texture2D.whiteTexture);
+            GUI.color = owned ? new Color(0.07f, 0.08f, 0.10f, 0.94f) : new Color(0.04f, 0.045f, 0.055f, 0.82f);
+            GUI.DrawTexture(r, Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            // Tier color bar
+            GUI.color = owned ? tc : new Color(tc.r, tc.g, tc.b, 0.32f);
+            GUI.DrawTexture(new Rect(r.x, r.y, 5f * scale, r.height), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            famNameStyle.normal.textColor = owned ? tc : new Color(0.55f, 0.57f, 0.60f, 1f);
+            GUI.Label(new Rect(r.x + 14f * scale, r.y + 8f * scale, r.width - 140f * scale, 22f * scale),
+                def.UpperName + "  •  " + AOTFamilySystem.GetTierName(def.Tier) + "  •  " + def.PassiveTitle, famNameStyle);
+
+            famDescStyle.normal.textColor = owned ? new Color(0.86f, 0.88f, 0.90f, 1f) : new Color(0.50f, 0.52f, 0.56f, 1f);
+            GUI.Label(new Rect(r.x + 14f * scale, r.y + 32f * scale, r.width - 140f * scale, 44f * scale),
+                def.PassiveDescription, famDescStyle);
+
+            Rect btnR = new Rect(r.xMax - 116f * scale, r.y + (r.height - 34f * scale) * 0.5f, 102f * scale, 34f * scale);
+            if (active)
+            {
+                MenuButton("AKTİF", btnR, true, scale, false);
+            }
+            else if (owned)
+            {
+                if (MenuButton("SEÇ", btnR, false, scale, !familySpinning))
+                {
+                    AOTFamilySystem.SelectFamily(def.Id);
+                    familyHasResult = false;
+                }
+            }
+            else
+            {
+                MenuButton("KİLİTLİ", btnR, false, scale, false);
+            }
+        }
+        GUI.EndScrollView();
     }
 
     static void DrawSegmentedBladeBar(Rect rect, int current, int maximum, Color fillColor, Color sheenColor, Color trackColor, Color borderColor, float scale)
@@ -1759,24 +2310,29 @@ public sealed class AOTGameRuntime : MonoBehaviour
         instance.sceneReady = instance.player != null;
     }
 
-    public static void HandlePartyDisconnected()
+    public static void HandlePartyDisconnected(string message = null)
     {
         if (instance == null) return;
         AOTProgression.CancelMission();
-        instance.player = FindAnyObjectByType<TitanPlayerController>();
-        instance.odm = instance.player != null ? instance.player.odmController : null;
-        instance.sceneReady = instance.player != null;
+        AOTProgression.ClearLatestMultiplayerResults();
+
+        instance.player = null;
+        instance.odm = null;
+        instance.sceneReady = false;
         instance.menuScene = true;
         instance.resultShown = false;
-        instance.page = Page.Party;
-        if (instance.player != null)
-        {
-            instance.player.isDead = false;
-            instance.player.currentHealth = instance.player.maxHealth;
-        }
-        Time.timeScale = 0f;
+        instance.page = Page.Main;
+        Time.timeScale = 1f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
+
+        string activeScene = SceneManager.GetActiveScene().name;
+        if (!string.Equals(activeScene, "AOTMenu", System.StringComparison.OrdinalIgnoreCase))
+        {
+            SceneManager.LoadScene("AOTMenu");
+            return;
+        }
+
         instance.SetupAmbience(false);
         instance.SetMusicForMenu(true);
     }

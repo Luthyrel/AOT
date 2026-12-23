@@ -39,6 +39,7 @@ public class TitanCombat : MonoBehaviour
     private bool hasPreviousBladeSample;
     private bool bladeUseConsumedThisSwing;
     private bool damageAppliedThisSwing;
+    private readonly HashSet<TitanHealth> damagedTitansThisSwing = new HashSet<TitanHealth>();
     private float chargeDamageMultiplier = 1f;
     private TitanHealth[] titanTargets;
 
@@ -77,6 +78,7 @@ public class TitanCombat : MonoBehaviour
         hasPreviousBladeSample = false;
         bladeUseConsumedThisSwing = false;
         damageAppliedThisSwing = false;
+        damagedTitansThisSwing.Clear();
         chargeDamageMultiplier = 1f;
         titanTargets = FindObjectsByType<TitanHealth>();
     }
@@ -207,14 +209,26 @@ public class TitanCombat : MonoBehaviour
         if (contactedTitan == null && napeTarget == null) return false;
         if (!bladeUseConsumedThisSwing)
         {
-            if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0) return false;
-            if (!AOTProgression.ConsumeBladeUse()) return false;
+            bool ackermanNapeSave = napeTarget != null && AOTFamilySystem.IsActiveFamily(AOTFamilyId.Ackerman);
+            if (!ackermanNapeSave)
+            {
+                if (AOTProgression.MissionActive && AOTProgression.MissionBladeUsesRemaining <= 0) return false;
+                if (!AOTProgression.ConsumeBladeUse()) return false;
+            }
             bladeUseConsumedThisSwing = true;
         }
 
-        if (napeTarget == null) return false;
+        if (napeTarget == null || damagedTitansThisSwing.Contains(napeTarget)) return false;
 
         float damage = AOTProgression.GetTitanNapeDamage(napeDamage) * napeDamageScale * chargeDamageMultiplier;
+        // Reiss passive: +50% damage dealt when strictly below 30% max HP (applied once).
+        TitanPlayerController ownerCtrl = GetComponent<TitanPlayerController>();
+        if (ownerCtrl != null && ownerCtrl.maxHealth > 0 && AOTFamilySystem.IsActiveFamily(AOTFamilyId.Reiss))
+        {
+            float hpRatio = ownerCtrl.currentHealth / (float)ownerCtrl.maxHealth;
+            if (hpRatio < 0.30f)
+                damage *= 1.5f;
+        }
         bool useDeadlyStrike = AOTSkillSystem.ConsumeDeadlyStrike();
         float effectiveSkillMultiplier = useDeadlyStrike
             ? Mathf.Max(napeTarget.WeakPointDamageMultiplier, AOTSkillSystem.DeadlyStrikeDamageMultiplier)
@@ -223,6 +237,7 @@ public class TitanCombat : MonoBehaviour
         int appliedDamage = Mathf.CeilToInt(Mathf.Min(damage * effectiveSkillMultiplier, napeTarget.CurrentHealth));
         napeTarget.TakeDamage(damage, napeHitPoint, napeHitNormal, useDeadlyStrike);
         AOTProgression.RecordOdmDamage(appliedDamage);
+        damagedTitansThisSwing.Add(napeTarget);
         damageAppliedThisSwing = true;
         PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
         return true;

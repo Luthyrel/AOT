@@ -262,16 +262,14 @@ public class TitanAI : MonoBehaviour
             return;
 
         // Base the falloff on the gap between the characters' collider surfaces,
-        // while keeping the existing center-to-center attack reach unchanged.
-        float surfaceDistance = direction.magnitude;
+        // normalized against the actual maximum reachable surface distance.
+        float combinedRadius = 0f;
         if (characterController != null && playerCharacterController != null)
-        {
-            surfaceDistance = Mathf.Max(
-                0f,
-                surfaceDistance - characterController.radius - playerCharacterController.radius);
-        }
+            combinedRadius = characterController.radius + playerCharacterController.radius;
+        float surfaceDistance = Mathf.Max(0f, direction.magnitude - combinedRadius);
+        float maxSurfaceDistance = Mathf.Max(0.1f, attackRange - combinedRadius);
 
-        playerController.TakeDamage(GetDamageAtDistance(surfaceDistance));
+        playerController.TakeDamage(GetDamageAtDistance(surfaceDistance, maxSurfaceDistance), GetComponent<TitanHealth>());
     }
 
     void OnControllerColliderHit(ControllerColliderHit hit)
@@ -334,19 +332,23 @@ public class TitanAI : MonoBehaviour
         return null;
     }
 
-    int GetDamageAtDistance(float distance)
+    int GetDamageAtDistance(float distance, float maxSurfaceDistance)
     {
-        if (attackRange <= 0f || distance > attackRange)
+        if (maxSurfaceDistance <= 0f || distance > maxSurfaceDistance)
             return 0;
 
-        // Keep the existing reach, but make strikes at its edge much weaker.
-        // The close band still takes several hits to defeat the player.
-        float rangePart = distance / attackRange;
-        float damageScale = rangePart <= 1f / 3f ? 0.5f
-            : rangePart <= 2f / 3f ? 0.3f
-            : 0.15f;
+        int closeDamage = AOTProgression.MissionActive
+            ? AOTProgression.GetTitanCloseDamage(AOTProgression.SelectedMission)
+            : Mathf.Max(1, Mathf.RoundToInt(damage * 0.5f));
 
-        return Mathf.Max(1, Mathf.RoundToInt(damage * damageScale));
+        // Normalize by actual max surface gap so all 3 bands are reachable while
+        // standing still at attackDistance (<= 3.0m center / <= 2.25m surface) still deals full damage.
+        float rangePart = distance / maxSurfaceDistance;
+        float damageScale = rangePart <= 0.82f ? 1f
+            : rangePart <= 0.92f ? 0.65f
+            : 0.35f;
+
+        return Mathf.Max(1, Mathf.RoundToInt(closeDamage * damageScale));
     }
 
     void SetWalking(bool walking)

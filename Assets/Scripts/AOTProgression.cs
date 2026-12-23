@@ -54,6 +54,7 @@ public static class AOTProgression
     private static readonly int[] MaximumRewards = { 600, 1100, 1900, 3100, 4700 };
     private static readonly int[] TitanBaseHealth = { 3, 4, 5, 6, 7 };
     private static readonly float[] TitanMoveSpeeds = { 2.7f, 2.9f, 3.1f, 3.3f, 3.5f };
+    private static readonly int[] TitanCloseDamages = { 12, 15, 18, 22, 25 };
 
     public static AOTMissionRank SelectedMission { get; private set; }
     public static int MissionTitanKills { get; private set; }
@@ -87,6 +88,7 @@ public static class AOTProgression
         MissionReloadsRemaining = 0;
         MissionBladeUsesRemaining = 0;
         MissionActive = false;
+        AOTOptionalObjectives.Clear();
     }
 
     public static int GetGrade(AOTGearStat stat) => Mathf.Clamp(PlayerPrefs.GetInt(StatKeys[(int)stat], LowestGrade), LowestGrade, HighestGrade);
@@ -99,6 +101,8 @@ public static class AOTProgression
     public static int GetMaximumReward(AOTMissionRank rank) => MaximumRewards[(int)rank];
     public static int GetTitanHealth(AOTMissionRank rank) => TitanBaseHealth[(int)rank];
     public static float GetTitanMoveSpeed(AOTMissionRank rank) => TitanMoveSpeeds[(int)rank];
+    public static int GetTitanCloseDamage(AOTMissionRank rank) => TitanCloseDamages[(int)rank];
+    private static readonly float[] PermanentTitanMarkerTimes = { 180f, 240f, 300f, 360f, 420f };
 
     public static int GetUpgradePrice()
     {
@@ -173,10 +177,17 @@ public static class AOTProgression
         MissionElapsed = 0f;
         MissionTitanTarget = GetTitanCount(rank);
         MissionSuppliesRemaining = GetSupplyCount(rank);
-        MissionReloadsRemaining = 3;
+        MissionReloadsRemaining = 3 + (AOTFamilySystem.IsActiveFamily(AOTFamilyId.Kirstein) ? 1 : 0);
         MissionBladeUsesRemaining = GetBladeDurability();
         MissionActive = true;
         AOTSkillSystem.ResetMissionTracking();
+        AOTFamilySystem.ResetMissionTracking();
+        AOTTyburBarrier.ClearAll();
+        if (!AOTMultiplayer.IsConnected)
+        {
+            AOTOptionalObjectives.Clear();
+            AOTOptionalObjectives.GenerateForMission(rank, false);
+        }
         MissionCloudReportId = System.Guid.NewGuid().ToString("N");
         PlayerPrefs.SetInt("AOT_SelectedMission", (int)rank);
         PlayerPrefs.Save();
@@ -199,6 +210,7 @@ public static class AOTProgression
         MissionSuppliesRemaining = 0;
         MissionReloadsRemaining = 0;
         MissionBladeUsesRemaining = 0;
+        AOTOptionalObjectives.Clear();
     }
 
     public static void ResumeSavedMissionSelection()
@@ -211,6 +223,18 @@ public static class AOTProgression
         if (MissionActive) MissionElapsed += Mathf.Max(0f, deltaTime);
     }
 
+    public static float GetPermanentTitanMarkerTime(AOTMissionRank rank) =>
+        PermanentTitanMarkerTimes[Mathf.Clamp((int)rank, 0, PermanentTitanMarkerTimes.Length - 1)];
+
+    public static bool AreTitanMarkersPermanent =>
+        MissionActive && MissionElapsed >= GetPermanentTitanMarkerTime(SelectedMission);
+
+    public static void SyncMissionElapsedFromServer(float serverElapsed)
+    {
+        if (MissionActive && serverElapsed > MissionElapsed)
+            MissionElapsed = serverElapsed;
+    }
+
     public static void RecordTitanKilled()
     {
         if (MissionActive)
@@ -220,6 +244,8 @@ public static class AOTProgression
             CurrentKillStreak++;
             MissionBestKillStreak = Mathf.Max(MissionBestKillStreak, CurrentKillStreak);
             AOTSkillSystem.AwardTitanKillRewards(SelectedMission);
+            if (AOTFamilySystem.RecordGalliardKill())
+                RefillBladesInstant();
         }
         PlayerPrefs.SetInt("AOT_TotalTitanKills", PlayerPrefs.GetInt("AOT_TotalTitanKills") + 1);
         PlayerPrefs.Save();
@@ -233,6 +259,8 @@ public static class AOTProgression
             CurrentKillStreak++;
             MissionBestKillStreak = Mathf.Max(MissionBestKillStreak, CurrentKillStreak);
             AOTSkillSystem.AwardTitanKillRewards(SelectedMission);
+            if (AOTFamilySystem.RecordGalliardKill())
+                RefillBladesInstant();
         }
         PlayerPrefs.SetInt("AOT_TotalTitanKills", PlayerPrefs.GetInt("AOT_TotalTitanKills") + 1);
         PlayerPrefs.Save();
@@ -259,7 +287,11 @@ public static class AOTProgression
 
     public static void RecordPlayerDamage(int amount)
     {
-        if (MissionActive) MissionDamageTaken += Mathf.Max(0, amount);
+        if (MissionActive)
+        {
+            MissionDamageTaken += Mathf.Max(0, amount);
+            if (amount > 0) AOTOptionalObjectives.RecordLocalDamage(amount);
+        }
     }
 
     public static void RecordPlayerDeath()
@@ -271,6 +303,7 @@ public static class AOTProgression
     {
         if (!MissionActive || MissionSuppliesRemaining <= 0) return false;
         MissionSuppliesRemaining--;
+        AOTOptionalObjectives.RecordLocalSupplyUsed();
         return true;
     }
 
@@ -308,6 +341,8 @@ public static class AOTProgression
     {
         if (!MissionActive) return 0;
         MissionActive = false;
+        if (!AOTMultiplayer.IsConnected)
+            AOTOptionalObjectives.EvaluateAndAwardSolo(success, SelectedMission);
         int reward = AOTSkillSystem.MissionCreditsEarned;
         PlayerPrefs.SetInt(success ? "AOT_MissionsCompleted" : "AOT_MissionsFailed",
             PlayerPrefs.GetInt(success ? "AOT_MissionsCompleted" : "AOT_MissionsFailed") + 1);
@@ -320,6 +355,9 @@ public static class AOTProgression
         PlayerPrefs.SetInt("AOT_LastMissionSuccess", success ? 1 : 0);
         PlayerPrefs.SetInt("AOT_LastGearRank", GetOverallGrade());
         PlayerPrefs.Save();
+        if (success)
+            AOTFamilySystem.AwardMissionCompletionSpins(SelectedMission);
+        AOTTyburBarrier.ClearAll();
         return reward;
     }
 }

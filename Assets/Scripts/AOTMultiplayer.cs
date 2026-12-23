@@ -105,6 +105,7 @@ public sealed class AOTMultiplayer : MonoBehaviour
                 networkManager.SceneManager.OnLoadEventCompleted -= OnNetworkLoadEventCompleted;
             networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
             networkManager.OnClientConnectedCallback -= OnClientConnected;
+            networkManager.OnTransportFailure -= OnTransportFailure;
         }
         if (instance == this) instance = null;
     }
@@ -163,24 +164,527 @@ public sealed class AOTMultiplayer : MonoBehaviour
         GUI.Label(rect, hint, GUI.skin.label);
     }
 
+    public static bool IsRosterVisible => instance != null && instance.rosterVisible;
+
+    public static bool AreAllConnectedPlayersDead()
+    {
+        if (!IsConnected || instance.networkManager == null || !instance.networkManager.IsListening)
+            return false;
+        IReadOnlyList<ulong> connected = instance.networkManager.ConnectedClientsIds;
+        if (connected.Count == 0)
+            return false;
+        int checkedPlayers = 0;
+        for (int i = 0; i < connected.Count; i++)
+        {
+            if (!instance.networkManager.ConnectedClients.TryGetValue(connected[i], out NetworkClient client) ||
+                client.PlayerObject == null) continue;
+            AOTNetworkPlayer player = client.PlayerObject.GetComponent<AOTNetworkPlayer>();
+            if (player == null) continue;
+            checkedPlayers++;
+            if (!player.Dead.Value)
+                return false;
+        }
+        return checkedPlayers > 0;
+    }
+
     void Update()
     {
-        if (!IsConnected) return;
+        if ((!IsConnected && !AOTProgression.MissionActive) || TitanPauseMenu.IsLocalPaused || AOTGameRuntime.IsMenuOpen)
+        {
+            rosterVisible = false;
+            return;
+        }
         rosterVisible = Input.GetKey(KeyCode.Tab);
     }
 
     void OnGUI()
     {
-        if (!rosterVisible || !IsConnected) return;
-        float width = Mathf.Min(Screen.width * 0.54f, 680f);
-        float height = 94f + Mathf.Min(PartyCapacity, networkManager.ConnectedClientsList.Count) * 42f;
-        float x = (Screen.width - width) * 0.5f;
-        float y = Screen.height * 0.16f;
-        GUI.color = new Color(0.035f, 0.045f, 0.05f, 0.96f);
-        GUI.DrawTexture(new Rect(x, y, width, height), Texture2D.whiteTexture);
+        if (AOTGameRuntime.IsMenuOpen)
+            return;
+        if (!IsConnected)
+        {
+            if (rosterVisible && AOTProgression.MissionActive && !TitanPauseMenu.IsLocalPaused)
+                DrawSoloTabScoreboard();
+            return;
+        }
+        if (!rosterVisible)
+        {
+            DrawTeammateMarkers();
+            return;
+        }
+        if (TitanPauseMenu.IsLocalPaused)
+            return;
+        DrawTabScoreboard();
+    }
+
+    static readonly Color[] TeammateColors =
+    {
+        new Color(0.28f, 0.85f, 0.96f, 1f), // Cyan
+        new Color(0.36f, 0.92f, 0.56f, 1f), // Emerald
+        new Color(0.76f, 0.58f, 1.00f, 1f), // Lavender
+        new Color(1.00f, 0.60f, 0.42f, 1f), // Coral
+    };
+
+    void DrawTeammateMarkers()
+    {
+        if (networkManager == null || !networkManager.IsListening)
+            return;
+
+        Camera cam = null;
+        TitanPlayerController localPlayer = LocalPlayer;
+        if (localPlayer != null)
+            cam = localPlayer.GetComponentInChildren<Camera>(true);
+        if (cam == null || !cam.enabled)
+            cam = Camera.main;
+        if (cam == null)
+            return;
+
+        Vector3 localOrigin = localPlayer != null ? localPlayer.transform.position : cam.transform.position;
+        IReadOnlyList<ulong> connected = networkManager.ConnectedClientsIds;
+
+        GUIStyle nameStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = 11,
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleCenter
+        };
+        GUIStyle distStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = 10,
+            alignment = TextAnchor.MiddleCenter
+        };
+
+        float margin = 36f;
+        float cx = Screen.width * 0.5f;
+        float cy = Screen.height * 0.5f;
+
+        for (int i = 0; i < connected.Count; i++)
+        {
+            ulong clientId = connected[i];
+            if (clientId == networkManager.LocalClientId)
+                continue;
+            if (!networkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) ||
+                client.PlayerObject == null)
+                continue;
+
+            AOTNetworkPlayer teammate = client.PlayerObject.GetComponent<AOTNetworkPlayer>();
+            if (teammate == null || !teammate.IsSpawned)
+                continue;
+
+            Vector3 worldPos = teammate.transform.position + Vector3.up * 2.15f;
+            float dist = Vector3.Distance(localOrigin, teammate.transform.position);
+            Vector3 sp = cam.WorldToScreenPoint(worldPos);
+            bool behind = sp.z < 0.01f;
+
+            float sx = sp.x;
+            float sy = Screen.height - sp.y;
+            if (behind)
+            {
+                sx = Screen.width - sx;
+                sy = Screen.height - sy;
+            }
+
+            bool offScreen = behind || sx < margin || sx > Screen.width - margin || sy < margin || sy > Screen.height - margin;
+            if (offScreen)
+            {
+                Vector2 dir = new Vector2(sx - cx, sy - cy);
+                if (dir.sqrMagnitude < 0.001f)
+                    dir = Vector2.down;
+                dir.Normalize();
+
+                float maxX = cx - margin;
+                float maxY = cy - margin;
+                float tx = Mathf.Abs(dir.x) > 0.001f ? maxX / Mathf.Abs(dir.x) : float.MaxValue;
+                float ty = Mathf.Abs(dir.y) > 0.001f ? maxY / Mathf.Abs(dir.y) : float.MaxValue;
+                float t = Mathf.Min(tx, ty);
+                sx = cx + dir.x * t;
+                sy = cy + dir.y * t;
+            }
+
+            Color markerColor = teammate.Dead.Value
+                ? new Color(0.92f, 0.30f, 0.28f, 1f)
+                : (teammate.Downed.Value
+                    ? new Color(0.96f, 0.68f, 0.24f, 1f)
+                    : TeammateColors[i % TeammateColors.Length]);
+
+            string labelName = string.IsNullOrEmpty(teammate.DisplayName) ? "Scout" : teammate.DisplayName;
+            if (labelName.Length > 14) labelName = labelName.Substring(0, 14);
+            string suffix = teammate.Dead.Value ? " [ÖLÜ]" : (teammate.Downed.Value ? " [BAYGIN]" : string.Empty);
+
+            AOTFamilyDefinition famDef = AOTFamilySystem.GetDefinition((AOTFamilyId)teammate.SelectedFamily.Value);
+            string plainLabel = labelName + (famDef != null ? " | " + famDef.UpperName : string.Empty) + suffix;
+            string richLabel = labelName;
+            if (famDef != null)
+            {
+                string hex = ColorUtility.ToHtmlStringRGB(AOTFamilySystem.GetTierColor(famDef.Tier));
+                richLabel += " <color=#B0BEC5>|</color> <color=#" + hex + ">" + famDef.UpperName + "</color>";
+            }
+            richLabel += suffix;
+
+            float dotSize = offScreen ? 10f : 8f;
+            // Subtle dark outline so markers remain readable against sky or dark roofs.
+            GUI.color = new Color(0f, 0f, 0f, 0.85f);
+            GUI.DrawTexture(new Rect(sx - dotSize * 0.5f - 1f, sy - dotSize * 0.5f - 1f, dotSize + 2f, dotSize + 2f), Texture2D.whiteTexture);
+            GUI.color = markerColor;
+            GUI.DrawTexture(new Rect(sx - dotSize * 0.5f, sy - dotSize * 0.5f, dotSize, dotSize), Texture2D.whiteTexture);
+
+            nameStyle.richText = false;
+            nameStyle.normal.textColor = new Color(0f, 0f, 0f, 0.78f);
+            GUI.color = Color.white;
+            GUI.Label(new Rect(sx - 109f, sy - 23f, 220f, 16f), plainLabel, nameStyle);
+            nameStyle.richText = true;
+            nameStyle.normal.textColor = markerColor;
+            GUI.Label(new Rect(sx - 110f, sy - 24f, 220f, 16f), richLabel, nameStyle);
+
+            distStyle.normal.textColor = new Color(0.92f, 0.94f, 0.96f, 0.92f);
+            GUI.color = new Color(0f, 0f, 0f, 0.68f);
+            GUI.Label(new Rect(sx - 35f, sy + 7f, 70f, 14f), Mathf.RoundToInt(dist) + " m", distStyle);
+            GUI.color = Color.white;
+            GUI.Label(new Rect(sx - 36f, sy + 6f, 72f, 14f), Mathf.RoundToInt(dist) + " m", distStyle);
+        }
+
         GUI.color = Color.white;
-        GUI.Label(new Rect(x + 18f, y + 12f, width - 36f, 28f), "SCOUTS  /  KILLS  /  LAST STREAK", GUI.skin.label);
-        DrawRoster(x + 18f, y + 50f, width - 36f, height - 56f, true);
+    }
+
+    void DrawSoloTabScoreboard()
+    {
+        float scale = Mathf.Clamp(Mathf.Min(Screen.width / 1600f, Screen.height / 900f), 0.7f, 1.15f);
+        float width = Mathf.Clamp(900f * scale, 560f, Screen.width * 0.90f);
+        float headerHeight = 56f * scale;
+        float colHeaderHeight = 32f * scale;
+        float rowHeight = 46f * scale;
+        float footerPadding = 16f * scale;
+        float height = headerHeight + colHeaderHeight + rowHeight + footerPadding;
+
+        float x = (Screen.width - width) * 0.5f;
+        float y = (Screen.height - height) * 0.5f;
+
+        GUI.color = new Color(0.80f, 0.85f, 0.90f, 0.28f);
+        GUI.DrawTexture(new Rect(x - 1f, y - 1f, width + 2f, height + 2f), Texture2D.whiteTexture);
+        GUI.color = new Color(0.045f, 0.058f, 0.075f, 0.58f);
+        GUI.DrawTexture(new Rect(x, y, width, height), Texture2D.whiteTexture);
+        GUI.color = new Color(0.82f, 0.87f, 0.92f, 0.55f);
+        GUI.DrawTexture(new Rect(x, y, width, 2f * scale), Texture2D.whiteTexture);
+
+        GUIStyle titleStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(18f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft
+        };
+        titleStyle.normal.textColor = new Color(0.95f, 0.95f, 0.92f, 1f);
+
+        GUIStyle countStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(14f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleRight
+        };
+        countStyle.normal.textColor = new Color(0.78f, 0.84f, 0.90f, 1f);
+
+        GUI.color = Color.white;
+        float pad = 22f * scale;
+        GUI.Label(new Rect(x + pad, y + 10f * scale, width * 0.65f, 36f * scale), "OYUNCU BİLGİSİ", titleStyle);
+        GUI.Label(new Rect(x + width * 0.65f, y + 10f * scale, width * 0.35f - pad, 36f * scale), "SOLO", countStyle);
+
+        float colY = y + headerHeight;
+        GUI.color = new Color(1f, 1f, 1f, 0.10f);
+        GUI.DrawTexture(new Rect(x + pad, colY, width - pad * 2f, 1f), Texture2D.whiteTexture);
+
+        float nameX = x + pad;
+        float nameW = width * 0.50f;
+        float statusX = nameX + nameW;
+        float statusW = width * 0.18f;
+        float killsX = statusX + statusW;
+        float killsW = width * 0.14f;
+        float pingX = killsX + killsW;
+        float pingW = (x + width - pad) - pingX;
+
+        GUIStyle colStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(11f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft
+        };
+        colStyle.normal.textColor = new Color(0.62f, 0.68f, 0.72f, 1f);
+        GUIStyle colCenterStyle = new GUIStyle(colStyle) { alignment = TextAnchor.MiddleCenter };
+        GUIStyle colRightStyle = new GUIStyle(colStyle) { alignment = TextAnchor.MiddleRight };
+
+        GUI.color = Color.white;
+        GUI.Label(new Rect(nameX, colY + 4f * scale, nameW, colHeaderHeight - 4f * scale), "OYUNCU", colStyle);
+        GUI.Label(new Rect(statusX, colY + 4f * scale, statusW, colHeaderHeight - 4f * scale), "DURUM", colCenterStyle);
+        GUI.Label(new Rect(killsX, colY + 4f * scale, killsW, colHeaderHeight - 4f * scale), "LEŞ", colCenterStyle);
+        GUI.Label(new Rect(pingX, colY + 4f * scale, pingW, colHeaderHeight - 4f * scale), "MOD", colRightStyle);
+
+        float ry = colY + colHeaderHeight;
+        GUI.color = new Color(1f, 1f, 1f, 0.09f);
+        GUI.DrawTexture(new Rect(x + pad * 0.6f, ry + 2f * scale, width - pad * 1.2f, rowHeight - 4f * scale), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+
+        string displayName = AOTCloudProfileService.Instance != null && !string.IsNullOrWhiteSpace(AOTCloudProfileService.Instance.Nickname)
+            ? AOTCloudProfileService.Instance.Nickname.Trim()
+            : PlayerPrefs.GetString("AOT_OnlineNickname", "Scout");
+        if (string.IsNullOrWhiteSpace(displayName)) displayName = "Scout";
+        string richName = displayName;
+        AOTFamilyDefinition famDef = AOTFamilySystem.GetDefinition(AOTFamilySystem.SelectedFamily);
+        if (famDef != null)
+        {
+            string hex = ColorUtility.ToHtmlStringRGB(AOTFamilySystem.GetTierColor(famDef.Tier));
+            richName += $"  <color=#8C99A6>|</color>  <color=#{hex}>{famDef.UpperName}</color>";
+        }
+
+        GUIStyle rowNameStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(15f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft,
+            richText = true
+        };
+        rowNameStyle.normal.textColor = Color.white;
+        GUI.Label(new Rect(nameX, ry, nameW, rowHeight), richName, rowNameStyle);
+
+        TitanPlayerController localPlayer = LocalPlayer;
+        bool isDead = localPlayer != null && localPlayer.isDead;
+        GUIStyle rowCenterStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(13f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleCenter
+        };
+        rowCenterStyle.normal.textColor = isDead ? new Color(0.92f, 0.30f, 0.28f, 1f) : new Color(0.32f, 0.86f, 0.48f, 1f);
+        GUI.Label(new Rect(statusX, ry, statusW, rowHeight), isDead ? "ÖLÜ" : "CANLI", rowCenterStyle);
+
+        rowCenterStyle.normal.textColor = Color.white;
+        GUI.Label(new Rect(killsX, ry, killsW, rowHeight), AOTProgression.MissionPersonalTitanKills.ToString(), rowCenterStyle);
+
+        GUIStyle rowRightStyle = new GUIStyle(rowCenterStyle) { alignment = TextAnchor.MiddleRight };
+        rowRightStyle.normal.textColor = new Color(0.75f, 0.80f, 0.85f, 1f);
+        GUI.Label(new Rect(pingX, ry, pingW, rowHeight), "SOLO", rowRightStyle);
+        GUI.color = Color.white;
+    }
+
+    void DrawTabScoreboard()
+    {
+        if (networkManager == null || !networkManager.IsListening)
+            return;
+
+        IReadOnlyList<ulong> connected = networkManager.ConnectedClientsIds;
+        List<NetworkClient> activeClients = new List<NetworkClient>(PartyCapacity);
+        for (int i = 0; i < connected.Count && activeClients.Count < PartyCapacity; i++)
+        {
+            if (!networkManager.ConnectedClients.TryGetValue(connected[i], out NetworkClient client) ||
+                client.PlayerObject == null) continue;
+            if (client.PlayerObject.GetComponent<AOTNetworkPlayer>() == null) continue;
+            activeClients.Add(client);
+        }
+
+        float scale = Mathf.Clamp(Mathf.Min(Screen.width / 1600f, Screen.height / 900f), 0.7f, 1.15f);
+        float width = Mathf.Clamp(900f * scale, 560f, Screen.width * 0.90f);
+        float headerHeight = 56f * scale;
+        float colHeaderHeight = 32f * scale;
+        float rowHeight = 46f * scale;
+        float footerPadding = 16f * scale;
+        int rowCount = Mathf.Max(1, activeClients.Count);
+        float height = headerHeight + colHeaderHeight + rowCount * rowHeight + footerPadding;
+
+        float x = (Screen.width - width) * 0.5f;
+        float y = (Screen.height - height) * 0.5f;
+
+        // Subtle outer border and dark translucent background
+        GUI.color = new Color(0.80f, 0.85f, 0.90f, 0.28f);
+        GUI.DrawTexture(new Rect(x - 1f, y - 1f, width + 2f, height + 2f), Texture2D.whiteTexture);
+        GUI.color = new Color(0.045f, 0.058f, 0.075f, 0.58f);
+        GUI.DrawTexture(new Rect(x, y, width, height), Texture2D.whiteTexture);
+
+        // Top accent bar
+        GUI.color = new Color(0.82f, 0.87f, 0.92f, 0.55f);
+        GUI.DrawTexture(new Rect(x, y, width, 2f * scale), Texture2D.whiteTexture);
+
+        GUIStyle titleStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(18f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft
+        };
+        titleStyle.normal.textColor = new Color(0.95f, 0.95f, 0.92f, 1f);
+
+        GUIStyle countStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(14f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleRight
+        };
+        countStyle.normal.textColor = new Color(0.78f, 0.84f, 0.90f, 1f);
+
+        GUI.color = Color.white;
+        float pad = 22f * scale;
+        GUI.Label(new Rect(x + pad, y + 10f * scale, width * 0.65f, 36f * scale), "TAKIM OYUNCULARI", titleStyle);
+        GUI.Label(new Rect(x + width * 0.65f, y + 10f * scale, width * 0.35f - pad, 36f * scale),
+            activeClients.Count + " / " + PartyCapacity + " OYUNCU", countStyle);
+
+        // Divider under header
+        float colY = y + headerHeight;
+        GUI.color = new Color(1f, 1f, 1f, 0.10f);
+        GUI.DrawTexture(new Rect(x + pad, colY, width - pad * 2f, 1f), Texture2D.whiteTexture);
+
+        // Column widths
+        float nameX = x + pad;
+        float nameW = width * 0.50f;
+        float statusX = nameX + nameW;
+        float statusW = width * 0.18f;
+        float killsX = statusX + statusW;
+        float killsW = width * 0.14f;
+        float pingX = killsX + killsW;
+        float pingW = (x + width - pad) - pingX;
+
+        GUIStyle colStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(11f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft
+        };
+        colStyle.normal.textColor = new Color(0.62f, 0.68f, 0.72f, 1f);
+        GUIStyle colCenterStyle = new GUIStyle(colStyle) { alignment = TextAnchor.MiddleCenter };
+        GUIStyle colRightStyle = new GUIStyle(colStyle) { alignment = TextAnchor.MiddleRight };
+
+        GUI.color = Color.white;
+        GUI.Label(new Rect(nameX, colY + 4f * scale, nameW, colHeaderHeight - 4f * scale), "OYUNCU", colStyle);
+        GUI.Label(new Rect(statusX, colY + 4f * scale, statusW, colHeaderHeight - 4f * scale), "DURUM", colCenterStyle);
+        GUI.Label(new Rect(killsX, colY + 4f * scale, killsW, colHeaderHeight - 4f * scale), "LEŞ", colCenterStyle);
+        GUI.Label(new Rect(pingX, colY + 4f * scale, pingW, colHeaderHeight - 4f * scale), "PING", colRightStyle);
+
+        GUIStyle rowNameStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(15f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleLeft
+        };
+        GUIStyle rowCenterStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(13f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleCenter
+        };
+        GUIStyle rowRightStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(13f * scale),
+            alignment = TextAnchor.MiddleRight
+        };
+        GUIStyle badgeStyle = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = Mathf.RoundToInt(10f * scale),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleCenter
+        };
+
+        NetworkTransport networkTransport = networkManager.NetworkConfig != null
+            ? networkManager.NetworkConfig.NetworkTransport : null;
+        float rowsStartY = colY + colHeaderHeight;
+
+        if (activeClients.Count == 0)
+        {
+            rowCenterStyle.normal.textColor = new Color(0.65f, 0.70f, 0.75f, 1f);
+            GUI.Label(new Rect(x + pad, rowsStartY, width - pad * 2f, rowHeight), "Bağlı oyuncu yok.", rowCenterStyle);
+            GUI.color = Color.white;
+            return;
+        }
+
+        for (int i = 0; i < activeClients.Count; i++)
+        {
+            NetworkClient client = activeClients[i];
+            AOTNetworkPlayer player = client.PlayerObject.GetComponent<AOTNetworkPlayer>();
+            if (player == null) continue;
+
+            float ry = rowsStartY + i * rowHeight;
+            bool isHostPlayer = client.ClientId == NetworkManager.ServerClientId;
+            bool isLocal = client.ClientId == networkManager.LocalClientId;
+
+            // Row background (alternating + subtle highlight for local player)
+            GUI.color = isLocal
+                ? new Color(1f, 1f, 1f, 0.09f)
+                : (i % 2 == 0 ? new Color(1f, 1f, 1f, 0.04f) : new Color(0f, 0f, 0f, 0.14f));
+            GUI.DrawTexture(new Rect(x + pad * 0.6f, ry + 2f * scale, width - pad * 1.2f, rowHeight - 4f * scale), Texture2D.whiteTexture);
+
+            string displayName = string.IsNullOrEmpty(player.DisplayName) ? "Bağlanıyor…" : player.DisplayName;
+            string richName = displayName;
+            AOTFamilyDefinition famDef = AOTFamilySystem.GetDefinition((AOTFamilyId)player.SelectedFamily.Value);
+            if (famDef != null)
+            {
+                string hex = ColorUtility.ToHtmlStringRGB(AOTFamilySystem.GetTierColor(famDef.Tier));
+                richName += $"  <color=#8C99A6>|</color>  <color=#{hex}>{famDef.UpperName}</color>";
+            }
+            rowNameStyle.richText = true;
+            rowNameStyle.normal.textColor = Color.white;
+            GUI.color = Color.white;
+            float nameLabelW = isHostPlayer ? nameW - 62f * scale : nameW;
+            GUI.Label(new Rect(nameX, ry, nameLabelW, rowHeight), richName, rowNameStyle);
+
+            if (isHostPlayer)
+            {
+                float bw = 52f * scale;
+                float bh = 20f * scale;
+                float bx = nameX + Mathf.Min(nameLabelW, nameW - bw - 8f * scale);
+                float by = ry + (rowHeight - bh) * 0.5f;
+                GUI.color = new Color(0.88f, 0.68f, 0.30f, 0.92f);
+                GUI.DrawTexture(new Rect(bx, by, bw, bh), Texture2D.whiteTexture);
+                GUI.color = Color.white;
+                badgeStyle.normal.textColor = new Color(0.08f, 0.06f, 0.03f, 1f);
+                GUI.Label(new Rect(bx, by, bw, bh), "HOST", badgeStyle);
+            }
+
+            string statusText;
+            Color statusColor;
+            if (player.Dead.Value)
+            {
+                statusText = "ÖLÜ";
+                statusColor = new Color(0.92f, 0.30f, 0.28f, 1f);
+            }
+            else if (player.Downed.Value)
+            {
+                statusText = "BAYGIN";
+                statusColor = new Color(0.96f, 0.68f, 0.24f, 1f);
+            }
+            else
+            {
+                statusText = "CANLI";
+                statusColor = new Color(0.32f, 0.86f, 0.48f, 1f);
+            }
+            rowCenterStyle.normal.textColor = statusColor;
+            GUI.Label(new Rect(statusX, ry, statusW, rowHeight), statusText, rowCenterStyle);
+
+            rowCenterStyle.normal.textColor = Color.white;
+            GUI.Label(new Rect(killsX, ry, killsW, rowHeight), player.MissionKills.Value.ToString(), rowCenterStyle);
+
+            string pingText = "—";
+            Color pingColor = new Color(0.72f, 0.76f, 0.80f, 1f);
+            if (networkTransport != null)
+            {
+                if (networkManager.IsHost && !isHostPlayer)
+                {
+                    ulong rtt = networkTransport.GetCurrentRtt(client.ClientId);
+                    if (rtt > 0)
+                    {
+                        pingText = rtt + " ms";
+                        pingColor = rtt < 80 ? new Color(0.32f, 0.86f, 0.48f, 1f)
+                            : (rtt < 160 ? new Color(0.96f, 0.74f, 0.26f, 1f) : new Color(0.92f, 0.30f, 0.28f, 1f));
+                    }
+                }
+                else if (!networkManager.IsHost && isLocal)
+                {
+                    ulong rtt = networkTransport.GetCurrentRtt(NetworkManager.ServerClientId);
+                    if (rtt > 0)
+                    {
+                        pingText = rtt + " ms";
+                        pingColor = rtt < 80 ? new Color(0.32f, 0.86f, 0.48f, 1f)
+                            : (rtt < 160 ? new Color(0.96f, 0.74f, 0.26f, 1f) : new Color(0.92f, 0.30f, 0.28f, 1f));
+                    }
+                }
+            }
+            rowRightStyle.normal.textColor = pingColor;
+            GUI.Label(new Rect(pingX, ry, pingW, rowHeight), pingText, rowRightStyle);
+        }
+
+        GUI.color = Color.white;
     }
 
     void DrawRoster(float x, float y, float width, float height, bool rowsOnly)
@@ -297,6 +801,7 @@ public sealed class AOTMultiplayer : MonoBehaviour
         networkManager.AddNetworkPrefab(titanPrefab);
         networkManager.OnClientDisconnectCallback += OnClientDisconnected;
         networkManager.OnClientConnectedCallback += OnClientConnected;
+        networkManager.OnTransportFailure += OnTransportFailure;
     }
 
     void ApproveConnection(NetworkManager.ConnectionApprovalRequest request, NetworkManager.ConnectionApprovalResponse response)
@@ -366,18 +871,67 @@ public sealed class AOTMultiplayer : MonoBehaviour
         }
     }
 
+    bool leaveInitiatedByLocalClient;
+    string disconnectNotice = string.Empty;
+    public static string DisconnectNotice => instance != null ? instance.disconnectNotice : string.Empty;
+    public static void ClearDisconnectNotice()
+    {
+        if (instance != null) instance.disconnectNotice = string.Empty;
+    }
+
+    void OnTransportFailure()
+    {
+        if (networkManager == null || disconnectHandling) return;
+        OnClientDisconnected(networkManager.LocalClientId);
+    }
+
+    public static void LeavePartyFromPause()
+    {
+        if (instance != null)
+            instance.LeavePartyAsync();
+    }
+
     async void OnClientDisconnected(ulong clientId)
     {
-        if (networkManager == null || clientId != networkManager.LocalClientId) return;
+        if (networkManager == null) return;
+
+        bool isHostDroppedOnClient = !networkManager.IsHost && clientId == NetworkManager.ServerClientId;
+        bool isLocalClient = clientId == networkManager.LocalClientId;
+
+        // If a remote peer left while we are still connected as Host/Client, keep playing cleanly.
+        if (!isLocalClient && !isHostDroppedOnClient)
+            return;
+
         if (disconnectHandling) return;
-        joinCode = string.Empty;
-        status = "Party connection ended. The host cannot transfer an active mission; solo play is ready.";
         disconnectHandling = true;
+        rosterVisible = false;
+        joinCode = string.Empty;
+
+        bool wasManualLeave = leaveInitiatedByLocalClient;
+        leaveInitiatedByLocalClient = false;
+        string notice = wasManualLeave
+            ? "Partiden ayrıldın."
+            : "Host oyundan ayrıldı veya bağlantı kesildi.";
+        status = notice;
+        disconnectNotice = notice;
+
+        try
+        {
+            if (networkManager != null && networkManager.IsListening && !networkManager.ShutdownInProgress)
+                networkManager.Shutdown();
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("AOT multiplayer shutdown warning: " + e.Message);
+        }
+
         AOTProgression.CancelMission();
+        AOTProgression.ClearLatestMultiplayerResults();
         await Task.Yield();
         RestoreScenePlayerCopy();
-        AOTGameRuntime.HandlePartyDisconnected();
+        AOTGameRuntime.HandlePartyDisconnected(notice);
         disconnectHandling = false;
+        busy = false;
     }
 
     void SuppressScenePlayerCopies()
@@ -400,15 +954,30 @@ public sealed class AOTMultiplayer : MonoBehaviour
     {
         if (busy) return;
         busy = true;
+        leaveInitiatedByLocalClient = true;
         disconnectHandling = true;
-        if (networkManager != null && networkManager.IsListening)
-            networkManager.Shutdown();
+        rosterVisible = false;
+
+        try
+        {
+            if (networkManager != null && networkManager.IsListening && !networkManager.ShutdownInProgress)
+                networkManager.Shutdown();
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("AOT multiplayer leave warning: " + e.Message);
+        }
+
         joinCode = string.Empty;
-        status = "Left the party. Solo play is available.";
+        string notice = "Partiden ayrıldın.";
+        status = notice;
+        disconnectNotice = notice;
         AOTProgression.CancelMission();
+        AOTProgression.ClearLatestMultiplayerResults();
         await Task.Yield();
         RestoreScenePlayerCopy();
-        AOTGameRuntime.HandlePartyDisconnected();
+        AOTGameRuntime.HandlePartyDisconnected(notice);
+        leaveInitiatedByLocalClient = false;
         disconnectHandling = false;
         busy = false;
     }

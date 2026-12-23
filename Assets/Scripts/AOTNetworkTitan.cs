@@ -152,6 +152,16 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         if (titanHealth.IsDead) HandleDeathOnServer();
     }
 
+    /// <summary>Server-side non-recursive reflected damage for Leonhart passive.</summary>
+    public void ApplyReflectedDamageOnServer(float damage)
+    {
+        if (!IsServer || titanHealth == null || titanHealth.IsDead || damage <= 0f) return;
+        titanHealth.ApplyNetworkDamage(Mathf.Clamp(damage, 0f, 10000f), false);
+        Health.Value = titanHealth.CurrentHealth;
+        PlayHitEffectClientRpc(titanHealth.NapeWorldPosition, -transform.forward);
+        if (titanHealth.IsDead) HandleDeathOnServer();
+    }
+
     [ClientRpc]
     void PlayHitEffectClientRpc(Vector3 hitPoint, Vector3 hitNormal)
     {

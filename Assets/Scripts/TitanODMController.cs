@@ -128,6 +128,10 @@ public class TitanODMController : MonoBehaviour
     [Range(0.03f, 0.2f)] public float autoNapeLockViewportRadius = 0.085f;
     private bool leftHookAvailable;
     private bool rightHookAvailable;
+    private bool leftHookUsesFallback;
+    private bool rightHookUsesFallback;
+    private Vector3 leftHookPreviewWorldPos;
+    private Vector3 rightHookPreviewWorldPos;
     private float rightHookTargetDistance;
     private float nextHookQueryTime;
     private bool hasPreviewHookTarget;
@@ -389,10 +393,14 @@ public class TitanODMController : MonoBehaviour
         float x = Screen.width * 0.5f;
         float y = Screen.height * 0.5f;
         GUI.color = Color.white;
-        GUI.DrawTexture(new Rect(x - crosshairSize * 0.5f, y - crosshairThickness * 0.5f,
-            crosshairSize, crosshairThickness), crosshairTexture);
-        GUI.DrawTexture(new Rect(x - crosshairThickness * 0.5f, y - crosshairSize * 0.5f,
-            crosshairThickness, crosshairSize), crosshairTexture);
+        const float armLength = 4f;
+        const float centerOffset = 2f;
+        float t = crosshairThickness;
+        // 1-4-2-2 style reticle: full opacity, 4px arms, 2px thickness, 2px center offset.
+        GUI.DrawTexture(new Rect(x - centerOffset - armLength, y - t * 0.5f, armLength, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(x + centerOffset, y - t * 0.5f, armLength, t), crosshairTexture);
+        GUI.DrawTexture(new Rect(x - t * 0.5f, y - centerOffset - armLength, t, armLength), crosshairTexture);
+        GUI.DrawTexture(new Rect(x - t * 0.5f, y + centerOffset, t, armLength), crosshairTexture);
 
         // Lock >, < and + rigidly to screen center so mouse turns produce zero lag or trailing.
         float lockScreenX = x;
@@ -425,20 +433,45 @@ public class TitanODMController : MonoBehaviour
         };
         hookStyle.normal.textColor = new Color(1f, 1f, 1f, 0.95f);
 
-        // Symmetrical left '>' and right '<' locked rigidly around '+' at (x, y).
+        // By default, '>' and '<' sit symmetrically around '+' at (x, y).
+        // When '+' is out of range/unhookable, move '>' or '<' to the nearest hookable fallback point.
+        float leftX = x - gap;
+        float leftY = y;
+        if (leftHookAvailable && leftHookUsesFallback)
+        {
+            Vector3 sp = playerCamera.WorldToScreenPoint(leftHookPreviewWorldPos);
+            if (sp.z > 0.01f)
+            {
+                leftX = Mathf.Clamp(sp.x, 28f, Screen.width - 28f);
+                leftY = Mathf.Clamp(Screen.height - sp.y, 28f, Screen.height - 28f);
+            }
+        }
+
+        float rightX = x + gap;
+        float rightY = y;
+        if (rightHookAvailable && rightHookUsesFallback)
+        {
+            Vector3 sp = playerCamera.WorldToScreenPoint(rightHookPreviewWorldPos);
+            if (sp.z > 0.01f)
+            {
+                rightX = Mathf.Clamp(sp.x, 28f, Screen.width - 28f);
+                rightY = Mathf.Clamp(Screen.height - sp.y, 28f, Screen.height - 28f);
+            }
+        }
+
         GUI.color = leftHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.2f);
-        GUI.Label(new Rect(x - gap - 17f, y - 20f, 34f, 40f), ">", hookStyle);
+        GUI.Label(new Rect(leftX - 17f, leftY - 20f, 34f, 40f), ">", hookStyle);
         GUI.color = rightHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.2f);
-        GUI.Label(new Rect(x + gap - 17f, y - 20f, 34f, 40f), "<", hookStyle);
+        GUI.Label(new Rect(rightX - 17f, rightY - 20f, 34f, 40f), "<", hookStyle);
 
         hookStyle.fontSize = 11;
         GUI.color = leftHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.35f);
-        GUI.Label(new Rect(x - gap - 21f, y + 17f, 42f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.LeftHook).ToString(), hookStyle);
+        GUI.Label(new Rect(leftX - 21f, leftY + 17f, 42f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.LeftHook).ToString(), hookStyle);
         if (rightHookAvailable)
         {
             GUI.color = indicatorTint;
-            GUI.Label(new Rect(x + gap - 28f, y + 17f, 56f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.RightHook).ToString(), hookStyle);
-            GUI.Label(new Rect(x + gap - 32f, y + 32f, 64f, 16f), rightHookTargetDistance.ToString("0") + " m", hookStyle);
+            GUI.Label(new Rect(rightX - 28f, rightY + 17f, 56f, 16f), TitanKeybinds.Get(TitanKeybinds.Action.RightHook).ToString(), hookStyle);
+            GUI.Label(new Rect(rightX - 32f, rightY + 32f, 64f, 16f), rightHookTargetDistance.ToString("0") + " m", hookStyle);
         }
         GUI.color = Color.white;
     }
@@ -607,7 +640,8 @@ public class TitanODMController : MonoBehaviour
             return;
         if (CurrentGas <= 0f || playerCamera == null) return;
         // Only play launch/gas audio after a valid surface has actually caught the hook.
-        if (!TryFindHookTarget(isLeft, out Transform target, out Vector3 point, out _, out _, out _)) return;
+        Vector3? avoidPos = (!isLeft && leftHookUsesFallback) ? (Vector3?)leftHookPreviewWorldPos : null;
+        if (!TryFindHookTarget(isLeft, out Transform target, out Vector3 point, out _, out _, out _, out _, avoidPos)) return;
 
         Vector3 localPoint = target.InverseTransformPoint(point);
         if (isLeft)
@@ -1054,38 +1088,66 @@ public class TitanODMController : MonoBehaviour
         ConsumeGasForDistance(Vector3.Distance(movementBefore, transform.position), IsBoosting);
     }
 
-    Ray GetHookIndicatorRay(bool isLeft, out Vector2 viewportCenter)
+    Ray GetCenterCrosshairRay(out Vector2 viewportCenter)
     {
-        float gap = EffectiveHookIndicatorOffset;
         float screenW = Mathf.Max(1f, Screen.width);
         float screenH = Mathf.Max(1f, Screen.height);
-        float screenX = screenW * 0.5f + (isLeft ? -gap : gap);
+        float screenX = screenW * 0.5f;
         float screenY = screenH * 0.5f;
-        viewportCenter = new Vector2(screenX / screenW, screenY / screenH);
+        viewportCenter = new Vector2(0.5f, 0.5f);
         return playerCamera.ScreenPointToRay(new Vector3(screenX, screenY, 0f));
     }
 
     bool TryFindHookTarget(bool isLeft, out Transform hitTransform, out Vector3 hitPoint, out float hitDistance,
         out bool isAutoNapeTarget, out TitanHealth autoNapeTitan)
     {
+        return TryFindHookTarget(isLeft, out hitTransform, out hitPoint, out hitDistance,
+            out isAutoNapeTarget, out autoNapeTitan, out _, null);
+    }
+
+    bool TryFindHookTarget(bool isLeft, out Transform hitTransform, out Vector3 hitPoint, out float hitDistance,
+        out bool isAutoNapeTarget, out TitanHealth autoNapeTitan, out bool usedFallback, Vector3? avoidWorldPos = null)
+    {
         hitTransform = null;
         hitPoint = Vector3.zero;
         hitDistance = 0f;
         isAutoNapeTarget = false;
         autoNapeTitan = null;
+        usedFallback = false;
         if (playerCamera == null) return false;
 
-        Ray ray = GetHookIndicatorRay(isLeft, out Vector2 viewportCenter);
+        Ray centerRay = GetCenterCrosshairRay(out Vector2 viewportCenter);
         float maxRange = EffectiveHookRange;
 
         // 1) Automatic nape lock-on when Passive skill is unlocked and aiming near a living Titan's head/nape.
-        if (TryFindAutoNapeTarget(ray, viewportCenter, maxRange, out hitTransform, out hitPoint, out hitDistance, out autoNapeTitan))
+        if (TryFindAutoNapeTarget(centerRay, viewportCenter, maxRange, out hitTransform, out hitPoint, out hitDistance, out autoNapeTitan))
         {
             isAutoNapeTarget = true;
             return true;
         }
 
-        // 2) Standard hook raycast along the exact '>' or '<' indicator ray.
+        // 2) Standard hook raycast directly at the center '+' crosshair.
+        if (RaycastHookSurface(centerRay, maxRange, out hitTransform, out hitPoint, out hitDistance))
+            return true;
+
+        // 3) Fallback when '+' is out of range / misses: find the nearest hookable point on screen,
+        // preferring the left half for '>' (left hook) and the right half for '<' (right hook),
+        // and keeping '>' and '<' distinct when possible.
+        if (TryFindNearestHookableFallback(isLeft, maxRange, avoidWorldPos, out hitTransform, out hitPoint, out hitDistance))
+        {
+            usedFallback = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    bool RaycastHookSurface(Ray ray, float maxRange, out Transform hitTransform, out Vector3 hitPoint, out float hitDistance)
+    {
+        hitTransform = null;
+        hitPoint = Vector3.zero;
+        hitDistance = 0f;
+
         int count = Physics.RaycastNonAlloc(ray, hookQueryHits, maxRange,
             Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
         float nearest = float.MaxValue;
@@ -1097,9 +1159,6 @@ public class TitanODMController : MonoBehaviour
             Transform target = hit.collider.transform;
             if (target == transform || target.IsChildOf(transform)) continue;
 
-            // Avoid attaching to the Titan's oversized root CharacterController/CapsuleCollider.
-            // Intersect the animated humanoid body segments directly so hooks stick to real
-            // head, torso, and limb surfaces and ignore empty space around the model.
             TitanHealth titan = target.GetComponentInParent<TitanHealth>();
             if (titan != null)
             {
@@ -1123,6 +1182,70 @@ public class TitanODMController : MonoBehaviour
             found = true;
         }
         return found;
+    }
+
+    static readonly float[] FallbackRings = { 0.06f, 0.12f, 0.20f, 0.30f, 0.42f, 0.55f };
+    const int FallbackRingSamples = 16;
+
+    bool TryFindNearestHookableFallback(bool isLeft, float maxRange, Vector3? avoidWorldPos, out Transform bestTransform, out Vector3 bestPoint, out float bestDistance)
+    {
+        bestTransform = null;
+        bestPoint = Vector3.zero;
+        bestDistance = 0f;
+
+        float screenW = Mathf.Max(1f, Screen.width);
+        float screenH = Mathf.Max(1f, Screen.height);
+        float aspect = screenW / screenH;
+        Vector2 center = new Vector2(screenW * 0.5f, screenH * 0.5f);
+
+        // Strictly split the screen down the middle:
+        // '>' (left hook) searches ONLY the left half; '<' (right hook) searches ONLY the right half.
+        // This guarantees the two indicators never cross over or land on the same point.
+        bool found = false;
+        float bestScreenDistSqr = float.MaxValue;
+
+        for (int r = 0; r < FallbackRings.Length; r++)
+        {
+            float radPx = FallbackRings[r] * screenH;
+            for (int s = 0; s < FallbackRingSamples; s++)
+            {
+                float angle = (s / (float)FallbackRingSamples) * Mathf.PI * 2f;
+                float cos = Mathf.Cos(angle);
+                float sin = Mathf.Sin(angle);
+
+                float sx = center.x + cos * radPx * Mathf.Min(aspect, 1.35f);
+                float sy = center.y + sin * radPx;
+
+                if (isLeft && sx >= center.x - 1f) continue;
+                if (!isLeft && sx <= center.x + 1f) continue;
+
+                if (sx < screenW * 0.04f || sx > screenW * 0.96f ||
+                    sy < screenH * 0.06f || sy > screenH * 0.94f)
+                    continue;
+
+                Ray ray = playerCamera.ScreenPointToRay(new Vector3(sx, sy, 0f));
+                if (!RaycastHookSurface(ray, maxRange, out Transform hitT, out Vector3 hitP, out float hitD))
+                    continue;
+
+                float dx = sx - center.x;
+                float dy = sy - center.y;
+                float scoreSqr = dx * dx + dy * dy + hitD * 0.01f;
+                if (scoreSqr < bestScreenDistSqr)
+                {
+                    bestScreenDistSqr = scoreSqr;
+                    bestTransform = hitT;
+                    bestPoint = hitP;
+                    bestDistance = hitD;
+                    found = true;
+                }
+            }
+
+            // Stop at the closest ring that yielded a valid hookable surface on this half.
+            if (found)
+                return true;
+        }
+
+        return false;
     }
 
     bool TryFindAutoNapeTarget(Ray ray, Vector2 viewportCenter, float maxRange, out Transform attachTransform,
@@ -1355,17 +1478,23 @@ public class TitanODMController : MonoBehaviour
     void UpdateHookAvailability()
     {
         leftHookAvailable = rightHookAvailable = false;
+        leftHookUsesFallback = rightHookUsesFallback = false;
+        leftHookPreviewWorldPos = rightHookPreviewWorldPos = Vector3.zero;
         hasPreviewHookTarget = false;
         previewHookIsAutoNape = false;
         previewHookTitan = null;
         rightHookTargetDistance = 0f;
         if (CurrentGas <= 0f) return;
 
-        bool leftHit = TryFindHookTarget(true, out _, out Vector3 leftPoint, out _, out bool leftAuto, out TitanHealth leftTitan);
-        bool rightHit = TryFindHookTarget(false, out _, out Vector3 rightPoint, out float rightDistance, out bool rightAuto, out TitanHealth rightTitan);
+        bool leftHit = TryFindHookTarget(true, out _, out Vector3 leftPoint, out _, out bool leftAuto, out TitanHealth leftTitan, out bool leftFallback);
+        bool rightHit = TryFindHookTarget(false, out _, out Vector3 rightPoint, out float rightDistance, out bool rightAuto, out TitanHealth rightTitan, out bool rightFallback);
 
         leftHookAvailable = leftHit && !leftHookActive && Time.time >= leftHookNextFireTime;
         rightHookAvailable = rightHit && !rightHookActive && Time.time >= rightHookNextFireTime;
+        leftHookUsesFallback = leftHit && leftFallback;
+        rightHookUsesFallback = rightHit && rightFallback;
+        leftHookPreviewWorldPos = leftPoint;
+        rightHookPreviewWorldPos = rightPoint;
         if (rightHit) rightHookTargetDistance = rightDistance;
 
         if (leftHit && leftAuto)
@@ -1411,7 +1540,14 @@ public class TitanODMController : MonoBehaviour
         float distanceCost = distance * gasDrainPerMeter * AOTSkillSystem.GetGasConsumptionMultiplier();
         float regularShare = distanceCost * (1f - boostShare);
         float boostCost = distanceCost * boostShare;
+        float previousGas = CurrentGas;
         CurrentGas = Mathf.Max(0f, CurrentGas - regularShare - boostCost);
+        if (previousGas > 0f && CurrentGas <= 0f && AOTProgression.MissionActive &&
+            !AOTFamilySystem.SpringerUsedThisMission && AOTFamilySystem.IsActiveFamily(AOTFamilyId.Springer))
+        {
+            AOTFamilySystem.MarkSpringerUsed();
+            RestoreGasPercent(0.50f);
+        }
         if (CurrentGas <= 0f) StopAllODM();
     }
 

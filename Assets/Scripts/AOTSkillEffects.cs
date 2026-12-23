@@ -16,6 +16,17 @@ public sealed class AOTSkillEffects : MonoBehaviour
     private float nextTitanScanTime;
     private float skillFeedbackExpiresAt;
     private string skillFeedbackText = string.Empty;
+    private sealed class TitanMarkerCacheEntry
+    {
+        public TitanHealth titan;
+        public bool visible;
+    }
+
+    private const float OccludedMarkerMaxDistance = 32f;
+    private const float MarkerVisibilityRefreshInterval = 0.2f;
+    private float nextMarkerRefreshTime;
+    private readonly List<TitanMarkerCacheEntry> cachedTitanMarkers = new List<TitanMarkerCacheEntry>();
+    private readonly RaycastHit[] markerLosHits = new RaycastHit[16];
     private readonly Dictionary<TitanHealth, TitanOutlineEntry> outlineEntries = new Dictionary<TitanHealth, TitanOutlineEntry>();
     private readonly List<AOTTitanOutlineFeature.TitanOutlineGroup> activeOutlineGroups = new List<AOTTitanOutlineFeature.TitanOutlineGroup>();
     private readonly List<TitanHealth> staleTitans = new List<TitanHealth>();
@@ -84,6 +95,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
         }
 
         UpdateTitanSenseOutlines();
+        UpdateTitanMarkerVisibility();
     }
 
     void HandleSlotHotkeys()
@@ -175,6 +187,45 @@ public sealed class AOTSkillEffects : MonoBehaviour
                     networkPlayer.ActivateLastGas();
                 ShowFeedback("SON GAZ AKTİF (+%5 GAZ, +%15 HIZ)");
                 break;
+
+            case AOTSkillId.LifeSupport:
+                if (player == null)
+                    return;
+                if (player.currentHealth >= player.maxHealth)
+                {
+                    ShowFeedback("CAN ZATEN MAKSİMUMDA");
+                    return;
+                }
+                if (AOTMultiplayer.IsConnected && networkPlayer != null && networkPlayer.IsSpawned)
+                {
+                    networkPlayer.TryRequestLifeSupport();
+                }
+                else
+                {
+                    int healAmount = Mathf.Max(1, Mathf.RoundToInt(player.maxHealth * AOTSkillSystem.LifeSupportHealPercent));
+                    int healed = player.Heal(healAmount);
+                    if (healed <= 0)
+                    {
+                        ShowFeedback("CAN ZATEN MAKSİMUMDA");
+                        return;
+                    }
+                    AOTSkillSystem.StartCooldown(AOTSkillId.LifeSupport);
+                    ShowFeedback($"YAŞAM DESTEĞİ: +{healed} CAN");
+                }
+                break;
+        }
+    }
+
+    public void OnLifeSupportResolved(bool succeeded, int healedAmount)
+    {
+        if (succeeded && healedAmount > 0)
+        {
+            AOTSkillSystem.StartCooldown(AOTSkillId.LifeSupport);
+            ShowFeedback($"YAŞAM DESTEĞİ: +{healedAmount} CAN");
+        }
+        else if (player != null && player.currentHealth >= player.maxHealth)
+        {
+            ShowFeedback("CAN ZATEN MAKSİMUMDA");
         }
     }
 
@@ -285,6 +336,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
         float scale = Mathf.Clamp(Mathf.Min(Screen.width / 1600f, Screen.height / 900f), 0.55f, 1.25f);
         EnsureStyles(scale);
 
+        DrawTitanDiamondMarkers(scale);
         DrawWeakPointMarkers(scale);
 
         DrawActiveSkillSlots(scale);
@@ -296,6 +348,129 @@ public sealed class AOTSkillEffects : MonoBehaviour
             GUI.DrawTexture(rect, darkSlotTex);
             GUI.Label(rect, skillFeedbackText, feedbackStyle);
         }
+    }
+
+    void UpdateTitanMarkerVisibility()
+    {
+        if (Time.unscaledTime < nextMarkerRefreshTime)
+            return;
+        nextMarkerRefreshTime = Time.unscaledTime + MarkerVisibilityRefreshInterval;
+
+        cachedTitanMarkers.Clear();
+        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
+        if (titans == null || titans.Length == 0)
+            return;
+
+        bool permanent = AOTProgression.AreTitanMarkersPermanent;
+        Camera cam = Camera.main;
+        Vector3 camPos = cam != null ? cam.transform.position : (player != null ? player.transform.position + Vector3.up * 1.6f : Vector3.zero);
+        float maxOccludedSqr = OccludedMarkerMaxDistance * OccludedMarkerMaxDistance;
+
+        for (int i = 0; i < titans.Length; i++)
+        {
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy)
+                continue;
+
+            bool isVisible = true;
+            if (!permanent && cam != null)
+            {
+                Vector3 target = titan.MarkerWorldPosition;
+                Vector3 delta = target - camPos;
+                float distSqr = delta.sqrMagnitude;
+                if (distSqr > 0.01f)
+                {
+                    float dist = Mathf.Sqrt(distSqr);
+                    Vector3 dir = delta / dist;
+                    bool occluded = IsLineOfSightOccluded(camPos, dir, dist, titan.transform);
+                    isVisible = !occluded || distSqr <= maxOccludedSqr;
+                }
+            }
+
+            cachedTitanMarkers.Add(new TitanMarkerCacheEntry { titan = titan, visible = isVisible });
+        }
+    }
+
+    bool IsLineOfSightOccluded(Vector3 origin, Vector3 dir, float distance, Transform titanTransform)
+    {
+        int count = Physics.RaycastNonAlloc(origin, dir, markerLosHits, distance,
+            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < count; i++)
+        {
+            Collider col = markerLosHits[i].collider;
+            if (col == null) continue;
+            Transform ht = col.transform;
+            if (player != null && (ht == player.transform || ht.IsChildOf(player.transform)))
+                continue;
+            if (titanTransform != null && (ht == titanTransform || ht.IsChildOf(titanTransform)))
+                continue;
+            return true;
+        }
+        return false;
+    }
+
+    void DrawTitanDiamondMarkers(float scale)
+    {
+        if (cachedTitanMarkers.Count == 0) return;
+        Camera cam = Camera.main;
+        if (cam == null) return;
+
+        float dSize = Mathf.Clamp(14f * scale, 11f, 18f);
+        float dHalf = dSize * 0.5f;
+        float t = Mathf.Clamp(2f * scale, 1.6f, 2.4f);
+        float cLen = dSize * 0.76f;
+        float cHalf = cLen * 0.5f;
+        float chevGap = Mathf.Clamp(2.8f * scale, 2f, 4f);
+        const float sqrt2 = 1.41421356f;
+
+        Color prevColor = GUI.color;
+        Matrix4x4 prevMatrix = GUI.matrix;
+
+        for (int i = 0; i < cachedTitanMarkers.Count; i++)
+        {
+            TitanMarkerCacheEntry entry = cachedTitanMarkers[i];
+            if (entry == null || !entry.visible || entry.titan == null || entry.titan.IsDead)
+                continue;
+
+            Vector3 worldPos = entry.titan.MarkerWorldPosition;
+            Vector3 screen = cam.WorldToScreenPoint(worldPos);
+            if (screen.z <= 0.5f) continue;
+
+            float sx = screen.x;
+            float sy = Screen.height - screen.y;
+            if (sx < -40f || sx > Screen.width + 40f || sy < -40f || sy > Screen.height + 40f) continue;
+
+            // Hollow white 45-degree rotated square (diamond) with subtle dark hairline for bright sky contrast.
+            DrawDiamondAndChevron(sx, sy + 1f, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(0f, 0f, 0f, 0.45f), prevMatrix);
+            DrawDiamondAndChevron(sx, sy, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(1f, 1f, 1f, 0.96f), prevMatrix);
+        }
+
+        GUI.matrix = prevMatrix;
+        GUI.color = prevColor;
+    }
+
+    static void DrawDiamondAndChevron(float sx, float sy, float dSize, float dHalf, float cLen, float cHalf,
+        float chevGap, float t, float sqrt2, Color color, Matrix4x4 baseMatrix)
+    {
+        GUI.color = color;
+
+        // 1) Hollow 45-degree rotated square (diamond)
+        GUI.matrix = baseMatrix;
+        GUIUtility.RotateAroundPivot(45f, new Vector2(sx, sy));
+        GUI.DrawTexture(new Rect(sx - dHalf, sy - dHalf, dSize, t), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(sx - dHalf, sy + dHalf - t, dSize, t), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(sx - dHalf, sy - dHalf, t, dSize), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(sx + dHalf - t, sy - dHalf, t, dSize), Texture2D.whiteTexture);
+
+        // 2) Downward chevron directly beneath the diamond (bottom + right edges of a 45-degree rotated square)
+        float diamondBottomY = sy + dHalf * sqrt2;
+        float chevCenterY = diamondBottomY + chevGap - cHalf * 0.45f;
+        GUI.matrix = baseMatrix;
+        GUIUtility.RotateAroundPivot(45f, new Vector2(sx, chevCenterY));
+        GUI.DrawTexture(new Rect(sx - cHalf, chevCenterY + cHalf - t, cLen, t), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(sx + cHalf - t, chevCenterY - cHalf, t, cLen), Texture2D.whiteTexture);
+
+        GUI.matrix = baseMatrix;
     }
 
     int MarkNearbyTitansLocal()

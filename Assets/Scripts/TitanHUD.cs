@@ -76,7 +76,7 @@ public class TitanHUD : MonoBehaviour
                 width,
                 height
             ),
-            $"FPS: {Mathf.RoundToInt(fps)}\nTitan: {killedTitans}/{totalTitans}{pingLine}",
+            $"FPS: {Mathf.RoundToInt(fps)}{pingLine}",
             hudStyle
         );
     }
