@@ -7,5 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ShiganshinaLauncher</AssemblyName>
     <RootNamespace>ShiganshinaLauncher</RootNamespace>
+    <ApplicationIcon>Assets\Shiganshina.ico</ApplicationIcon>
   </PropertyGroup>
 </Project>
