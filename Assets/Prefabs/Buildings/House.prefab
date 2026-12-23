@@ -331,15 +331,15 @@ LODGroup:
   m_AnimateCrossFading: 0
   m_LastLODIsBillboard: 0
   m_LODs:
-  - screenRelativeHeight: 0.6
-    fadeTransitionWidth: 0
-    renderers:
-    - renderer: {fileID: 7940650137442240774}
   - screenRelativeHeight: 0.35
     fadeTransitionWidth: 0
     renderers:
+    - renderer: {fileID: 7940650137442240774}
+  - screenRelativeHeight: 0.15
+    fadeTransitionWidth: 0
+    renderers:
     - renderer: {fileID: 1039289102457546852}
-  - screenRelativeHeight: 0.18
+  - screenRelativeHeight: 0.01
     fadeTransitionWidth: 0
     renderers:
     - renderer: {fileID: 211277920765128616}
@@ -942,15 +942,15 @@ LODGroup:
   m_AnimateCrossFading: 0
   m_LastLODIsBillboard: 0
   m_LODs:
-  - screenRelativeHeight: 0.6
-    fadeTransitionWidth: 0
-    renderers:
-    - renderer: {fileID: 557463624438224527}
   - screenRelativeHeight: 0.35
     fadeTransitionWidth: 0
     renderers:
+    - renderer: {fileID: 557463624438224527}
+  - screenRelativeHeight: 0.15
+    fadeTransitionWidth: 0
+    renderers:
     - renderer: {fileID: 1072358469671650989}
-  - screenRelativeHeight: 0.18
+  - screenRelativeHeight: 0.01
     fadeTransitionWidth: 0
     renderers:
     - renderer: {fileID: 4811812094126573275}
@@ -1330,15 +1330,15 @@ LODGroup:
   m_AnimateCrossFading: 0
   m_LastLODIsBillboard: 0
   m_LODs:
-  - screenRelativeHeight: 0.6
-    fadeTransitionWidth: 0
-    renderers:
-    - renderer: {fileID: 8533920103395955301}
   - screenRelativeHeight: 0.35
     fadeTransitionWidth: 0
     renderers:
+    - renderer: {fileID: 8533920103395955301}
+  - screenRelativeHeight: 0.15
+    fadeTransitionWidth: 0
+    renderers:
     - renderer: {fileID: 1598782037013525255}
-  - screenRelativeHeight: 0.18
+  - screenRelativeHeight: 0.01
     fadeTransitionWidth: 0
     renderers:
     - renderer: {fileID: 1923833097498621131}
@@ -2050,15 +2050,15 @@ LODGroup:
   m_AnimateCrossFading: 0
   m_LastLODIsBillboard: 0
   m_LODs:
-  - screenRelativeHeight: 0.6
-    fadeTransitionWidth: 0
-    renderers:
-    - renderer: {fileID: 3890157854548843639}
   - screenRelativeHeight: 0.35
     fadeTransitionWidth: 0
     renderers:
+    - renderer: {fileID: 3890157854548843639}
+  - screenRelativeHeight: 0.15
+    fadeTransitionWidth: 0
+    renderers:
     - renderer: {fileID: 1048151333933944223}
-  - screenRelativeHeight: 0.18
+  - screenRelativeHeight: 0.01
     fadeTransitionWidth: 0
     renderers:
     - renderer: {fileID: 4143988607406699105}
@@ -2203,15 +2203,15 @@ LODGroup:
   m_AnimateCrossFading: 0
   m_LastLODIsBillboard: 0
   m_LODs:
-  - screenRelativeHeight: 0.6
-    fadeTransitionWidth: 0
-    renderers:
-    - renderer: {fileID: 6539008296094148627}
   - screenRelativeHeight: 0.35
     fadeTransitionWidth: 0
     renderers:
+    - renderer: {fileID: 6539008296094148627}
+  - screenRelativeHeight: 0.15
+    fadeTransitionWidth: 0
+    renderers:
     - renderer: {fileID: 4242858907489945969}
-  - screenRelativeHeight: 0.18
+  - screenRelativeHeight: 0.01
     fadeTransitionWidth: 0
     renderers:
     - renderer: {fileID: 3919115166414163645}
@@ -2536,15 +2536,15 @@ LODGroup:
   m_AnimateCrossFading: 0
   m_LastLODIsBillboard: 0
   m_LODs:
-  - screenRelativeHeight: 0.6
-    fadeTransitionWidth: 0
-    renderers:
-    - renderer: {fileID: 3294553391347788288}
   - screenRelativeHeight: 0.35
     fadeTransitionWidth: 0
     renderers:
+    - renderer: {fileID: 3294553391347788288}
+  - screenRelativeHeight: 0.15
+    fadeTransitionWidth: 0
+    renderers:
     - renderer: {fileID: 182256034952948663}
-  - screenRelativeHeight: 0.18
+  - screenRelativeHeight: 0.01
     fadeTransitionWidth: 0
     renderers:
     - renderer: {fileID: 8263443914760205296}
@@ -3404,15 +3404,15 @@ LODGroup:
   m_AnimateCrossFading: 0
   m_LastLODIsBillboard: 0
   m_LODs:
-  - screenRelativeHeight: 0.6
-    fadeTransitionWidth: 0
-    renderers:
-    - renderer: {fileID: 779273438510134688}
   - screenRelativeHeight: 0.35
     fadeTransitionWidth: 0
     renderers:
+    - renderer: {fileID: 779273438510134688}
+  - screenRelativeHeight: 0.15
+    fadeTransitionWidth: 0
+    renderers:
     - renderer: {fileID: 4086577738215126246}
-  - screenRelativeHeight: 0.18
+  - screenRelativeHeight: 0.01
     fadeTransitionWidth: 0
     renderers:
     - renderer: {fileID: 2816130574660791253}

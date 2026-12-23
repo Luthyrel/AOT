@@ -10,8 +10,11 @@ Shader "AOT/Anime Architecture"
         _Metallic ("Metallic", Range(0, 1)) = 0.0
         _ShadowTint ("Shadow Tint", Color) = (0.72, 0.78, 0.90, 1)
         _ShadowThreshold ("Shadow Threshold", Range(-0.5, 0.8)) = 0.12
-        _ShadowSoftness ("Shadow Softness", Range(0.01, 0.6)) = 0.22
-        _AmbientLift ("Ambient Lift", Range(0, 1)) = 0.38
+        _ShadowSoftness ("Shadow Softness", Range(0.01, 0.6)) = 0.20
+        _ShadowBands ("Anime Ramp Softness (0=Stepped, 1=Smooth)", Range(0, 1)) = 0.35
+        _AmbientLift ("Ambient Lift", Range(0, 1)) = 0.42
+        _HighlightColor ("Highlight Tint", Color) = (1.03, 1.01, 0.96, 1)
+        _SpecularSize ("Specular Band Crispness", Range(0.02, 0.5)) = 0.14
         _RimColor ("Rim Color", Color) = (1.0, 0.97, 0.90, 1)
         _RimStrength ("Rim Strength", Range(0, 1)) = 0.16
         _RimPower ("Rim Power", Range(1, 8)) = 3.5
@@ -42,7 +45,10 @@ Shader "AOT/Anime Architecture"
             half4 _ShadowTint;
             half _ShadowThreshold;
             half _ShadowSoftness;
+            half _ShadowBands;
             half _AmbientLift;
+            half4 _HighlightColor;
+            half _SpecularSize;
             half4 _RimColor;
             half _RimStrength;
             half _RimPower;
@@ -66,6 +72,7 @@ Shader "AOT/Anime Architecture"
             HLSLPROGRAM
             #pragma vertex Vert
             #pragma fragment Frag
+            #pragma multi_compile_instancing
 
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
@@ -85,6 +92,7 @@ Shader "AOT/Anime Architecture"
                 float4 tangentOS : TANGENT;
                 float2 uv : TEXCOORD0;
                 float2 lightmapUV : TEXCOORD1;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct Varyings
@@ -99,11 +107,15 @@ Shader "AOT/Anime Architecture"
                 #if defined(REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR)
                     float4 shadowCoord : TEXCOORD6;
                 #endif
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             Varyings Vert(Attributes input)
             {
                 Varyings output;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
+
                 VertexPositionInputs posInputs = GetVertexPositionInputs(input.positionOS.xyz);
                 VertexNormalInputs normInputs = GetVertexNormalInputs(input.normalOS, input.tangentOS);
 
@@ -127,6 +139,8 @@ Shader "AOT/Anime Architecture"
 
             half4 Frag(Varyings input) : SV_Target
             {
+                UNITY_SETUP_INSTANCE_ID(input);
+
                 half4 texSample = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv);
                 half3 albedo = texSample.rgb * _BaseColor.rgb;
 
@@ -149,44 +163,48 @@ Shader "AOT/Anime Architecture"
                 Light mainLight = GetMainLight(shadowCoord);
                 half ndlRaw = dot(normalWS, mainLight.direction);
                 half shadowAtten = mainLight.shadowAttenuation * mainLight.distanceAttenuation;
+                half lightSignal = ndlRaw * lerp(0.55h, 1.0h, shadowAtten);
 
-                // Controlled anime-style smooth band transition (no harsh black cuts, no muddy grey wash)
-                half litTerm = smoothstep(_ShadowThreshold - _ShadowSoftness, _ShadowThreshold + _ShadowSoftness, ndlRaw * lerp(0.55h, 1.0h, shadowAtten));
-                half softShadowFactor = lerp(0.38h, 1.0h, shadowAtten);
-                litTerm *= softShadowFactor;
+                // Controlled 2-band anime cel shading (soft mid-band transition, never harsh black)
+                half softWidth = max(0.02h, _ShadowSoftness * lerp(0.45h, 1.25h, _ShadowBands));
+                half band1 = smoothstep(_ShadowThreshold - softWidth, _ShadowThreshold + softWidth, lightSignal);
+                half band2 = smoothstep(_ShadowThreshold + 0.34h - softWidth, _ShadowThreshold + 0.34h + softWidth, lightSignal);
+                half litTerm = lerp(band1, (band1 * 0.65h + band2 * 0.35h), 0.72h) * lerp(0.42h, 1.0h, shadowAtten);
 
                 half3 bakedGI = SAMPLE_GI(input.lightmapUV, input.vertexSH, normalWS);
                 #if defined(_SCREEN_SPACE_OCCLUSION)
                     float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
                     AmbientOcclusionFactor aoFactor = GetScreenSpaceAmbientOcclusion(screenUV);
-                    bakedGI *= lerp(1.0h, aoFactor.indirectAmbientOcclusion, 0.55h);
+                    bakedGI *= lerp(1.0h, aoFactor.indirectAmbientOcclusion, 0.50h);
                 #endif
 
-                // Bright, sunlit anime shadow fill so architectural details stay readable in shade
-                half3 shadowColor = max(bakedGI, half3(0.28h, 0.30h, 0.36h) * _AmbientLift) * _ShadowTint.rgb;
-                half3 litColor = mainLight.color * lerp(0.88h, 1.06h, saturate(ndlRaw * 0.5h + 0.5h)) + bakedGI * 0.42h;
+                // Bright, readable sunlit shadow fill so anime stonework/wood never crushes dark
+                half3 shadowColor = max(bakedGI, half3(0.32h, 0.34h, 0.40h) * _AmbientLift) * _ShadowTint.rgb;
+                half3 litColor = mainLight.color * _HighlightColor.rgb * lerp(0.90h, 1.06h, band2) + bakedGI * 0.42h;
                 half3 diffuse = albedo * lerp(shadowColor, litColor, litTerm);
 
-                // Subtle controlled specular highlight (avoid plastic sheen on plaster/wood/stone)
+                // Material-aware anime specular band (crisper on metals, gentle matte on stone/wood)
                 half3 halfDir = SafeNormalize(mainLight.direction + viewDirWS);
                 half ndh = saturate(dot(normalWS, halfDir));
-                half specPower = lerp(8.0h, 64.0h, _Smoothness * _Smoothness);
-                half spec = pow(ndh, specPower) * _Smoothness * lerp(0.08h, 0.55h, _Metallic) * litTerm;
-                diffuse += mainLight.color * spec;
+                half specPower = lerp(10.0h, 72.0h, _Smoothness * _Smoothness);
+                half specRaw = pow(ndh, specPower);
+                half specBand = smoothstep(0.55h - _SpecularSize, 0.55h + _SpecularSize, specRaw);
+                half specWeight = _Smoothness * lerp(0.06h, 0.65h, _Metallic) * litTerm;
+                diffuse += mainLight.color * lerp(specRaw, specBand, 0.55h) * specWeight;
 
                 // Subtle Fresnel rim light biased toward sky/sun side, no black outlines
                 half fresnel = pow(saturate(1.0h - dot(normalWS, viewDirWS)), _RimPower);
-                half rimMask = saturate(ndlRaw * 0.5h + 0.5h) * lerp(0.35h, 1.0h, shadowAtten);
+                half rimMask = saturate(ndlRaw * 0.5h + 0.5h) * lerp(0.38h, 1.0h, shadowAtten);
                 diffuse += _RimColor.rgb * (fresnel * _RimStrength * rimMask);
 
-                // Additional point/spot lights (lanterns, etc.)
+                // Additional point/spot lights (street lanterns)
                 #if defined(_ADDITIONAL_LIGHTS)
                     uint addLightCount = GetAdditionalLightsCount();
                     for (uint i = 0u; i < addLightCount; ++i)
                     {
                         Light addLight = GetAdditionalLight(i, input.positionWS);
                         half addNdl = saturate(dot(normalWS, addLight.direction));
-                        half addRamp = smoothstep(0.05h, 0.55h, addNdl);
+                        half addRamp = smoothstep(0.04h, 0.50h, addNdl);
                         diffuse += albedo * addLight.color * (addRamp * addLight.distanceAttenuation * addLight.shadowAttenuation);
                     }
                 #endif
@@ -211,6 +229,7 @@ Shader "AOT/Anime Architecture"
             HLSLPROGRAM
             #pragma vertex ShadowPassVert
             #pragma fragment ShadowPassFrag
+            #pragma multi_compile_instancing
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
@@ -221,16 +240,20 @@ Shader "AOT/Anime Architecture"
             {
                 float4 positionOS : POSITION;
                 float3 normalOS : NORMAL;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct Varyings
             {
                 float4 positionCS : SV_POSITION;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             Varyings ShadowPassVert(Attributes input)
             {
                 Varyings output;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
                 float3 positionWS = TransformObjectToWorld(input.positionOS.xyz);
                 float3 normalWS = TransformObjectToWorldNormal(input.normalOS);
                 #if defined(_CASTING_PUNCTUAL_LIGHT_SHADOW)
@@ -267,20 +290,25 @@ Shader "AOT/Anime Architecture"
             HLSLPROGRAM
             #pragma vertex DepthVert
             #pragma fragment DepthFrag
+            #pragma multi_compile_instancing
 
             struct Attributes
             {
                 float4 positionOS : POSITION;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct Varyings
             {
                 float4 positionCS : SV_POSITION;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             Varyings DepthVert(Attributes input)
             {
                 Varyings output;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
                 output.positionCS = TransformObjectToHClip(input.positionOS.xyz);
                 return output;
             }
@@ -303,22 +331,27 @@ Shader "AOT/Anime Architecture"
             HLSLPROGRAM
             #pragma vertex DepthNormalsVert
             #pragma fragment DepthNormalsFrag
+            #pragma multi_compile_instancing
 
             struct Attributes
             {
                 float4 positionOS : POSITION;
                 float3 normalOS : NORMAL;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct Varyings
             {
                 float4 positionCS : SV_POSITION;
                 float3 normalWS : TEXCOORD0;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             Varyings DepthNormalsVert(Attributes input)
             {
                 Varyings output;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
                 output.positionCS = TransformObjectToHClip(input.positionOS.xyz);
                 output.normalWS = TransformObjectToWorldNormal(input.normalOS);
                 return output;

@@ -5,10 +5,12 @@ using UnityEngine.SceneManagement;
 namespace AOT.Shiganshina
 {
     /// <summary>
-    /// Replaces the old gapped/mis-rotated Shiganshina wall segments, towers, and gatehouse
-    /// with a seamless, monumental, anime-accurate Wall Maria ring matching the reference
-    /// architecture: deep vertical buttress ribs, battered plinth, wide walkable rampart,
-    /// integrated watchtowers, and a grand open South Gatehouse.
+    /// Replaces the old full-circle Shiganshina wall with an authentic, anime-accurate
+    /// Attack on Titan D-shaped / U-shaped Shiganshina bastion attached to the monumental
+    /// straight North main Wall Maria:
+    ///   - Straight North Wall Maria at z = +216m spanning x = -384m..+384m (with open Inner Gatehouse).
+    ///   - Straight West & East bastion flanks at x = ±232m running from z = +216m down to z = 0m.
+    ///   - Semicircular South bastion arc (r = 232m) facing the Titans (with open Outer South Gatehouse).
     /// Zero gaps, low draw-call chunked meshes, solid gap-free colliders, bright anime limestone.
     /// </summary>
     public static class AOTShiganshinaWallUpgrader
@@ -17,13 +19,16 @@ namespace AOT.Shiganshina
         public const string UpgradedRootName = "Shiganshina_Seamless_Anime_Wall";
         public const string OldWallRootName = "Massive Maria Wall | 26m parapet and 36m watchtowers";
 
-        public const float WallRadius = 232f;
-        public const float BaseY = -2.5f;          // Sunk into terrain so zero gaps under slopes
-        public const float WalkwayY = 28.0f;       // Monumental rampart deck height
-        public const float ParapetHeight = 2.6f;   // Solid anime parapet wall above deck
-        public const float TopHalfThick = 6.2f;    // 12.4m thick at top
-        public const float BaseHalfThick = 8.4f;   // 16.8m thick battered base
+        public const float WallRadius = 232f;          // Bastion X half-width & South semicircular radius
+        public const float NorthWallZ = 216f;          // Straight main Wall Maria behind Shiganshina (+Z)
+        public const float MainWallHalfSpanX = 384f;   // Main Wall Maria stretches across full terrain width
+        public const float BaseY = -2.5f;              // Sunk into terrain so zero gaps under slopes
+        public const float WalkwayY = 28.0f;           // Monumental rampart deck height
+        public const float ParapetHeight = 2.6f;       // Solid anime parapet wall above deck
+        public const float TopHalfThick = 6.2f;        // 12.4m thick at top
+        public const float BaseHalfThick = 8.4f;       // 16.8m thick battered base
         public const float SouthGateHalfGapDeg = 5.6f; // ~22.6m clear gate opening around -90°
+        public const float NorthGateHalfGapX = 22.0f;  // Clear opening for Inner Gatehouse at (0, 0, NorthWallZ)
 
         private const string AnimeShaderName = "AOT/Anime Architecture";
         private const string UrpLitShaderName = "Universal Render Pipeline/Lit";
@@ -38,6 +43,58 @@ namespace AOT.Shiganshina
         private const int MAT_COUNT = 7;
 
         private static bool _subscribed;
+
+        // ---------------------------------------------------------------------
+        // Single-Source-of-Truth District Boundary Helpers (AoT D-Shape / U-Shape)
+        // ---------------------------------------------------------------------
+
+        /// <summary>
+        /// Signed distance to the Shiganshina district wall centerline:
+        ///   &lt; 0 : strictly inside the D-shaped district
+        ///   = 0 : right on the wall centerline
+        ///   &gt; 0 : outside in Wall Maria outer hills
+        /// </summary>
+        public static float SignedDistanceToDistrictEdge(float x, float z)
+        {
+            if (z >= 0f)
+            {
+                float dx = Mathf.Abs(x) - WallRadius;
+                float dz = z - NorthWallZ;
+                if (dx <= 0f && dz <= 0f)
+                    return Mathf.Max(dx, dz);
+                float ox = Mathf.Max(0f, dx);
+                float oz = Mathf.Max(0f, dz);
+                return Mathf.Sqrt(ox * ox + oz * oz);
+            }
+
+            return Mathf.Sqrt(x * x + z * z) - WallRadius;
+        }
+
+        public static bool IsInsideDistrict(float x, float z, float margin = 0f)
+        {
+            return SignedDistanceToDistrictEdge(x, z) <= -margin;
+        }
+
+        /// <summary>
+        /// Signed distance outside the combined district + straight North Main Wall Maria.
+        /// Keeps hills natural strictly south of the main wall outside the bastion flanks,
+        /// and avoids hills poking through the straight North wall across x = -384..+384.
+        /// </summary>
+        public static float DistanceOutsideMainWallAndBastion(float x, float z)
+        {
+            float dBastion = SignedDistanceToDistrictEdge(x, z);
+            if (z >= NorthWallZ - 14f)
+            {
+                // Keep terrain cleanly settled right along the straight North main Wall Maria foot
+                float northClear = Mathf.Abs(z - NorthWallZ);
+                return Mathf.Min(dBastion, northClear);
+            }
+            return dBastion;
+        }
+
+        // ---------------------------------------------------------------------
+        // Lifecycle Hooks
+        // ---------------------------------------------------------------------
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Init()
@@ -73,19 +130,16 @@ namespace AOT.Shiganshina
             if (!scene.IsValid())
                 return null;
 
-            // Remove any previous upgraded copy first
             GameObject existing = FindObjectByName(scene, UpgradedRootName);
             if (existing != null)
                 DestroySafe(existing);
 
-            // Grab existing wall materials to preserve stone grain textures
             GameObject oldRoot = FindObjectByName(scene, OldWallRootName);
             Material[] srcMats = null;
             if (oldRoot != null)
             {
                 var sampleMr = oldRoot.GetComponentInChildren<MeshRenderer>(true);
                 if (sampleMr != null) srcMats = sampleMr.sharedMaterials;
-                // Disable old broken wall segments/towers/gate without deleting them
                 SetOldWallActive(oldRoot, false);
             }
 
@@ -94,16 +148,21 @@ namespace AOT.Shiganshina
             var root = new GameObject(UpgradedRootName);
             SceneManager.MoveGameObjectToScene(root, scene);
 
-            // 1. Seamless continuous buttressed wall ring split into 8 chunks (low draw calls + frustum culling)
-            BuildSeamlessWallRing(root.transform, palette, markStatic);
+            // 1. Authentic AoT D-shaped bastion + straight monumental North main Wall Maria
+            BuildDistrictWallAndMainWall(root.transform, palette, markStatic);
 
-            // 2. Integrated monumental watchtowers (15 positions matching original layout, skipping South Gate)
+            // 2. Integrated monumental watchtowers (bastion flanks, corners, south arc, main wall wings)
             BuildWatchtowers(root.transform, palette, markStatic);
 
-            // 3. Grand South District Gatehouse at exact (0, 0, -WallRadius) with completely open passage
-            BuildSouthGatehouse(root.transform, palette, markStatic);
+            // 3. Grand South Outer Gatehouse at (0, 0, -WallRadius) facing Titans
+            BuildGatehouse(root.transform, "South_District_Gatehouse_Anime",
+                new Vector3(0f, 0f, -WallRadius), Quaternion.identity, palette, markStatic);
 
-            Debug.Log("[AOT] Seamless anime Shiganshina wall system applied.");
+            // 4. Grand North Inner Gatehouse at (0, 0, +NorthWallZ) connecting to Wall Maria interior
+            BuildGatehouse(root.transform, "North_Inner_Gatehouse_Anime",
+                new Vector3(0f, 0f, NorthWallZ), Quaternion.Euler(0f, 180f, 0f), palette, markStatic);
+
+            Debug.Log("[AOT] Authentic D-shaped Shiganshina bastion & straight North Wall Maria applied.");
             return root;
         }
 
@@ -201,147 +260,221 @@ namespace AOT.Shiganshina
         }
 
         // ---------------------------------------------------------------------
-        // Seamless Continuous Buttressed Wall Ring
+        // Authentic AoT D-Shaped Bastion + Straight North Main Wall Maria
+        //   All bays obey strict CCW winding: outN = Cross(up, tangent).normalized
         // ---------------------------------------------------------------------
 
-        private static void BuildSeamlessWallRing(Transform parent, Material[] palette, bool markStatic)
+        private struct WallSeg
         {
-            const int totalBays = 112; // ~13m arc length per bay — matches classic anime buttress rhythm
-            const int chunks = 8;
-            int baysPerChunk = totalBays / chunks;
+            public Vector3 P0;
+            public Vector3 P1;
+            public Vector3 N0; // outward miter normal at P0
+            public Vector3 N1; // outward miter normal at P1
+        }
 
-            var ringRoot = new GameObject("Seamless_Wall_Ring");
+        private static void BuildDistrictWallAndMainWall(Transform parent, Material[] palette, bool markStatic)
+        {
+            var ringRoot = new GameObject("Seamless_Wall_Bastion");
             ringRoot.transform.SetParent(parent, false);
             var colRoot = new GameObject("Wall_Colliders");
             colRoot.transform.SetParent(ringRoot.transform, false);
 
-            for (int c = 0; c < chunks; c++)
-            {
-                var mb = new MultiMeshBuilder(MAT_COUNT);
-                int startBay = c * baysPerChunk;
-                int endBay = startBay + baysPerChunk;
-                bool hasGeometry = false;
+            int colIdx = 0;
 
-                for (int i = startBay; i < endBay; i++)
-                {
-                    float a0 = i * Mathf.PI * 2f / totalBays;
-                    float a1 = (i + 1) * Mathf.PI * 2f / totalBays;
-                    float midDeg = ((a0 + a1) * 0.5f) * Mathf.Rad2Deg;
+            // A) West straight flank: (-WallRadius, +NorthWallZ) -> (-WallRadius, 0)
+            var westSegs = BuildStraightSegments(
+                new Vector3(-WallRadius, 0f, NorthWallZ),
+                new Vector3(-WallRadius, 0f, 0f),
+                16, Vector3.left);
+            colIdx = EmitWallChunk(ringRoot.transform, colRoot.transform, "Wall_West_Flank", westSegs, palette, markStatic, colIdx);
 
-                    // Leave exact clean opening for the South District Gatehouse at -90°
-                    if (Mathf.Abs(Mathf.DeltaAngle(midDeg, -90f)) < SouthGateHalfGapDeg)
-                        continue;
+            // B) South semicircular bastion arc: 180° (-X) -> 270° (-Z South) -> 360° (+X)
+            var southSegs = BuildSouthArcSegments(56);
+            colIdx = EmitWallChunk(ringRoot.transform, colRoot.transform, "Wall_South_Arc", southSegs, palette, markStatic, colIdx);
 
-                    hasGeometry = true;
-                    AddMiteredWallBay(mb, a0, a1);
-                    AddWallBayCollider(colRoot.transform, a0, a1, i);
-                }
+            // C) East straight flank: (+WallRadius, 0) -> (+WallRadius, +NorthWallZ)
+            var eastSegs = BuildStraightSegments(
+                new Vector3(WallRadius, 0f, 0f),
+                new Vector3(WallRadius, 0f, NorthWallZ),
+                16, Vector3.right);
+            colIdx = EmitWallChunk(ringRoot.transform, colRoot.transform, "Wall_East_Flank", eastSegs, palette, markStatic, colIdx);
 
-                if (!hasGeometry) continue;
-
-                var chunkGo = new GameObject($"Wall_Chunk_{c:00}");
-                chunkGo.transform.SetParent(ringRoot.transform, false);
-                chunkGo.isStatic = markStatic;
-                var mf = chunkGo.AddComponent<MeshFilter>();
-                mf.sharedMesh = mb.ToMesh($"Shiganshina_Wall_Chunk_{c:00}");
-                var mr = chunkGo.AddComponent<MeshRenderer>();
-                mr.sharedMaterials = palette;
-            }
+            // D) Straight monumental North main Wall Maria: (+MainWallHalfSpanX, NorthWallZ) -> (-MainWallHalfSpanX, NorthWallZ)
+            var northSegs = BuildNorthMainWallSegments(58);
+            EmitWallChunk(ringRoot.transform, colRoot.transform, "Wall_North_MainMaria", northSegs, palette, markStatic, colIdx);
         }
 
-        private static void AddMiteredWallBay(MultiMeshBuilder mb, float a0, float a1)
+        private static List<WallSeg> BuildStraightSegments(Vector3 start, Vector3 end, int count, Vector3 outN)
         {
-            Vector3 d0 = new Vector3(Mathf.Cos(a0), 0f, Mathf.Sin(a0));
-            Vector3 d1 = new Vector3(Mathf.Cos(a1), 0f, Mathf.Sin(a1));
+            var list = new List<WallSeg>(count);
+            for (int i = 0; i < count; i++)
+            {
+                float t0 = i / (float)count;
+                float t1 = (i + 1) / (float)count;
+                list.Add(new WallSeg
+                {
+                    P0 = Vector3.Lerp(start, end, t0),
+                    P1 = Vector3.Lerp(start, end, t1),
+                    N0 = outN,
+                    N1 = outN
+                });
+            }
+            return list;
+        }
 
-            // Shared vertical profile (exact mitered vertices between adjacent bays = ZERO GAPS)
+        private static List<WallSeg> BuildSouthArcSegments(int arcBays)
+        {
+            var list = new List<WallSeg>(arcBays);
+            for (int i = 0; i < arcBays; i++)
+            {
+                float a0 = Mathf.PI + (i / (float)arcBays) * Mathf.PI;
+                float a1 = Mathf.PI + ((i + 1) / (float)arcBays) * Mathf.PI;
+                float midDeg = ((a0 + a1) * 0.5f) * Mathf.Rad2Deg;
+
+                // Clean open gap for South District Gatehouse at -90° (270°)
+                if (Mathf.Abs(Mathf.DeltaAngle(midDeg, -90f)) < SouthGateHalfGapDeg)
+                    continue;
+
+                Vector3 n0 = new Vector3(Mathf.Cos(a0), 0f, Mathf.Sin(a0));
+                Vector3 n1 = new Vector3(Mathf.Cos(a1), 0f, Mathf.Sin(a1));
+                list.Add(new WallSeg
+                {
+                    P0 = n0 * WallRadius,
+                    P1 = n1 * WallRadius,
+                    N0 = n0,
+                    N1 = n1
+                });
+            }
+            return list;
+        }
+
+        private static List<WallSeg> BuildNorthMainWallSegments(int totalBays)
+        {
+            var list = new List<WallSeg>(totalBays);
+            Vector3 start = new Vector3(MainWallHalfSpanX, 0f, NorthWallZ);
+            Vector3 end = new Vector3(-MainWallHalfSpanX, 0f, NorthWallZ);
+            for (int i = 0; i < totalBays; i++)
+            {
+                Vector3 p0 = Vector3.Lerp(start, end, i / (float)totalBays);
+                Vector3 p1 = Vector3.Lerp(start, end, (i + 1) / (float)totalBays);
+                float midX = (p0.x + p1.x) * 0.5f;
+
+                // Clean open gap for North Inner Gatehouse at (0, 0, NorthWallZ)
+                if (Mathf.Abs(midX) < NorthGateHalfGapX)
+                    continue;
+
+                list.Add(new WallSeg
+                {
+                    P0 = p0,
+                    P1 = p1,
+                    N0 = Vector3.forward,
+                    N1 = Vector3.forward
+                });
+            }
+            return list;
+        }
+
+        private static int EmitWallChunk(
+            Transform parent, Transform colParent, string chunkName,
+            List<WallSeg> segs, Material[] palette, bool markStatic, int colStartIdx)
+        {
+            if (segs.Count == 0) return colStartIdx;
+
+            var mb = new MultiMeshBuilder(MAT_COUNT);
+            int idx = colStartIdx;
+            for (int i = 0; i < segs.Count; i++)
+            {
+                AddMiteredWallBay(mb, segs[i]);
+                AddWallBayCollider(colParent, segs[i], idx++);
+            }
+
+            var chunkGo = new GameObject(chunkName);
+            chunkGo.transform.SetParent(parent, false);
+            chunkGo.isStatic = markStatic;
+            var mf = chunkGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = mb.ToMesh($"Shiganshina_{chunkName}");
+            var mr = chunkGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterials = palette;
+            return idx;
+        }
+
+        private static void AddMiteredWallBay(MultiMeshBuilder mb, WallSeg seg)
+        {
             float plinthTopY = 5.5f;
             float beltY = 24.4f;
             float corniceTopY = WalkwayY;
             float parapetTopY = WalkwayY + ParapetHeight;
 
-            // Main battered stone body: Base -> Plinth Top -> Walkway Deck
-            AddRingFrustum(mb, d0, d1,
-                WallRadius - BaseHalfThick, WallRadius + BaseHalfThick, BaseY,
-                WallRadius - TopHalfThick - 0.9f, WallRadius + TopHalfThick + 0.9f, plinthTopY,
+            // Main battered stone body: Base -> Plinth Top -> Belt -> Walkway Deck
+            AddWallFrustum(mb, seg,
+                -BaseHalfThick, BaseHalfThick, BaseY,
+                -(TopHalfThick + 0.9f), TopHalfThick + 0.9f, plinthTopY,
                 M_STONE_DARK, 0.08f, true, false);
 
-            AddRingFrustum(mb, d0, d1,
-                WallRadius - TopHalfThick - 0.7f, WallRadius + TopHalfThick + 0.7f, plinthTopY,
-                WallRadius - TopHalfThick, WallRadius + TopHalfThick, beltY,
+            AddWallFrustum(mb, seg,
+                -(TopHalfThick + 0.7f), TopHalfThick + 0.7f, plinthTopY,
+                -TopHalfThick, TopHalfThick, beltY,
                 M_STONE_MAIN, 0.08f, true, false);
 
-            // Subtle projecting upper frieze / cornice directly under the walkway
-            AddRingFrustum(mb, d0, d1,
-                WallRadius - TopHalfThick - 0.45f, WallRadius + TopHalfThick + 0.45f, beltY,
-                WallRadius - TopHalfThick - 0.75f, WallRadius + TopHalfThick + 0.75f, corniceTopY,
+            // Projecting upper frieze / cornice directly under the walkway
+            AddWallFrustum(mb, seg,
+                -(TopHalfThick + 0.45f), TopHalfThick + 0.45f, beltY,
+                -(TopHalfThick + 0.75f), TopHalfThick + 0.75f, corniceTopY,
                 M_STONE_TRIM, 0.10f, true, true);
 
             // Wide flat walkable cobblestone rampart deck cap
-            AddTopRingQuad(mb, d0, d1,
-                WallRadius - TopHalfThick - 0.75f, WallRadius + TopHalfThick + 0.75f,
+            AddTopWallQuad(mb, seg,
+                -(TopHalfThick + 0.75f), TopHalfThick + 0.75f,
                 corniceTopY, M_WALKWAY, 0.16f);
 
-            // Outer continuous solid parapet breastwork (anime clean silhouette)
-            AddRingFrustum(mb, d0, d1,
-                WallRadius + TopHalfThick - 0.65f, WallRadius + TopHalfThick + 0.75f, corniceTopY,
-                WallRadius + TopHalfThick - 0.60f, WallRadius + TopHalfThick + 0.70f, parapetTopY,
+            // Outer continuous solid parapet breastwork
+            AddWallFrustum(mb, seg,
+                TopHalfThick - 0.65f, TopHalfThick + 0.75f, corniceTopY,
+                TopHalfThick - 0.60f, TopHalfThick + 0.70f, parapetTopY,
                 M_STONE_TRIM, 0.14f, true, true);
 
             // Inner continuous parapet safety wall
-            AddRingFrustum(mb, d0, d1,
-                WallRadius - TopHalfThick - 0.75f, WallRadius - TopHalfThick + 0.55f, corniceTopY,
-                WallRadius - TopHalfThick - 0.70f, WallRadius - TopHalfThick + 0.50f, parapetTopY - 0.65f,
+            AddWallFrustum(mb, seg,
+                -(TopHalfThick + 0.75f), -(TopHalfThick - 0.55f), corniceTopY,
+                -(TopHalfThick + 0.70f), -(TopHalfThick - 0.50f), parapetTopY - 0.65f,
                 M_STONE_TRIM, 0.14f, true, true);
 
-            // Iconic Attack on Titan vertical buttress piers (outer + inner faces) at bay junction a0
-            float midA = (a0 + a1) * 0.5f;
-            Vector3 radial = new Vector3(Mathf.Cos(a0), 0f, Mathf.Sin(a0));
-            Vector3 tangent = new Vector3(-radial.z, 0f, radial.x);
-            Quaternion pierRot = Quaternion.LookRotation(radial, Vector3.up);
-
-            // Outer massive vertical rib buttress
-            Vector3 outerCenter = radial * (WallRadius + TopHalfThick + 1.05f);
-            mb.AddBox(outerCenter + Vector3.up * ((BaseY + corniceTopY) * 0.5f),
+            // Iconic Attack on Titan vertical buttress ribs (outer + inner faces) at P0
+            Quaternion pierRot = Quaternion.LookRotation(seg.N0, Vector3.up);
+            mb.AddBox(seg.P0 + seg.N0 * (TopHalfThick + 1.05f) + Vector3.up * ((BaseY + corniceTopY) * 0.5f),
                 new Vector3(2.9f, corniceTopY - BaseY, 2.2f), pierRot, M_STONE_TRIM, 0.10f);
-            // Outer rib lower flared foot
-            mb.AddBox(radial * (WallRadius + BaseHalfThick + 0.35f) + Vector3.up * ((BaseY + plinthTopY) * 0.5f),
+            mb.AddBox(seg.P0 + seg.N0 * (BaseHalfThick + 0.35f) + Vector3.up * ((BaseY + plinthTopY) * 0.5f),
                 new Vector3(3.4f, plinthTopY - BaseY, 2.6f), pierRot, M_STONE_DARK, 0.10f);
-            // Outer rib parapet pilaster cap
-            mb.AddBox(radial * (WallRadius + TopHalfThick + 0.88f) + Vector3.up * (corniceTopY + ParapetHeight * 0.5f + 0.15f),
+            mb.AddBox(seg.P0 + seg.N0 * (TopHalfThick + 0.88f) + Vector3.up * (corniceTopY + ParapetHeight * 0.5f + 0.15f),
                 new Vector3(3.2f, ParapetHeight + 0.3f, 2.4f), pierRot, M_STONE_MAIN, 0.12f);
 
-            // Inner vertical buttress rib (visible from inside Shiganshina city streets!)
-            mb.AddBox(radial * (WallRadius - TopHalfThick - 0.90f) + Vector3.up * ((BaseY + corniceTopY) * 0.5f),
+            mb.AddBox(seg.P0 - seg.N0 * (TopHalfThick + 0.90f) + Vector3.up * ((BaseY + corniceTopY) * 0.5f),
                 new Vector3(2.6f, corniceTopY - BaseY, 1.9f), pierRot, M_STONE_TRIM, 0.10f);
-            mb.AddBox(radial * (WallRadius - BaseHalfThick - 0.25f) + Vector3.up * ((BaseY + plinthTopY) * 0.5f),
+            mb.AddBox(seg.P0 - seg.N0 * (BaseHalfThick + 0.25f) + Vector3.up * ((BaseY + plinthTopY) * 0.5f),
                 new Vector3(3.1f, plinthTopY - BaseY, 2.2f), pierRot, M_STONE_DARK, 0.10f);
 
-            // Subtle mid-bay horizontal relief band so wide stone faces aren't flat
-            Vector3 midR = new Vector3(Mathf.Cos(midA), 0f, Mathf.Sin(midA));
-            float chord = Vector3.Distance(d0 * WallRadius, d1 * WallRadius);
-            Quaternion midRot = Quaternion.LookRotation(midR, Vector3.up);
-            mb.AddBox(midR * (WallRadius + TopHalfThick + 0.18f) + Vector3.up * 15.2f,
+            // Mid-bay horizontal relief band & outer crenel cap
+            Vector3 midP = (seg.P0 + seg.P1) * 0.5f;
+            Vector3 midN = (seg.N0 + seg.N1).normalized;
+            float chord = Vector3.Distance(seg.P0, seg.P1);
+            Quaternion midRot = Quaternion.LookRotation(midN, Vector3.up);
+            mb.AddBox(midP + midN * (TopHalfThick + 0.18f) + Vector3.up * 15.2f,
                 new Vector3(chord * 0.92f, 0.85f, 0.55f), midRot, M_STONE_TRIM, 0.12f);
-            mb.AddBox(midR * (WallRadius - TopHalfThick - 0.18f) + Vector3.up * 15.2f,
+            mb.AddBox(midP - midN * (TopHalfThick + 0.18f) + Vector3.up * 15.2f,
                 new Vector3(chord * 0.92f, 0.85f, 0.55f), midRot, M_STONE_TRIM, 0.12f);
-
-            // Outer parapet recessed crenel cap detail
-            mb.AddBox(midR * (WallRadius + TopHalfThick + 0.05f) + Vector3.up * (parapetTopY + 0.18f),
+            mb.AddBox(midP + midN * (TopHalfThick + 0.05f) + Vector3.up * (parapetTopY + 0.18f),
                 new Vector3(chord * 0.52f, 0.36f, 1.48f), midRot, M_STONE_MAIN, 0.14f);
 
-            // Small decorative walkway drainage / defense post on inner edge
-            mb.AddBox(radial * (WallRadius - TopHalfThick + 0.1f) + tangent * 0f + Vector3.up * (corniceTopY + 0.55f),
+            // Inner walkway defense post
+            mb.AddBox(seg.P0 - seg.N0 * (TopHalfThick - 0.1f) + Vector3.up * (corniceTopY + 0.55f),
                 new Vector3(0.6f, 1.1f, 0.6f), pierRot, M_STONE_DARK, 0.2f);
         }
 
-        private static void AddWallBayCollider(Transform colParent, float a0, float a1, int index)
+        private static void AddWallBayCollider(Transform colParent, WallSeg seg, int index)
         {
-            Vector3 p0 = new Vector3(Mathf.Cos(a0) * WallRadius, 0f, Mathf.Sin(a0) * WallRadius);
-            Vector3 p1 = new Vector3(Mathf.Cos(a1) * WallRadius, 0f, Mathf.Sin(a1) * WallRadius);
-            Vector3 mid = (p0 + p1) * 0.5f;
-            Vector3 tangent = (p1 - p0).normalized;
-            float len = Vector3.Distance(p0, p1) + 2.4f; // Wide overlap guarantees zero corner/seam gaps
+            Vector3 mid = (seg.P0 + seg.P1) * 0.5f;
+            Vector3 tangent = (seg.P1 - seg.P0).normalized;
+            float len = Vector3.Distance(seg.P0, seg.P1) + 2.4f;
 
             var go = new GameObject($"WallCol_{index:000}");
             go.transform.SetParent(colParent, false);
@@ -350,27 +483,25 @@ namespace AOT.Shiganshina
             var col = go.AddComponent<BoxCollider>();
             float totalH = WalkwayY - BaseY;
             col.center = new Vector3(0f, BaseY + totalH * 0.5f, 0f);
-            // Covers full battered plinth + projecting inner/outer vertical buttress feet (~20.3m)
             col.size = new Vector3(BaseHalfThick * 2.42f, totalH, len);
         }
 
-        private static void AddRingFrustum(
-            MultiMeshBuilder mb,
-            Vector3 d0, Vector3 d1,
-            float inR0, float outR0, float y0,
-            float inR1, float outR1, float y1,
+        private static void AddWallFrustum(
+            MultiMeshBuilder mb, WallSeg seg,
+            float inOff0, float outOff0, float y0,
+            float inOff1, float outOff1, float y1,
             int matIndex, float uvScale,
             bool sideFaces, bool capTop)
         {
-            Vector3 bi0 = d0 * inR0 + Vector3.up * y0;
-            Vector3 bi1 = d1 * inR0 + Vector3.up * y0;
-            Vector3 ti0 = d0 * inR1 + Vector3.up * y1;
-            Vector3 ti1 = d1 * inR1 + Vector3.up * y1;
+            Vector3 bi0 = seg.P0 + seg.N0 * inOff0 + Vector3.up * y0;
+            Vector3 bi1 = seg.P1 + seg.N1 * inOff0 + Vector3.up * y0;
+            Vector3 ti0 = seg.P0 + seg.N0 * inOff1 + Vector3.up * y1;
+            Vector3 ti1 = seg.P1 + seg.N1 * inOff1 + Vector3.up * y1;
 
-            Vector3 bo0 = d0 * outR0 + Vector3.up * y0;
-            Vector3 bo1 = d1 * outR0 + Vector3.up * y0;
-            Vector3 to0 = d0 * outR1 + Vector3.up * y1;
-            Vector3 to1 = d1 * outR1 + Vector3.up * y1;
+            Vector3 bo0 = seg.P0 + seg.N0 * outOff0 + Vector3.up * y0;
+            Vector3 bo1 = seg.P1 + seg.N1 * outOff0 + Vector3.up * y0;
+            Vector3 to0 = seg.P0 + seg.N0 * outOff1 + Vector3.up * y1;
+            Vector3 to1 = seg.P1 + seg.N1 * outOff1 + Vector3.up * y1;
 
             if (sideFaces)
             {
@@ -378,8 +509,7 @@ namespace AOT.Shiganshina
                 float uIn = Vector3.Distance(bi0, bi1) * uvScale;
                 float vH = (y1 - y0) * uvScale;
 
-                Vector3 outN = ((d0 + d1) * 0.5f).normalized;
-                // Unity left-handed clockwise winding so outer faces point outward and inner faces point inward
+                Vector3 outN = (seg.N0 + seg.N1).normalized;
                 mb.AddQuad(bo1, bo0, to0, to1, outN, matIndex, uOut, vH);
                 mb.AddQuad(bi0, bi1, ti1, ti0, -outN, matIndex, uIn, vH);
             }
@@ -387,22 +517,22 @@ namespace AOT.Shiganshina
             if (capTop)
             {
                 float uTop = Vector3.Distance(ti0, ti1) * uvScale;
-                float vTop = (outR1 - inR1) * uvScale;
+                float vTop = (outOff1 - inOff1) * uvScale;
                 mb.AddQuad(ti0, ti1, to1, to0, Vector3.up, matIndex, uTop, vTop);
             }
         }
 
-        private static void AddTopRingQuad(MultiMeshBuilder mb, Vector3 d0, Vector3 d1, float inR, float outR, float y, int matIndex, float uvScale)
+        private static void AddTopWallQuad(MultiMeshBuilder mb, WallSeg seg, float inOff, float outOff, float y, int matIndex, float uvScale)
         {
-            Vector3 a = d0 * inR + Vector3.up * y;
-            Vector3 b = d0 * outR + Vector3.up * y;
-            Vector3 c = d1 * outR + Vector3.up * y;
-            Vector3 d = d1 * inR + Vector3.up * y;
-            mb.AddQuad(a, d, c, b, Vector3.up, matIndex, Vector3.Distance(a, d) * uvScale, (outR - inR) * uvScale);
+            Vector3 a = seg.P0 + seg.N0 * inOff + Vector3.up * y;
+            Vector3 b = seg.P0 + seg.N0 * outOff + Vector3.up * y;
+            Vector3 c = seg.P1 + seg.N1 * outOff + Vector3.up * y;
+            Vector3 d = seg.P1 + seg.N1 * inOff + Vector3.up * y;
+            mb.AddQuad(a, d, c, b, Vector3.up, matIndex, Vector3.Distance(a, d) * uvScale, (outOff - inOff) * uvScale);
         }
 
         // ---------------------------------------------------------------------
-        // Integrated Monumental Watchtowers (15 positions, exact original angles)
+        // Integrated Monumental Watchtowers (Bastion Flanks, Corners, Arc, Main Wall)
         // ---------------------------------------------------------------------
 
         private static void BuildWatchtowers(Transform parent, Material[] palette, bool markStatic)
@@ -410,23 +540,38 @@ namespace AOT.Shiganshina
             var root = new GameObject("Integrated_Watchtowers");
             root.transform.SetParent(parent, false);
 
-            for (int i = 0; i < 16; i++)
+            var placements = new List<(Vector3 pos, Vector3 facing)>(18);
+
+            // Semicircular South arc watchtowers (symmetric, skipping South Gate at -90°)
+            float[] southDegs = { -162f, -135f, -108f, -72f, -45f, -18f };
+            foreach (float deg in southDegs)
             {
-                float angle = i * Mathf.PI * 2f / 16f;
-                float deg = angle * Mathf.Rad2Deg;
-                if (Mathf.Abs(Mathf.DeltaAngle(deg, -90f)) < 11f)
-                    continue;
+                float a = deg * Mathf.Deg2Rad;
+                Vector3 n = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
+                placements.Add((n * WallRadius, n));
+            }
 
-                Vector3 radial = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
-                Vector3 pos = radial * WallRadius;
-                Quaternion rot = Quaternion.LookRotation(radial, Vector3.up);
+            // Straight West & East flank towers + corner junction towers meeting main Wall Maria
+            float[] flankZs = { 0f, 72f, 144f, NorthWallZ };
+            foreach (float z in flankZs)
+            {
+                placements.Add((new Vector3(-WallRadius, 0f, z), Vector3.left));
+                placements.Add((new Vector3( WallRadius, 0f, z), Vector3.right));
+            }
 
+            // Outer main Wall Maria wing towers
+            placements.Add((new Vector3(-310f, 0f, NorthWallZ), Vector3.forward));
+            placements.Add((new Vector3( 310f, 0f, NorthWallZ), Vector3.forward));
+
+            for (int i = 0; i < placements.Count; i++)
+            {
+                var p = placements[i];
                 var mb = new MultiMeshBuilder(MAT_COUNT);
                 BuildSingleWatchtowerGeometry(mb);
 
                 var go = new GameObject($"Watchtower_{i + 1:00}");
                 go.transform.SetParent(root.transform, false);
-                go.transform.SetPositionAndRotation(pos, rot);
+                go.transform.SetPositionAndRotation(p.pos, Quaternion.LookRotation(p.facing, Vector3.up));
                 go.isStatic = markStatic;
 
                 var mf = go.AddComponent<MeshFilter>();
@@ -442,12 +587,9 @@ namespace AOT.Shiganshina
 
         private static void BuildSingleWatchtowerGeometry(MultiMeshBuilder mb)
         {
-            // Battered massive stone foundation embedded deep into wall
             mb.AddBox(new Vector3(0f, (BaseY + 6.0f) * 0.5f, 0f), new Vector3(16.8f, 6.0f - BaseY, 19.2f), M_STONE_DARK, 0.08f);
-            // Main shaft rising above wall walkway
             mb.AddBox(new Vector3(0f, 20.5f, 0f), new Vector3(14.8f, 29.0f, 17.4f), M_STONE_MAIN, 0.08f);
 
-            // Corner vertical buttress pilasters
             for (int sx = -1; sx <= 1; sx += 2)
             {
                 for (int sz = -1; sz <= 1; sz += 2)
@@ -456,7 +598,6 @@ namespace AOT.Shiganshina
                 }
             }
 
-            // Recessed slit arrow windows on outer (+Z) and inner (-Z) faces
             for (int floor = 0; floor < 3; floor++)
             {
                 float wy = 12f + floor * 6.5f;
@@ -467,11 +608,9 @@ namespace AOT.Shiganshina
                 }
             }
 
-            // Cantilevered upper cornice & observation deck
             mb.AddBox(new Vector3(0f, 35.2f, 0f), new Vector3(17.2f, 1.4f, 19.8f), M_STONE_TRIM, 0.10f);
             mb.AddBox(new Vector3(0f, 36.6f, 0f), new Vector3(16.6f, 1.6f, 19.2f), M_STONE_MAIN, 0.12f);
 
-            // Upper recessed turret house + dark slate pitched roof
             mb.AddBox(new Vector3(0f, 39.8f, 0f), new Vector3(10.8f, 6.2f, 11.4f), M_STONE_MAIN, 0.12f);
             for (int sz = -1; sz <= 1; sz += 2)
             {
@@ -483,39 +622,33 @@ namespace AOT.Shiganshina
         }
 
         // ---------------------------------------------------------------------
-        // Monumental South District Gatehouse (exact (0, 0, -WallRadius))
+        // Monumental District Gatehouse (South Outer & North Inner)
         // ---------------------------------------------------------------------
 
-        private static void BuildSouthGatehouse(Transform parent, Material[] palette, bool markStatic)
+        private static void BuildGatehouse(Transform parent, string objectName, Vector3 position, Quaternion rotation, Material[] palette, bool markStatic)
         {
-            var go = new GameObject("South_District_Gatehouse_Anime");
+            var go = new GameObject(objectName);
             go.transform.SetParent(parent, false);
-            go.transform.SetPositionAndRotation(new Vector3(0f, 0f, -WallRadius), Quaternion.identity);
+            go.transform.SetPositionAndRotation(position, rotation);
             go.isStatic = markStatic;
 
             var mb = new MultiMeshBuilder(MAT_COUNT);
-            float passageHalfW = 12.0f; // 24m clear open roadway
+            float passageHalfW = 12.0f;
             float passageH = 20.5f;
 
-            // Left & right massive rectangular bastion piers (lock tightly into wall ring ends!)
             for (int side = -1; side <= 1; side += 2)
             {
                 float px = side * (passageHalfW + 9.0f);
-                // Battered plinth base
                 mb.AddBox(new Vector3(px, (BaseY + 6.5f) * 0.5f, 0f), new Vector3(19.6f, 6.5f - BaseY, 22.8f), M_STONE_DARK, 0.08f);
-                // Tall towering bastion shaft
                 mb.AddBox(new Vector3(px, 21.5f, 0f), new Vector3(17.8f, 34.0f, 20.4f), M_STONE_MAIN, 0.08f);
-                // Deep vertical buttress ribs matching Shiganshina anime gatehouse
                 for (int b = -1; b <= 1; b++)
                 {
                     mb.AddBox(new Vector3(px + b * 6.6f, 19.5f, -10.8f), new Vector3(2.8f, 39.0f, 2.2f), M_STONE_TRIM, 0.10f);
                     mb.AddBox(new Vector3(px + b * 6.6f, 19.5f,  10.8f), new Vector3(2.8f, 39.0f, 2.2f), M_STONE_TRIM, 0.10f);
                 }
-                // Upper stepped crown & parapet cornice
                 mb.AddBox(new Vector3(px, 38.8f, 0f), new Vector3(19.8f, 1.8f, 22.6f), M_STONE_TRIM, 0.10f);
                 mb.AddBox(new Vector3(px, 40.9f, 0f), new Vector3(18.8f, 2.6f, 21.4f), M_STONE_MAIN, 0.12f);
 
-                // Slit windows on outer & inner bastion faces
                 for (int f = 0; f < 3; f++)
                 {
                     float wy = 14f + f * 7.2f;
@@ -523,12 +656,11 @@ namespace AOT.Shiganshina
                     mb.AddBox(new Vector3(px, wy,  10.3f), new Vector3(1.5f, 3.4f, 0.5f), M_WINDOW, 0.2f);
                 }
 
-                // Wing connector sealing the transition between gatehouse and circular wall ring
+                // Wing connector sealing transition to adjoining wall ends
                 mb.AddBox(new Vector3(side * 28.5f, (BaseY + WalkwayY) * 0.5f, 1.2f), new Vector3(14.0f, WalkwayY - BaseY, 17.5f), M_STONE_MAIN, 0.08f);
                 mb.AddBox(new Vector3(side * 28.5f, WalkwayY + ParapetHeight * 0.5f, -6.2f), new Vector3(14.0f, ParapetHeight, 2.0f), M_STONE_TRIM, 0.12f);
                 mb.AddBox(new Vector3(side * 28.5f, WalkwayY + ParapetHeight * 0.5f,  8.6f), new Vector3(14.0f, ParapetHeight, 1.8f), M_STONE_TRIM, 0.12f);
 
-                // Solid collision covering full protruding buttress ribs & wing connectors (center roadway stays 100% open!)
                 var pierCol = go.AddComponent<BoxCollider>();
                 pierCol.center = new Vector3(px, (BaseY + 40.5f) * 0.5f, 0f);
                 pierCol.size = new Vector3(20.4f, 40.5f - BaseY, 24.4f);
@@ -538,20 +670,17 @@ namespace AOT.Shiganshina
                 wingCol.size = new Vector3(16.0f, WalkwayY - BaseY, 20.0f);
             }
 
-            // Monumental overhead bridge / gate wall spanning above the open passage
             mb.AddBox(new Vector3(0f, passageH + 7.2f, 0f), new Vector3(passageHalfW * 2f + 2f, 14.4f, 18.8f), M_STONE_MAIN, 0.08f);
             mb.AddBox(new Vector3(0f, passageH + 0.9f, 0f), new Vector3(passageHalfW * 2f + 1.5f, 1.8f, 19.6f), M_STONE_TRIM, 0.10f);
             mb.AddBox(new Vector3(0f, passageH + 14.8f, 0f), new Vector3(passageHalfW * 2f + 3.0f, 1.8f, 20.6f), M_STONE_TRIM, 0.10f);
             mb.AddBox(new Vector3(0f, passageH + 16.9f, -8.8f), new Vector3(passageHalfW * 2f + 2.5f, 2.6f, 2.2f), M_STONE_MAIN, 0.12f);
             mb.AddBox(new Vector3(0f, passageH + 16.9f,  8.8f), new Vector3(passageHalfW * 2f + 2.5f, 2.6f, 2.2f), M_STONE_MAIN, 0.12f);
 
-            // Stepped monumental arch frame molding around both outer & inner portals
             for (int sz = -1; sz <= 1; sz += 2)
             {
                 float zf = sz * 9.8f;
                 mb.AddBox(new Vector3(-passageHalfW - 0.6f, passageH * 0.5f, zf), new Vector3(2.2f, passageH, 1.8f), M_STONE_TRIM, 0.10f);
                 mb.AddBox(new Vector3( passageHalfW + 0.6f, passageH * 0.5f, zf), new Vector3(2.2f, passageH, 1.8f), M_STONE_TRIM, 0.10f);
-                // Vertical iron portcullis teeth raised at top of opening (passage remains completely open!)
                 for (int i = -5; i <= 5; i++)
                 {
                     mb.AddBox(new Vector3(i * 2.0f, passageH - 1.2f, sz * 8.2f), new Vector3(0.28f, 2.4f, 0.28f), M_IRON, 0.3f);
@@ -559,13 +688,12 @@ namespace AOT.Shiganshina
                 mb.AddBox(new Vector3(0f, passageH - 2.1f, sz * 8.2f), new Vector3(passageHalfW * 2f, 0.34f, 0.36f), M_IRON, 0.3f);
             }
 
-            // Overhead bridge collider (passage underneath y = 0..20.5m stays completely open!)
             var lintelCol = go.AddComponent<BoxCollider>();
             lintelCol.center = new Vector3(0f, passageH + 7.2f, 0f);
             lintelCol.size = new Vector3(passageHalfW * 2f + 2f, 14.4f, 18.8f);
 
             var mf = go.AddComponent<MeshFilter>();
-            mf.sharedMesh = mb.ToMesh("Shiganshina_South_Gatehouse_Anime");
+            mf.sharedMesh = mb.ToMesh($"Shiganshina_{objectName}");
             var mr = go.AddComponent<MeshRenderer>();
             mr.sharedMaterials = palette;
         }
