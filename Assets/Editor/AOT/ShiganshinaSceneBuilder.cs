@@ -1058,6 +1058,21 @@ public static class ShiganshinaSceneBuilder
 
     static void AddHouse(Transform parent, MeshSet meshes, MaterialSet mats, Vector3 position, Quaternion rotation, int archetype, int palette)
     {
+        GameObject existingHouse = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Buildings/House.prefab");
+        if (existingHouse != null)
+        {
+            GameObject prefabHouse = (GameObject)PrefabUtility.InstantiatePrefab(existingHouse, parent.gameObject.scene);
+            prefabHouse.name = "Existing House Model | Grid " + archetype;
+            prefabHouse.transform.SetParent(parent, false);
+            prefabHouse.transform.SetPositionAndRotation(position, rotation);
+            float[] scaleByArchetype = { 1.00f, 1.18f, 1.08f, 1.22f };
+            float s = scaleByArchetype[Mathf.Clamp(archetype, 0, scaleByArchetype.Length - 1)];
+            prefabHouse.transform.localScale = Vector3.one * s;
+            SetStatic(prefabHouse);
+            return;
+        }
+
+        // Fallback if House.prefab is missing
         GameObject house = new GameObject("Shiganshina House " + archetype);
         house.transform.SetParent(parent, false);
         house.transform.SetPositionAndRotation(position, rotation);
@@ -1070,14 +1085,10 @@ public static class ShiganshinaSceneBuilder
         float[] widths = { 8.8f, 11.5f, 10f, 13f }, depths = { 10.5f, 12f, 10.8f, 11.2f }, heights = { 7f, 9.2f, 8f, 8.2f }, roof = { 3.4f, 4.3f, 4f, 4.1f };
         body.center = new Vector3(0, heights[archetype] * .5f, 0);
         body.size = new Vector3(widths[archetype], heights[archetype], depths[archetype]);
-        // Exact non-convex mesh collider seals both front/rear triangular roof gables without oversized boxes.
         MeshCollider gableCollider = house.AddComponent<MeshCollider>();
         gableCollider.convex = false;
         gableCollider.sharedMesh = meshes.houses[archetype];
         AddHouseChimneyColliders(house.transform, widths[archetype], depths[archetype], heights[archetype], roof[archetype]);
-        // Match each collider to the roof mesh, which overhangs the walls by 16%
-        // in width and 12% in depth. The previous calculation used wall width
-        // for the slope and left the collider shifted off the visible roof.
         float roofRun = widths[archetype] * 1.16f * .5f;
         float roofDepth = depths[archetype] * 1.12f;
         float angle = Mathf.Atan2(roof[archetype], roofRun) * Mathf.Rad2Deg;
