@@ -19,6 +19,7 @@ public enum AOTSkillId
     StrongPreparation = 5,
     AutoReload = 6,
     SupplyHeal = 7,
+    Ghost = 8,
 
     // Active Skills
     WeakPointSense = 100,
@@ -202,6 +203,20 @@ public static class AOTSkillSystem
             Tier = 6,
             Column = 0,
             Prerequisites = new[] { AOTSkillId.AutoReload }
+        },
+        new AOTSkillDefinition
+        {
+            Id = AOTSkillId.Ghost,
+            Branch = AOTSkillBranch.Passive,
+            Name = "Hayalet",
+            ShortLabel = "HAYALET",
+            Description = "Çift basarak attığın tüm boostlarda (Space, S, A, D) Titanların içinden geçmeni sağlar.",
+            Cost = 1,
+            CooldownSeconds = 0f,
+            DurationSeconds = 0f,
+            Tier = 7,
+            Column = 0,
+            Prerequisites = new[] { AOTSkillId.SupplyHeal }
         },
 
         // ACTIVE SKILLS
@@ -654,6 +669,7 @@ public static class AOTSkillSystem
     public static bool HasStrongPreparation => IsUnlocked(AOTSkillId.StrongPreparation);
     public static bool HasAutoReload => IsUnlocked(AOTSkillId.AutoReload);
     public static bool HasSupplyHeal => IsUnlocked(AOTSkillId.SupplyHeal);
+    public static bool HasGhost => IsUnlocked(AOTSkillId.Ghost);
 
     public static float GetChargeDamageMultiplier(float chargeRatio)
     {

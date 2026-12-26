@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 
 /// <summary>Connects the existing Eren, ODM and Titan components to the mission flow.</summary>
@@ -43,10 +45,36 @@ public sealed class AOTGameRuntime : MonoBehaviour
     bool missionSuccess;
     int missionReward;
     bool waitingForKey;
+    bool showQuitConfirm;
     bool fullscreen;
     int resolutionIndex;
     TitanKeybinds.Action waitingAction;
     int qualityIndex;
+    const string PerformanceModePrefKey = "AOT_PerformanceMode";
+    bool performanceMode;
+    bool performanceModeApplied;
+    bool hasPerformanceBaseline;
+    UnityEngine.ShadowQuality baseShadows;
+    float baseShadowDistance;
+    UnityEngine.ShadowResolution baseShadowResolution;
+    int baseShadowCascades;
+    float baseLodBias;
+    int baseTextureMipLimit;
+    int basePixelLightCount;
+    AnisotropicFiltering baseAnisotropicFiltering;
+    bool baseSoftParticles;
+    int baseParticleRaycastBudget;
+    int baseAntiAliasing;
+    UniversalRenderPipelineAsset cachedBaselineUrpAsset;
+    float baseUrpShadowDistance;
+    float baseUrpRenderScale;
+    int baseUrpMsaaSampleCount;
+    bool baseUrpSupportsOpaque;
+    bool baseUrpSupportsDepth;
+    Camera cachedBaselineCamera;
+    float baseCameraFarClip;
+    bool baseCameraAllowMsaa;
+    bool baseCameraAllowHdr;
     GUIStyle titleStyle, headingStyle, bodyStyle, mutedStyle, buttonStyle, selectedButtonStyle, cardStyle, combatNoticeStyle;
     Texture2D darkTexture, panelTexture, buttonTexture, buttonHoverTexture, selectedTexture, goldTexture;
     AudioSource ambienceSource;
@@ -99,6 +127,10 @@ public sealed class AOTGameRuntime : MonoBehaviour
         qualityIndex = Mathf.Clamp(PlayerPrefs.GetInt("AOT_QualityLevel", qualityIndex), 0,
             Mathf.Max(0, QualitySettings.names.Length - 1));
         if (QualitySettings.names.Length > 0) QualitySettings.SetQualityLevel(qualityIndex, true);
+        CapturePerformanceBaseline(true);
+        performanceMode = PlayerPrefs.GetInt(PerformanceModePrefKey, 0) != 0;
+        if (performanceMode)
+            ApplyPerformanceMode(true);
         AOTAudioSettings.Apply();
         fullscreen = PlayerPrefs.GetInt("AOT_Fullscreen", Screen.fullScreen ? 1 : 0) != 0;
         Screen.fullScreen = fullscreen;
@@ -113,8 +145,16 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void Start() => OnSceneLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);
 
+    void OnApplicationQuit()
+    {
+        if (performanceModeApplied)
+            ApplyPerformanceMode(false);
+    }
+
     void OnDestroy()
     {
+        if (performanceModeApplied)
+            ApplyPerformanceMode(false);
         SceneManager.sceneLoaded -= OnSceneLoaded;
         if (instance == this) instance = null;
         DestroyTextures();
@@ -128,6 +168,11 @@ public sealed class AOTGameRuntime : MonoBehaviour
         odm = player != null ? player.odmController : null;
         menuScene = scene.name == "AOTMenu" || player == null;
         sceneReady = player != null;
+        if (performanceMode)
+        {
+            ApplyCameraPerformanceSettings(Camera.main, true);
+            Resources.UnloadUnusedAssets();
+        }
         resultShown = false;
         if (AOTProgression.MissionActive)
             missionPresenceStartUnix = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds() -
@@ -430,12 +475,24 @@ public sealed class AOTGameRuntime : MonoBehaviour
              objectName.IndexOf("Terrain", System.StringComparison.OrdinalIgnoreCase) >= 0);
     }
 
+    static readonly Collider[] spawnOverlapBuffer = new Collider[64];
+
     static bool IsSpawnClearOfHouses(Vector3 point)
     {
-        Collider[] nearby = Physics.OverlapSphere(point + Vector3.up * 1.5f, 1.5f,
+        Vector3 center = point + Vector3.up * 1.5f;
+        int hitCount = Physics.OverlapSphereNonAlloc(center, 1.5f, spawnOverlapBuffer,
             Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
-        foreach (Collider collider in nearby)
-            if (collider != null && IsResidentialHouse(collider.transform)) return false;
+        if (hitCount == spawnOverlapBuffer.Length)
+        {
+            // Fallback when buffer saturates so no nearby house collider is silently missed.
+            Collider[] nearby = Physics.OverlapSphere(center, 1.5f,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < nearby.Length; i++)
+                if (nearby[i] != null && IsResidentialHouse(nearby[i].transform)) return false;
+            return true;
+        }
+        for (int i = 0; i < hitCount; i++)
+            if (spawnOverlapBuffer[i] != null && IsResidentialHouse(spawnOverlapBuffer[i].transform)) return false;
         return true;
     }
 
@@ -595,6 +652,9 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void DrawMainMenu(float scale)
     {
+        bool prevEnabled = GUI.enabled;
+        if (showQuitConfirm) GUI.enabled = false;
+
         float x = Screen.width * 0.5f - 175f * scale;
         float y = Screen.height * 0.34f;
         GUI.Label(new Rect(x, y - 45f * scale, 350f * scale, 32f * scale), "SHIGANSHINA DISTRICT", headingStyle);
@@ -618,8 +678,55 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 230f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Profile;
         if (MenuButton("SETTINGS", new Rect(x, y + 284f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Settings;
         if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 338f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Party;
-        GUI.Label(new Rect(x - 100f * scale, y + 394f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
+        if (MenuButton("OYUNDAN ÇIK", new Rect(x, y + 392f * scale, 350f * scale, 46f * scale), false, scale)) showQuitConfirm = true;
+        GUI.Label(new Rect(x - 100f * scale, y + 448f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
         DrawOnlineProfile(scale);
+
+        GUI.enabled = prevEnabled;
+        if (showQuitConfirm) DrawQuitConfirmDialog(scale);
+    }
+
+    void DrawQuitConfirmDialog(float scale)
+    {
+        Color prevColor = GUI.color;
+        GUI.color = new Color(0f, 0f, 0f, 0.72f);
+        GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+        GUI.color = prevColor;
+
+        float w = 440f * scale;
+        float h = 190f * scale;
+        float x = (Screen.width - w) * 0.5f;
+        float y = (Screen.height - h) * 0.5f;
+        DrawCard(new Rect(x, y, w, h));
+
+        GUI.Label(new Rect(x + 24f * scale, y + 32f * scale, w - 48f * scale, 56f * scale),
+            "Oyundan çıkmak istediğine emin misin?", headingStyle);
+
+        float btnW = 160f * scale;
+        float btnH = 46f * scale;
+        float btnY = y + h - btnH - 28f * scale;
+        float gap = 24f * scale;
+        float startX = x + (w - (btnW * 2f + gap)) * 0.5f;
+
+        if (MenuButton("EVET", new Rect(startX, btnY, btnW, btnH), true, scale))
+        {
+            showQuitConfirm = false;
+            QuitGame();
+        }
+        if (MenuButton("HAYIR", new Rect(startX + btnW + gap, btnY, btnW, btnH), false, scale))
+        {
+            showQuitConfirm = false;
+        }
+    }
+
+    void QuitGame()
+    {
+        PlayerPrefs.Save();
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
     }
 
     void DrawOnlineProfile(float scale)
@@ -787,7 +894,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         }
         bool canDeploy = AOTProgression.IsMissionUnlocked(selectedRank) && partyEligible;
         if (MenuButton(AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost ? "WAIT FOR LEADER" : "DEPLOY",
-            new Rect(rx, y + 320f * scale, 250f * scale, 56f * scale), true, scale, canDeploy))
+            new Rect(rx + 24f * scale, y + 320f * scale, 250f * scale, 56f * scale), true, scale, canDeploy))
             StartMission();
         if (MenuButton("BACK", new Rect(Screen.width * 0.13f, Screen.height * 0.82f, 170f * scale, 45f * scale), false, scale)) page = Page.Main;
     }
@@ -803,11 +910,45 @@ public sealed class AOTGameRuntime : MonoBehaviour
         for (int i = 0; i < stats.Length; i++)
         {
             float cardY = y + i * 76f * scale;
+            int grade = AOTProgression.GetGrade(stats[i]);
+            bool isMax = grade >= AOTProgression.HighestGrade;
+            string numericText;
+            switch (stats[i])
+            {
+                case AOTGearStat.ODMdamage:
+                    int curDmgPct = grade * 8;
+                    int nextDmgPct = (grade + 1) * 8;
+                    numericText = isMax
+                        ? "x" + (1f + curDmgPct / 100f).ToString("0.00") + " (+" + curDmgPct + "% MAX)"
+                        : "x" + (1f + curDmgPct / 100f).ToString("0.00") + " (+" + curDmgPct + "%)  →  x" + (1f + nextDmgPct / 100f).ToString("0.00") + " (+" + nextDmgPct + "%)";
+                    break;
+                case AOTGearStat.ODMrange:
+                    int curRngPct = grade * 6;
+                    int nextRngPct = (grade + 1) * 6;
+                    numericText = isMax
+                        ? "x" + (1f + curRngPct / 100f).ToString("0.00") + " (+" + curRngPct + "% MAX)"
+                        : "x" + (1f + curRngPct / 100f).ToString("0.00") + " (+" + curRngPct + "%)  →  x" + (1f + nextRngPct / 100f).ToString("0.00") + " (+" + nextRngPct + "%)";
+                    break;
+                case AOTGearStat.ODMgas:
+                    int curGasPct = grade * 5;
+                    int nextGasPct = (grade + 1) * 5;
+                    numericText = isMax
+                        ? "x" + (1f + curGasPct / 100f).ToString("0.00") + " (+" + curGasPct + "% MAX)"
+                        : "x" + (1f + curGasPct / 100f).ToString("0.00") + " (+" + curGasPct + "%)  →  x" + (1f + nextGasPct / 100f).ToString("0.00") + " (+" + nextGasPct + "%)";
+                    break;
+                default:
+                    int curUses = AOTProgression.GetBladeDurability();
+                    int nextUses = 9 + (grade + 1) * 2;
+                    numericText = isMax
+                        ? curUses + " Vuruş (MAX)"
+                        : curUses + " Vuruş  →  " + nextUses + " Vuruş";
+                    break;
+            }
             DrawCard(new Rect(x, cardY, Screen.width * 0.66f, 64f * scale));
             GUI.Label(new Rect(x + 18f * scale, cardY + 8f * scale, 280f * scale, 28f * scale), labels[i], headingStyle);
-            GUI.Label(new Rect(x + 18f * scale, cardY + 35f * scale, 460f * scale, 23f * scale), details[i], mutedStyle);
+            GUI.Label(new Rect(x + 18f * scale, cardY + 35f * scale, Screen.width * 0.44f, 23f * scale), details[i] + "  •  " + numericText, mutedStyle);
             GUI.Label(new Rect(x + Screen.width * 0.48f, cardY + 17f * scale, 100f * scale, 32f * scale),
-                AOTProgression.GetGradeName(AOTProgression.GetGrade(stats[i])), headingStyle);
+                AOTProgression.GetGradeName(grade), headingStyle);
             int price = AOTProgression.GetUpgradePrice();
             bool available = AOTProgression.CanUpgrade(stats[i]);
             if (MenuButton("UPGRADE  /  " + price, new Rect(x + Screen.width * 0.55f, cardY + 13f * scale, 180f * scale, 40f * scale), false, scale, available))
@@ -886,7 +1027,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         // --- WIDE DUAL-COLUMN VERTICAL SCROLLABLE SKILL TREE (BOTH PASSIVE & ACTIVE STRAIGHT DOWN) ---
         float detailBarH = 92f * scale;
         Rect viewport = new Rect(treeX, topY, treeW, contentH - detailBarH - 10f * scale);
-        float canvasH = 1810f * scale;
+        float canvasH = 2030f * scale;
         float maxScroll = Mathf.Max(0f, canvasH - viewport.height);
 
         // Mouse wheel scrolls ONLY inside the Skill Tree viewport when no modal is open.
@@ -939,6 +1080,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         Vector2 pAutoNape = new Vector2(passiveX, 1195f * scale);
         Vector2 pAutoReload = new Vector2(passiveX, 1415f * scale);
         Vector2 pSupplyHeal = new Vector2(passiveX, 1635f * scale);
+        Vector2 pGhost = new Vector2(passiveX, 1855f * scale);
 
         DrawStraightVerticalLine(passiveX, pStrongPrep.y, pFastReload.y, AOTSkillSystem.IsUnlocked(AOTSkillId.StrongPreparation), scale);
         DrawStraightVerticalLine(passiveX, pFastReload.y, pSavior.y, AOTSkillSystem.IsUnlocked(AOTSkillId.FastReload), scale);
@@ -947,6 +1089,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         DrawStraightVerticalLine(passiveX, pTitanSense.y, pAutoNape.y, AOTSkillSystem.IsUnlocked(AOTSkillId.TitanSense), scale);
         DrawStraightVerticalLine(passiveX, pAutoNape.y, pAutoReload.y, AOTSkillSystem.IsUnlocked(AOTSkillId.AutoNapeLock), scale);
         DrawStraightVerticalLine(passiveX, pAutoReload.y, pSupplyHeal.y, AOTSkillSystem.IsUnlocked(AOTSkillId.AutoReload), scale);
+        DrawStraightVerticalLine(passiveX, pSupplyHeal.y, pGhost.y, AOTSkillSystem.IsUnlocked(AOTSkillId.SupplyHeal), scale);
 
         DrawAOTRSkillNode(AOTSkillId.StrongPreparation, pStrongPrep, 128f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.FastReload, pFastReload, 108f * scale, false, scale, interactive);
@@ -956,6 +1099,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         DrawAOTRSkillNode(AOTSkillId.AutoNapeLock, pAutoNape, 134f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.AutoReload, pAutoReload, 130f * scale, false, scale, interactive);
         DrawAOTRSkillNode(AOTSkillId.SupplyHeal, pSupplyHeal, 130f * scale, false, scale, interactive);
+        DrawAOTRSkillNode(AOTSkillId.Ghost, pGhost, 130f * scale, false, scale, interactive);
 
         // Active Skills — straight vertical line downward
         Vector2 aWeakPoint = new Vector2(activeX, 140f * scale);
@@ -1413,10 +1557,15 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (MenuButton("GRAPHICS  /  " + qualityNames[qualityIndex % qualityNames.Length],
             new Rect(x + 650f * scale, y + 255f * scale, 240f * scale, 42f * scale), false, scale))
         {
+            if (performanceModeApplied)
+                ApplyPerformanceMode(false);
             qualityIndex = (qualityIndex + 1) % qualityNames.Length;
             QualitySettings.SetQualityLevel(qualityIndex, true);
             PlayerPrefs.SetInt("AOT_QualityLevel", qualityIndex);
             PlayerPrefs.Save();
+            CapturePerformanceBaseline(true);
+            if (performanceMode)
+                ApplyPerformanceMode(true);
         }
         if (MenuButton("DISPLAY  /  " + (fullscreen ? "FULLSCREEN" : "WINDOWED"),
             new Rect(x + 650f * scale, y + 307f * scale, 240f * scale, 42f * scale), false, scale))
@@ -1440,7 +1589,145 @@ public sealed class AOTGameRuntime : MonoBehaviour
                 PlayerPrefs.Save();
             }
         }
+        if (MenuButton("PERFORMANCE MODE  /  " + (performanceMode ? "ON" : "OFF"),
+            new Rect(x + 650f * scale, y + 411f * scale, 240f * scale, 42f * scale), performanceMode, scale))
+        {
+            performanceMode = !performanceMode;
+            PlayerPrefs.SetInt(PerformanceModePrefKey, performanceMode ? 1 : 0);
+            PlayerPrefs.Save();
+            ApplyPerformanceMode(performanceMode);
+        }
         if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+    }
+
+    void CapturePerformanceBaseline(bool force)
+    {
+        if (hasPerformanceBaseline && !force)
+            return;
+
+        baseShadows = QualitySettings.shadows;
+        baseShadowDistance = QualitySettings.shadowDistance;
+        baseShadowResolution = QualitySettings.shadowResolution;
+        baseShadowCascades = QualitySettings.shadowCascades;
+        baseLodBias = QualitySettings.lodBias;
+        baseTextureMipLimit = QualitySettings.globalTextureMipmapLimit;
+        basePixelLightCount = QualitySettings.pixelLightCount;
+        baseAnisotropicFiltering = QualitySettings.anisotropicFiltering;
+        baseSoftParticles = QualitySettings.softParticles;
+        baseParticleRaycastBudget = QualitySettings.particleRaycastBudget;
+        baseAntiAliasing = QualitySettings.antiAliasing;
+
+        UniversalRenderPipelineAsset urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+        cachedBaselineUrpAsset = urp;
+        if (urp != null)
+        {
+            baseUrpShadowDistance = urp.shadowDistance;
+            baseUrpRenderScale = urp.renderScale;
+            baseUrpMsaaSampleCount = urp.msaaSampleCount;
+            baseUrpSupportsOpaque = urp.supportsCameraOpaqueTexture;
+            baseUrpSupportsDepth = urp.supportsCameraDepthTexture;
+        }
+
+        hasPerformanceBaseline = true;
+    }
+
+    void ApplyPerformanceMode(bool enabled)
+    {
+        if (!hasPerformanceBaseline)
+            CapturePerformanceBaseline(false);
+
+        if (enabled && performanceModeApplied)
+        {
+            ApplyCameraPerformanceSettings(Camera.main, true);
+            return;
+        }
+        if (!enabled && !performanceModeApplied)
+            return;
+
+        UniversalRenderPipelineAsset urp = cachedBaselineUrpAsset != null
+            ? cachedBaselineUrpAsset
+            : GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+
+        if (enabled)
+        {
+            // Balanced low-spec optimizations (helps integrated GPUs, ~2GB VRAM, ~3.4GB RAM, and 2c/4t CPUs).
+            QualitySettings.shadows = UnityEngine.ShadowQuality.HardOnly;
+            QualitySettings.shadowResolution = UnityEngine.ShadowResolution.Low;
+            QualitySettings.shadowDistance = Mathf.Min(baseShadowDistance, 30f);
+            QualitySettings.shadowCascades = 1;
+            QualitySettings.lodBias = Mathf.Min(baseLodBias, 0.7f);
+            QualitySettings.globalTextureMipmapLimit = Mathf.Max(baseTextureMipLimit, 1);
+            QualitySettings.pixelLightCount = Mathf.Min(basePixelLightCount, 1);
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
+            QualitySettings.softParticles = false;
+            QualitySettings.particleRaycastBudget = Mathf.Min(baseParticleRaycastBudget, 32);
+            QualitySettings.antiAliasing = 0;
+
+            if (urp != null)
+            {
+                urp.shadowDistance = Mathf.Min(baseUrpShadowDistance, 30f);
+                urp.renderScale = Mathf.Min(baseUrpRenderScale, 0.85f);
+                urp.msaaSampleCount = 1;
+                urp.supportsCameraOpaqueTexture = false;
+                urp.supportsCameraDepthTexture = false;
+            }
+
+            ApplyCameraPerformanceSettings(Camera.main, true);
+            performanceModeApplied = true;
+        }
+        else
+        {
+            QualitySettings.shadows = baseShadows;
+            QualitySettings.shadowResolution = baseShadowResolution;
+            QualitySettings.shadowDistance = baseShadowDistance;
+            QualitySettings.shadowCascades = baseShadowCascades;
+            QualitySettings.lodBias = baseLodBias;
+            QualitySettings.globalTextureMipmapLimit = baseTextureMipLimit;
+            QualitySettings.pixelLightCount = basePixelLightCount;
+            QualitySettings.anisotropicFiltering = baseAnisotropicFiltering;
+            QualitySettings.softParticles = baseSoftParticles;
+            QualitySettings.particleRaycastBudget = baseParticleRaycastBudget;
+            QualitySettings.antiAliasing = baseAntiAliasing;
+
+            if (urp != null)
+            {
+                urp.shadowDistance = baseUrpShadowDistance;
+                urp.renderScale = baseUrpRenderScale;
+                urp.msaaSampleCount = baseUrpMsaaSampleCount;
+                urp.supportsCameraOpaqueTexture = baseUrpSupportsOpaque;
+                urp.supportsCameraDepthTexture = baseUrpSupportsDepth;
+            }
+
+            ApplyCameraPerformanceSettings(cachedBaselineCamera != null ? cachedBaselineCamera : Camera.main, false);
+            performanceModeApplied = false;
+        }
+    }
+
+    void ApplyCameraPerformanceSettings(Camera cam, bool enabled)
+    {
+        if (cam == null)
+            return;
+
+        if (enabled)
+        {
+            if (cachedBaselineCamera != cam)
+            {
+                cachedBaselineCamera = cam;
+                baseCameraFarClip = cam.farClipPlane;
+                baseCameraAllowMsaa = cam.allowMSAA;
+                baseCameraAllowHdr = cam.allowHDR;
+            }
+            cam.farClipPlane = Mathf.Min(baseCameraFarClip, 260f);
+            cam.allowMSAA = false;
+            cam.allowHDR = false;
+        }
+        else if (cachedBaselineCamera == cam)
+        {
+            cam.farClipPlane = baseCameraFarClip;
+            cam.allowMSAA = baseCameraAllowMsaa;
+            cam.allowHDR = baseCameraAllowHdr;
+            cachedBaselineCamera = null;
+        }
     }
 
     void DrawStats(float scale)
@@ -1498,21 +1785,29 @@ public sealed class AOTGameRuntime : MonoBehaviour
         GUI.Label(new Rect(cx - 330f * scale, y + 72f * scale, 660f * scale, 30f * scale),
             RankLabels[(int)AOTProgression.SelectedMission] + "  /  SHIGANSHINA BÖLGESİ", bodyStyle);
 
-        string levelUpNote = AOTSkillSystem.MissionLevelUps > 0
-            ? "   •   LEVEL UP! (+" + AOTSkillSystem.MissionLevelUps + " SP)"
-            : string.Empty;
         int objXp = AOTOptionalObjectives.LastBonusXp;
         int objCr = AOTOptionalObjectives.LastBonusCredits;
-        string objBonusSuffix = (objXp > 0 || objCr > 0) ? "  (+" + objCr + " CR / +" + objXp + " XP Yan Görev)" : string.Empty;
-        string[] rows = {
+        System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>(6)
+        {
             "TOPLAM SÜRE  /  " + FormatTime(displayElapsed),
             "TAKIM TİTAN ÖLDÜRME  /  " + displayTeamKills + " / " + displayTarget,
             "BİREYSEL ÖLDÜRME  /  " + AOTProgression.MissionPersonalTitanKills + " Titan",
-            "KAZANILAN ÖDÜL  /  " + missionReward + " CREDITS  •  " + AOTSkillSystem.MissionXpEarned + " XP" + objBonusSuffix + levelUpNote,
-            "SEVİYE  /  LVL " + AOTSkillSystem.Level + "  (" + AOTSkillSystem.CurrentXp + "/" + AOTSkillSystem.XpRequiredForNextLevel + " XP)"
+            "KAZANILAN ÖDÜL  /  " + missionReward + " CREDITS  •  " + AOTSkillSystem.MissionXpEarned + " XP"
         };
-        for (int i = 0; i < rows.Length; i++)
-            GUI.Label(new Rect(cx - 340f * scale, y + (114f + i * 34f) * scale, 680f * scale, 28f * scale), rows[i], bodyStyle);
+        if (objXp > 0 || objCr > 0)
+            rows.Add("YAN GÖREV BONUSU  /  +" + objCr + " CR  •  +" + objXp + " XP");
+        if (AOTSkillSystem.MissionLevelUps > 0)
+            rows.Add("SEVİYE ATLADIN  /  LEVEL UP! (+" + AOTSkillSystem.MissionLevelUps + " SP)");
+        rows.Add("SEVİYE  /  LVL " + AOTSkillSystem.Level + "  (" + AOTSkillSystem.CurrentXp + "/" + AOTSkillSystem.XpRequiredForNextLevel + " XP)");
+
+        float rowWidth = 760f * scale;
+        float rowY = y + 114f * scale;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            float rowHeight = Mathf.Max(30f * scale, bodyStyle.CalcHeight(new GUIContent(rows[i]), rowWidth) + 8f * scale);
+            GUI.Label(new Rect(cx - 340f * scale, rowY, rowWidth, rowHeight), rows[i], bodyStyle);
+            rowY += rowHeight + 4f * scale;
+        }
 
         if (AOTOptionalObjectives.HasActiveObjectives)
         {
@@ -1536,7 +1831,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             }
         }
 
-        float tableY = y + 296f * scale;
+        float tableY = Mathf.Max(y + 296f * scale, rowY + 12f * scale);
         GUI.Label(new Rect(cx - 340f * scale, tableY, 680f * scale, 28f * scale),
             "OYUNCU İSTATİSTİKLERİ  (ÖLDÜRME / KATKI PUANI)", headingStyle);
         tableY += 34f * scale;

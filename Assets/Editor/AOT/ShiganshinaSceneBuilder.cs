@@ -547,7 +547,7 @@ public static class ShiganshinaSceneBuilder
                 Vector3 p0 = center + new Vector3(Mathf.Cos(a0) * radius, 0, Mathf.Sin(a0) * radius);
                 Vector3 p1 = center + new Vector3(Mathf.Cos(a1) * radius, 0, Mathf.Sin(a1) * radius);
                 Triangle(p0, top, p1, mat);
-                Triangle(center, p1, p0, mat);
+                Triangle(center, p0, p1, mat);
             }
         }
 
@@ -573,7 +573,15 @@ public static class ShiganshinaSceneBuilder
             Mesh existing = AssetDatabase.LoadAssetAtPath<Mesh>(path);
             if (existing != null)
             {
-                EditorUtility.CopySerialized(mesh, existing);
+                existing.Clear(false);
+                existing.indexFormat = mesh.indexFormat;
+                existing.SetVertices(vertices);
+                existing.SetUVs(0, uv);
+                existing.subMeshCount = 4;
+                for (int i = 0; i < 4; i++) existing.SetTriangles(triangles[i], i, true);
+                existing.RecalculateNormals();
+                existing.RecalculateBounds();
+                existing.UploadMeshData(false);
                 existing.name = name;
                 EditorUtility.SetDirty(existing);
                 UnityEngine.Object.DestroyImmediate(mesh);
@@ -805,7 +813,7 @@ public static class ShiganshinaSceneBuilder
         return b.Save("South_Gatehouse", MeshPath + "/South_Gatehouse.asset");
     }
 
-    static Mesh CreateLandmarkMesh()
+    internal static Mesh CreateLandmarkMesh()
     {
         MeshBuilder b = new MeshBuilder();
         // Split both plinth courses around the entrance so the raised stair
@@ -814,14 +822,19 @@ public static class ShiganshinaSceneBuilder
         b.Box(new Vector3(20.75f, 1.4f, 0), new Vector3(24.5f, 2.8f, 44f), 0);
         b.Box(new Vector3(-19.5f, 3.25f, 0), new Vector3(22f, .9f, 40f), 1);
         b.Box(new Vector3(19.5f, 3.25f, 0), new Vector3(22f, .9f, 40f), 1);
+        // Close the matching central gap on the rear (+Z) terrace plinth and under the rear wall.
+        b.Box(new Vector3(0f, 1.4f, 18.3f), new Vector3(17.4f, 2.8f, 7.4f), 0);
+        b.Box(new Vector3(0f, 3.25f, 17.3f), new Vector3(17.4f, .9f, 5.4f), 1);
+        b.Box(new Vector3(0f, 3.85f, 15.8f), new Vector3(43f, .3f, 2.2f), 0);
         // Four separate walls leave a genuine walk-through entrance and an empty hall.
         b.Box(new Vector3(0, 15f, 15.8f), new Vector3(43f, 22f, 2f), 0);
         b.Box(new Vector3(-20.5f, 15f, 0), new Vector3(2f, 22f, 32f), 0);
         b.Box(new Vector3(20.5f, 15f, 0), new Vector3(2f, 22f, 32f), 0);
         // The main portal is centered on the stair approach and remains open
-        // through the full height of the facade and both plinth layers.
+        // below the stone lintel; close the spandrel wall above the doorway up to the cornice.
         b.Box(new Vector3(-15.25f, 15f, -15.8f), new Vector3(12.5f, 22f, 2f), 0);
         b.Box(new Vector3(15.25f, 15f, -15.8f), new Vector3(12.5f, 22f, 2f), 0);
+        b.Box(new Vector3(0f, 22.85f, -15.8f), new Vector3(18.4f, 6.3f, 2f), 0);
         // Continuous raised floor joins the entry landing to the hall without a gap.
         b.Box(new Vector3(0, 3.85f, -3.5f), new Vector3(39f, .3f, 37f), 0);
         b.Box(new Vector3(0, 26.5f, 0), new Vector3(47f, 1.1f, 38f), 1);
@@ -868,8 +881,11 @@ public static class ShiganshinaSceneBuilder
         b.Box(new Vector3(0, 20.5f, -17.5f), new Vector3(22f, 1.3f, 2.8f), 0);
         b.Box(new Vector3(0, 19f, -15.0f), new Vector3(19f, 1.4f, 2.8f), 1);
         for (int i = 0; i < 16; i++)
-            b.Box(new Vector3(0, .14f + i * .235f, -42f + i * 1.30f), new Vector3(22f + i * .55f, .28f, 1.42f), 0);
-        b.Box(new Vector3(0, 3.8f, -19.5f), new Vector3(17f, .4f, 5f), 0);
+        {
+            float stepTop = 0.28f + i * 0.235f;
+            b.Box(new Vector3(0, stepTop * 0.5f, -42f + i * 1.30f), new Vector3(22f + i * .55f, stepTop, 1.42f), 0);
+        }
+        b.Box(new Vector3(0, 2.0f, -19.5f), new Vector3(17f, 4.0f, 5f), 0);
         // Four substantial corner keeps, stepped parapets and tapered copper roofs.
         for (int sx = -1; sx <= 1; sx += 2) for (int sz = -1; sz <= 1; sz += 2)
         {
@@ -881,8 +897,9 @@ public static class ShiganshinaSceneBuilder
                 Vector3 corner = c + new Vector3((k < 2 ? -1 : 1) * 5.4f, 43f, (k % 2 == 0 ? -1 : 1) * 5.4f);
                 b.Box(corner, new Vector3(1.6f, 3f, 1.6f), 1);
             }
-            b.Cone(c + Vector3.up * 42f, 7.4f, 13f, 12, 3);
-            b.Cone(c + Vector3.up * 54.2f, 1.3f, 6f, 10, 1);
+            // Corner cone (radius 5.6m = 11.2m diameter) sits cleanly inside the 12.5m parapet and covers the 10.6m slab.
+            b.Cone(c + Vector3.up * 41.2f, 5.6f, 12.6f, 12, 3);
+            b.Cone(c + Vector3.up * 52.4f, 0.95f, 5.2f, 10, 1);
             for (int floor = 0; floor < 5; floor++)
             {
                 float y = 8f + floor * 7f;
@@ -894,8 +911,8 @@ public static class ShiganshinaSceneBuilder
         b.Box(new Vector3(0, 36f, 5f), new Vector3(13f, 20f, 13f), 0);
         b.Box(new Vector3(0, 47f, 5f), new Vector3(16f, 1.7f, 16f), 1);
         b.Box(new Vector3(0, 52f, 5f), new Vector3(9.5f, 8f, 9.5f), 0);
-        b.Cone(new Vector3(0, 56f, 5f), 7.5f, 16f, 14, 3);
-        b.Cone(new Vector3(0, 71.2f, 5f), .55f, 7f, 10, 1);
+        b.Cone(new Vector3(0, 55.6f, 5f), 4.35f, 14.5f, 14, 3);
+        b.Cone(new Vector3(0, 68.8f, 5f), .5f, 6.0f, 10, 1);
         // Solid stone core closes the hollow space under the raised hall; the
         // stair treads meet its top at the same 3.8 m approach height.
         b.Box(new Vector3(0, 1.9f, -3.5f), new Vector3(39f, 3.8f, 37f), 0);
@@ -1242,10 +1259,18 @@ public static class ShiganshinaSceneBuilder
         AddBoxCollider(building.transform, "Entry Outer Lintel Collider", new Vector3(0, 19f, -17.5f), new Vector3(20f, 1.7f, 2.2f), Quaternion.identity);
         AddBoxCollider(building.transform, "Entry Inner Lintel Collider", new Vector3(0, 19f, -15.0f), new Vector3(19f, 1.4f, 2.8f), Quaternion.identity);
         AddBoxCollider(building.transform, "Hall Roof Ridge Collider", new Vector3(0, 26.5f, 0), new Vector3(47f, 1.1f, 38f), Quaternion.identity);
-        AddBoxCollider(building.transform, "Commandery Climbable Roof Left",
-            new Vector3(-11.75f, 32.25f, 0), new Vector3(26.2f, .7f, 40f), Quaternion.Euler(0, 0, 26f));
-        AddBoxCollider(building.transform, "Commandery Climbable Roof Right",
-            new Vector3(11.75f, 32.25f, 0), new Vector3(26.2f, .7f, 40f), Quaternion.Euler(0, 0, -26f));
+        // Exact non-convex MeshCollider below handles both sloped roof planes cleanly
+        // (old Commandery Climbable Roof Left/Right boxes floated above the visual tiles).
+        // Use exact non-convex MeshCollider on the Commandery mesh so the front/back triangular
+        // pediments and roof slopes are 100% solid with zero invisible flat stair ledges.
+        MeshFilter buildingMf = building.GetComponent<MeshFilter>();
+        if (buildingMf != null && buildingMf.sharedMesh != null)
+        {
+            MeshCollider mc = building.GetComponent<MeshCollider>();
+            if (mc == null) mc = building.AddComponent<MeshCollider>();
+            mc.sharedMesh = buildingMf.sharedMesh;
+            mc.convex = false;
+        }
         foreach (int sx in new[] { -1, 1 }) foreach (int sz in new[] { -1, 1 })
             AddBoxCollider(building.transform, "Keep Collider", new Vector3(sx * 22f, 21f, sz * 17f),
                 new Vector3(10.5f, 38f, 10.5f), Quaternion.identity);

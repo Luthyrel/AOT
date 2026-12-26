@@ -10,6 +10,10 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
     public readonly NetworkVariable<int> MaxHealth = new();
     public readonly NetworkVariable<float> Health = new();
     public readonly NetworkVariable<double> WeakPointMarkExpiresAt = new(0.0);
+    public readonly NetworkVariable<double> BlindExpiresAt = new(0.0);
+    public readonly NetworkVariable<byte> BlindedEyeSide = new(0);
+    public readonly NetworkVariable<double> KnockdownExpiresAt = new(0.0);
+    public readonly NetworkVariable<byte> KnockdownLegSide = new(0);
     readonly NetworkVariable<int> animatorState = new();
 
     Animator titanAnimator;
@@ -38,6 +42,8 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         {
             titanHealth.SetNetworkAuthority(true);
             titanHealth.SetNetworkWeakPointMarkExpiry(WeakPointMarkExpiresAt.Value);
+            titanHealth.SetNetworkBlindState(BlindExpiresAt.Value, BlindedEyeSide.Value);
+            titanHealth.SetNetworkKnockdownState(KnockdownExpiresAt.Value, KnockdownLegSide.Value);
             if (!IsServer)
             {
                 titanHealth.SetNetworkMaximumHealth(MaxHealth.Value);
@@ -46,6 +52,10 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
             MaxHealth.OnValueChanged += OnMaxHealthChanged;
             Health.OnValueChanged += OnHealthChanged;
             WeakPointMarkExpiresAt.OnValueChanged += OnWeakPointMarkChanged;
+            BlindExpiresAt.OnValueChanged += OnBlindExpiresAtChanged;
+            BlindedEyeSide.OnValueChanged += OnBlindedEyeSideChanged;
+            KnockdownExpiresAt.OnValueChanged += OnKnockdownExpiresAtChanged;
+            KnockdownLegSide.OnValueChanged += OnKnockdownLegSideChanged;
         }
         if (titanAi != null) titanAi.SetNetworkAuthority(IsServer);
     }
@@ -55,6 +65,10 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         MaxHealth.OnValueChanged -= OnMaxHealthChanged;
         Health.OnValueChanged -= OnHealthChanged;
         WeakPointMarkExpiresAt.OnValueChanged -= OnWeakPointMarkChanged;
+        BlindExpiresAt.OnValueChanged -= OnBlindExpiresAtChanged;
+        BlindedEyeSide.OnValueChanged -= OnBlindedEyeSideChanged;
+        KnockdownExpiresAt.OnValueChanged -= OnKnockdownExpiresAtChanged;
+        KnockdownLegSide.OnValueChanged -= OnKnockdownLegSideChanged;
         TitanODMController[] controllers = FindObjectsByType<TitanODMController>();
         foreach (TitanODMController controller in controllers)
             if (controller != null) controller.ReleaseHooksOnTarget(transform);
@@ -96,6 +110,92 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
     {
         if (titanHealth != null)
             titanHealth.SetNetworkWeakPointMarkExpiry(newValue);
+    }
+
+    void OnBlindExpiresAtChanged(double oldValue, double newValue)
+    {
+        if (titanHealth != null)
+            titanHealth.SetNetworkBlindState(newValue, BlindedEyeSide.Value);
+    }
+
+    void OnBlindedEyeSideChanged(byte oldValue, byte newValue)
+    {
+        if (titanHealth != null)
+            titanHealth.SetNetworkBlindState(BlindExpiresAt.Value, newValue);
+    }
+
+    void OnKnockdownExpiresAtChanged(double oldValue, double newValue)
+    {
+        if (titanHealth != null)
+            titanHealth.SetNetworkKnockdownState(newValue, KnockdownLegSide.Value);
+    }
+
+    void OnKnockdownLegSideChanged(byte oldValue, byte newValue)
+    {
+        if (titanHealth != null)
+            titanHealth.SetNetworkKnockdownState(KnockdownExpiresAt.Value, newValue);
+    }
+
+    public void RequestFaceBlind(byte eyeSide, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (eyeSide != 1 && eyeSide != 2) return;
+        if (IsServer) ApplyFaceBlindOnServer(eyeSide, NetworkManager.ServerClientId, hitPoint, hitNormal);
+        else RequestFaceBlindServerRpc(eyeSide, hitPoint, hitNormal);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    void RequestFaceBlindServerRpc(byte eyeSide, Vector3 hitPoint, Vector3 hitNormal, RpcParams rpcParams = default)
+    {
+        ulong clientId = rpcParams.Receive.SenderClientId;
+        Vector3 headRef = titanHealth != null ? titanHealth.GetEyeWorldPosition(eyeSide == 1) : transform.position;
+        if (!NetworkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) ||
+            client.PlayerObject == null || Vector3.Distance(client.PlayerObject.transform.position, headRef) > 9f)
+            return;
+        ApplyFaceBlindOnServer(eyeSide, clientId, hitPoint, hitNormal);
+    }
+
+    void ApplyFaceBlindOnServer(byte eyeSide, ulong attackerId, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (!IsServer || titanHealth == null || titanHealth.IsDead || titanHealth.IsBlinded) return;
+        if (eyeSide != 1 && eyeSide != 2) return;
+
+        double now = NetworkManager != null ? NetworkManager.ServerTime.Time : Time.timeAsDouble;
+        double expiry = now + titanHealth.FaceBlindDuration;
+        BlindedEyeSide.Value = eyeSide;
+        BlindExpiresAt.Value = expiry;
+        titanHealth.SetNetworkBlindState(expiry, eyeSide);
+        PlayHitEffectClientRpc(hitPoint, hitNormal);
+    }
+
+    public void RequestLegKnockdown(byte legSide, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (legSide != 1 && legSide != 2) return;
+        if (IsServer) ApplyLegKnockdownOnServer(legSide, NetworkManager.ServerClientId, hitPoint, hitNormal);
+        else RequestLegKnockdownServerRpc(legSide, hitPoint, hitNormal);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    void RequestLegKnockdownServerRpc(byte legSide, Vector3 hitPoint, Vector3 hitNormal, RpcParams rpcParams = default)
+    {
+        ulong clientId = rpcParams.Receive.SenderClientId;
+        Vector3 footRef = titanHealth != null ? titanHealth.GetFootWorldPosition(legSide == 1) : transform.position;
+        if (!NetworkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) ||
+            client.PlayerObject == null || Vector3.Distance(client.PlayerObject.transform.position, footRef) > 9f)
+            return;
+        ApplyLegKnockdownOnServer(legSide, clientId, hitPoint, hitNormal);
+    }
+
+    void ApplyLegKnockdownOnServer(byte legSide, ulong attackerId, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (!IsServer || titanHealth == null || titanHealth.IsDead || titanHealth.IsKnockedDown) return;
+        if (legSide != 1 && legSide != 2) return;
+
+        double now = NetworkManager != null ? NetworkManager.ServerTime.Time : Time.timeAsDouble;
+        double expiry = now + titanHealth.KnockdownDuration;
+        KnockdownLegSide.Value = legSide;
+        KnockdownExpiresAt.Value = expiry;
+        titanHealth.SetNetworkKnockdownState(expiry, legSide);
+        PlayHitEffectClientRpc(hitPoint, hitNormal);
     }
 
     public void ApplyWeakPointMarkOnServer(float duration)

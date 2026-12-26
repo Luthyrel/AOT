@@ -49,39 +49,84 @@ public sealed class AOTSupplyStation : MonoBehaviour
         }
     }
 
+    static float ResolveInteriorFloorY(float x, float z, float fallbackY)
+    {
+        // Raycast downward from below the roof/ceiling and pick the highest valid walkable floor
+        // above terrain level (y >= 2f) so we never snap onto the roof or underneath the building.
+        RaycastHit[] hits = Physics.RaycastAll(new Vector3(x, 18f, z), Vector3.down, 20f,
+            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        float bestY = float.MinValue;
+        for (int i = 0; i < hits.Length; i++)
+        {
+            RaycastHit h = hits[i];
+            if (h.collider == null || h.normal.y < 0.7f) continue;
+            if (h.point.y >= 2f && h.point.y <= 15f && h.point.y > bestY)
+                bestY = h.point.y;
+        }
+        if (bestY > float.MinValue)
+            return bestY;
+
+        // Secondary fallback: if nothing hit in [2, 15], accept the lowest upward surface >= 0.
+        for (int i = 0; i < hits.Length; i++)
+        {
+            RaycastHit h = hits[i];
+            if (h.collider == null || h.normal.y < 0.7f) continue;
+            if (h.point.y >= 0f && h.point.y > bestY)
+                bestY = h.point.y;
+        }
+        return bestY > float.MinValue ? bestY : fallbackY;
+    }
+
     public static void EnsureInScene()
     {
         Stations.RemoveAll(station => station == null || station.gameObject.scene != SceneManager.GetActiveScene());
         if (Stations.Count > 0) return;
+
+        float floorY = ResolveInteriorFloorY(0f, 3.5f, 3.72f);
         GameObject root = new GameObject("District Command Resupply");
-        root.transform.position = new Vector3(0f, 0f, 0f);
+        root.transform.position = new Vector3(0f, floorY, 3.5f);
         AOTSupplyStation station = root.AddComponent<AOTSupplyStation>();
 
         Material iron = MakeMaterial("Resupply Iron", new Color(0.19f, 0.22f, 0.24f), 0.78f, 0.76f);
         Material glass = MakeMaterial("Resupply Signal Glass", new Color(0.18f, 0.67f, 0.76f), 0.48f, 0.9f);
         Material brass = MakeMaterial("Resupply Brass", new Color(0.62f, 0.43f, 0.2f), 0.72f, 0.68f);
 
-        CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Circular service dais", new Vector3(0f, 3.88f, 3.5f), new Vector3(7.6f, 0.16f, 3.1f), iron);
+        // Dais sits flush on floorY (height = 2 * 0.16 = 0.32 -> top at floorY + 0.32).
+        const float daisHeight = 0.32f;
+        const float capsuleHalfHeight = 1.275f; // Unity Capsule total height = 2 * localScale.y
+        GameObject dais = CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Circular service dais",
+            new Vector3(0f, floorY + 0.16f, 3.5f), new Vector3(13.4f, 0.16f, 3.1f), iron);
+        // Primitive Cylinder uses a CapsuleCollider which expands to max(scale.x, scale.z) as a huge invisible sphere.
+        Collider daisCollider = dais.GetComponent<Collider>();
+        if (daisCollider != null) daisCollider.enabled = false;
+
+        float daisTopY = floorY + daisHeight;
         for (int i = 0; i < 4; i++)
         {
             float x = (i - 1.5f) * 3.5f;
-            Vector3 center = new Vector3(x, 5.15f, 3.5f);
+            Vector3 center = new Vector3(x, daisTopY + capsuleHalfHeight, 3.5f);
             GameObject capsule = CreatePrimitive(root.transform, PrimitiveType.Capsule,
-                "Sealed resupply capsule " + (i + 1), center, new Vector3(1.05f, 2.55f, 1.05f), iron);
+                "Sealed resupply capsule " + (i + 1), center, new Vector3(1.05f, capsuleHalfHeight, 1.05f), iron);
             Collider collider = capsule.GetComponent<Collider>();
             if (collider != null) collider.enabled = false;
 
-            CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Capsule crown", center + Vector3.up * 1.25f,
+            GameObject crown = CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Capsule crown",
+                new Vector3(x, daisTopY + capsuleHalfHeight * 2f - 0.12f, 3.5f),
                 new Vector3(1.14f, 0.12f, 1.14f), brass);
-            CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Capsule foot", center - Vector3.up * 1.25f,
+            Collider crownCollider = crown.GetComponent<Collider>();
+            if (crownCollider != null) crownCollider.enabled = false;
+            GameObject foot = CreatePrimitive(root.transform, PrimitiveType.Cylinder, "Capsule foot",
+                new Vector3(x, daisTopY + 0.12f, 3.5f),
                 new Vector3(1.14f, 0.12f, 1.14f), brass);
+            Collider footCollider = foot.GetComponent<Collider>();
+            if (footCollider != null) footCollider.enabled = false;
             GameObject core = CreatePrimitive(root.transform, PrimitiveType.Capsule, "Visible gas and blade core",
-                center, new Vector3(0.38f, 1.65f, 0.38f), glass);
+                center, new Vector3(0.38f, 0.825f, 0.38f), glass);
             Collider coreCollider = core.GetComponent<Collider>();
             if (coreCollider != null) coreCollider.enabled = false;
             Light indicator = new GameObject("Capsule status lamp").AddComponent<Light>();
             indicator.transform.SetParent(root.transform, false);
-            indicator.transform.position = center + Vector3.up * 1.55f;
+            indicator.transform.position = new Vector3(x, daisTopY + capsuleHalfHeight * 2f + 0.28f, 3.5f);
             indicator.color = new Color(0.22f, 0.8f, 0.9f);
             indicator.intensity = 0.7f;
             indicator.range = 3f;
@@ -89,7 +134,7 @@ public sealed class AOTSupplyStation : MonoBehaviour
 
         GameObject sign = new GameObject("Resupply label");
         sign.transform.SetParent(root.transform, false);
-        sign.transform.position = new Vector3(0f, 7.35f, 2.7f);
+        sign.transform.position = new Vector3(0f, daisTopY + capsuleHalfHeight * 2f + 0.85f, 2.7f);
         TextMesh text = sign.AddComponent<TextMesh>();
         text.text = "FIELD RESUPPLY   /   PRESS R\nSUPPLIES: " + AOTProgression.MissionSuppliesRemaining;
         text.anchor = TextAnchor.MiddleCenter;

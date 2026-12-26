@@ -28,6 +28,14 @@ public class TitanAI : MonoBehaviour
     [Header("House Destruction")]
     public float houseBreakStuckTime = 0.35f;
 
+    [Header("Face Blind")]
+    [Tooltip("How long (in seconds) a Titan stays stunned and covers its eye after a direct face hit.")]
+    [Min(0.5f)] public float faceBlindDuration = 10f;
+
+    [Header("Leg Knockdown")]
+    [Tooltip("How long (in seconds) a Titan stays kneeling after its feet or ankles are slashed.")]
+    [Min(1f)] public float legKnockdownDuration = 8f;
+
     [Header("Animation")]
     public Animator animator;
     public string walkingParameter = "IsWalking";
@@ -39,6 +47,7 @@ public class TitanAI : MonoBehaviour
     private TitanPlayerController playerController;
     private CharacterController playerCharacterController;
     private CharacterController characterController;
+    private TitanHealth titanHealth;
     private AudioSource titanAudioSource;
 
     private float nextAttackTime;
@@ -51,9 +60,16 @@ public class TitanAI : MonoBehaviour
     private bool hitApplied;
     private bool leftPunch;
     private bool housePunch;
+    private bool wasKnockedDown;
+    private int walkingParameterHash;
+    private bool hasSetWalking;
+    private bool lastWalkingState;
+    private float nextDistantAiTick;
     private GameObject houseHitDuringMove;
     private GameObject obstructingHouse;
     private GameObject housePunchTarget;
+
+    public bool IsAttacking => attacking;
 
     public void SetNetworkAuthority(bool serverAuthority)
     {
@@ -65,16 +81,24 @@ public class TitanAI : MonoBehaviour
         // Give the player time to circle behind a Titan while preserving its chase logic.
         turnSpeed = Mathf.Min(turnSpeed, 30f);
         characterController = GetComponent<CharacterController>();
+        titanHealth = GetComponent<TitanHealth>();
         titanAudioSource = GetComponent<AudioSource>();
 
         if (characterController != null)
         {
             characterController.center = new Vector3(0f, 1f, 0f);
-            characterController.radius = 0.25f;
+            characterController.radius = 0.12f;
             characterController.height = 2f;
-            characterController.skinWidth = 0.08f;
+            characterController.skinWidth = 0.02f;
             characterController.stepOffset = 0.3f;
             characterController.slopeLimit = 45f;
+        }
+
+        // Shrink the root CapsuleCollider to match the actual torso so players hooking in don't hit an invisible air barrier.
+        CapsuleCollider bodyCollider = GetComponent<CapsuleCollider>();
+        if (bodyCollider != null)
+        {
+            bodyCollider.radius = Mathf.Min(bodyCollider.radius, 0.12f);
         }
     }
 
@@ -85,12 +109,36 @@ public class TitanAI : MonoBehaviour
         if (animator == null)
             animator = GetComponentInChildren<Animator>();
 
+        if (animator != null)
+            animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+
+        walkingParameterHash = Animator.StringToHash(walkingParameter);
         SetWalking(false);
     }
 
     void Update()
     {
         if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
+        if (titanHealth == null) titanHealth = GetComponent<TitanHealth>();
+        if (titanHealth != null && titanHealth.IsBlinded)
+        {
+            if (attacking)
+            {
+                attacking = false;
+                hitApplied = false;
+                housePunch = false;
+                housePunchTarget = null;
+                if (animator != null)
+                {
+                    animator.ResetTrigger(leftPunchTrigger);
+                    animator.ResetTrigger(rightPunchTrigger);
+                }
+            }
+            ResetHouseObstruction();
+            SetWalking(false);
+            ApplyGravity();
+            return;
+        }
         FindNearestPlayer();
         if (player == null)
         {
@@ -99,10 +147,47 @@ public class TitanAI : MonoBehaviour
             return;
         }
 
+        bool knockedDown = titanHealth != null && titanHealth.IsKnockedDown;
+        if (knockedDown && !wasKnockedDown)
+        {
+            if (attacking)
+            {
+                attacking = false;
+                hitApplied = false;
+                housePunch = false;
+                housePunchTarget = null;
+                if (animator != null)
+                {
+                    animator.ResetTrigger(leftPunchTrigger);
+                    animator.ResetTrigger(rightPunchTrigger);
+                }
+            }
+            ResetHouseObstruction();
+            nextAttackTime = Mathf.Max(nextAttackTime, Time.time + 1.2f);
+        }
+        wasKnockedDown = knockedDown;
+
+        // Tiered idle throttling for distant grounded Titans well outside detectionRange:
+        // nearby, attacking, blinded, or knocked-down Titans always run at full frame rate.
+        if (!attacking && !knockedDown && characterController != null && characterController.isGrounded &&
+            Time.time < nextDistantAiTick)
+        {
+            return;
+        }
+
         Vector3 direction = player.position - transform.position;
         direction.y = 0f;
 
         float distance = direction.magnitude;
+        if (!attacking && !knockedDown && characterController != null && characterController.isGrounded &&
+            distance > detectionRange * 1.25f)
+        {
+            nextDistantAiTick = Time.time + 0.2f;
+            SetWalking(false);
+            return;
+        }
+        nextDistantAiTick = 0f;
+        float effectiveTurnSpeed = knockedDown ? turnSpeed * 0.35f : turnSpeed;
 
         if (distance <= detectionRange && direction.sqrMagnitude > 0.001f)
         {
@@ -111,7 +196,7 @@ public class TitanAI : MonoBehaviour
             transform.rotation = Quaternion.RotateTowards(
                 transform.rotation,
                 targetRotation,
-                turnSpeed * Time.deltaTime
+                effectiveTurnSpeed * Time.deltaTime
             );
         }
 
@@ -127,6 +212,19 @@ public class TitanAI : MonoBehaviour
 
             if (Time.time >= attackEndTime)
                 attacking = false;
+
+            ApplyGravity();
+            return;
+        }
+
+        if (knockedDown)
+        {
+            ResetHouseObstruction();
+            SetWalking(false);
+
+            // While kneeling, the Titan cannot walk but can still swing at nearby players.
+            if (distance <= attackRange && Time.time >= nextAttackTime)
+                StartPunch();
 
             ApplyGravity();
             return;
@@ -168,11 +266,12 @@ public class TitanAI : MonoBehaviour
 
     void FindNearestPlayer()
     {
-        TitanPlayerController[] players = FindObjectsByType<TitanPlayerController>();
+        var players = TitanPlayerController.ActivePlayers;
         TitanPlayerController nearest = null;
         float nearestDistance = float.MaxValue;
-        foreach (TitanPlayerController candidate in players)
+        for (int i = 0; i < players.Count; i++)
         {
+            TitanPlayerController candidate = players[i];
             if (candidate == null || !candidate.gameObject.activeInHierarchy || candidate.isDead) continue;
             float distance = (candidate.transform.position - transform.position).sqrMagnitude;
             if (distance >= nearestDistance) continue;
@@ -180,9 +279,12 @@ public class TitanAI : MonoBehaviour
             nearest = candidate;
         }
 
-        playerController = nearest;
-        player = nearest != null ? nearest.transform : null;
-        playerCharacterController = nearest != null ? nearest.GetComponent<CharacterController>() : null;
+        if (nearest != playerController)
+        {
+            playerController = nearest;
+            player = nearest != null ? nearest.transform : null;
+            playerCharacterController = nearest != null ? nearest.GetComponent<CharacterController>() : null;
+        }
     }
 
     void ApplyGravity()
@@ -269,7 +371,7 @@ public class TitanAI : MonoBehaviour
         float surfaceDistance = Mathf.Max(0f, direction.magnitude - combinedRadius);
         float maxSurfaceDistance = Mathf.Max(0.1f, attackRange - combinedRadius);
 
-        playerController.TakeDamage(GetDamageAtDistance(surfaceDistance, maxSurfaceDistance), GetComponent<TitanHealth>());
+        playerController.TakeDamage(GetDamageAtDistance(surfaceDistance, maxSurfaceDistance), titanHealth);
     }
 
     void OnControllerColliderHit(ControllerColliderHit hit)
@@ -353,8 +455,15 @@ public class TitanAI : MonoBehaviour
 
     void SetWalking(bool walking)
     {
-        if (animator != null)
-            animator.SetBool(walkingParameter, walking);
+        if (animator == null)
+            return;
+        if (hasSetWalking && lastWalkingState == walking)
+            return;
+        hasSetWalking = true;
+        lastWalkingState = walking;
+        if (walkingParameterHash == 0)
+            walkingParameterHash = Animator.StringToHash(walkingParameter);
+        animator.SetBool(walkingParameterHash, walking);
     }
 
     void PlayGrowl()

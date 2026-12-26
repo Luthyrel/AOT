@@ -80,7 +80,6 @@ public class TitanCombat : MonoBehaviour
         damageAppliedThisSwing = false;
         damagedTitansThisSwing.Clear();
         chargeDamageMultiplier = 1f;
-        titanTargets = FindObjectsByType<TitanHealth>();
     }
 
     /// <summary>
@@ -94,8 +93,7 @@ public class TitanCombat : MonoBehaviour
 
         int bladeCount = UpdateBladeSegments();
         if (bladeCount == 0) return false;
-        if (titanTargets == null)
-            titanTargets = FindObjectsByType<TitanHealth>();
+        var titanTargets = TitanHealth.ActiveTitans;
 
         TitanHealth contactedTitan = null;
         TitanHealth napeTarget = null;
@@ -103,13 +101,25 @@ public class TitanCombat : MonoBehaviour
         float napeDamageScale = 0f;
         Vector3 napeHitPoint = Vector3.zero;
         Vector3 napeHitNormal = Vector3.up;
+        TitanHealth faceTarget = null;
+        byte faceEyeSide = 0; // 1 = Left, 2 = Right
+        float closestFaceDistance = float.MaxValue;
+        Vector3 faceHitPoint = Vector3.zero;
+        Vector3 faceHitNormal = Vector3.forward;
+        TitanHealth legTarget = null;
+        byte legSide = 0; // 1 = Left, 2 = Right
+        float closestLegDistance = float.MaxValue;
+        Vector3 legHitPoint = Vector3.zero;
+        Vector3 legHitNormal = Vector3.up;
         float contactRadius = Mathf.Max(0.02f, bladeContactRadius);
         float napeRadius = Mathf.Max(0.05f, napeStrikeRadius);
         float expandedNapeRadius = napeRadius + contactRadius;
         float napeRadiusSqr = expandedNapeRadius * expandedNapeRadius;
         float expandedCoreRadius = Mathf.Max(0.02f, napeCoreRadius) + contactRadius;
         float coreRadiusSqr = expandedCoreRadius * expandedCoreRadius;
-        float rearDotLimit = -Mathf.Cos(backAngle * Mathf.Deg2Rad);
+        float napeBackAngle = Mathf.Min(backAngle, 42f);
+        float rearDotLimit = -Mathf.Cos(napeBackAngle * Mathf.Deg2Rad);
+        float frontDotLimit = Mathf.Cos(backAngle * Mathf.Deg2Rad);
 
         for (int bladeIndex = 0; bladeIndex < bladeCount; bladeIndex++)
         {
@@ -141,10 +151,9 @@ public class TitanCombat : MonoBehaviour
                 }
 
                 // The Titan prefab has only a root capsule collider. It does not
-                // reach the animated neck, so nape damage is checked directly
-                // against the current animated neck target instead of requiring
-                // that unrelated body collider to overlap the blade.
-                for (int titanIndex = 0; titanTargets != null && titanIndex < titanTargets.Length; titanIndex++)
+                // reach the animated neck or eyes, so nape and front face hits are
+                // checked directly against the animated rig bones.
+                for (int titanIndex = 0; titanTargets != null && titanIndex < titanTargets.Count; titanIndex++)
                 {
                     TitanHealth titan = titanTargets[titanIndex];
                     if (titan == null || titan.IsDead) continue;
@@ -154,18 +163,118 @@ public class TitanCombat : MonoBehaviour
                     Vector3 titanForward = titan.transform.forward;
                     titanForward.y = 0f;
                     if (toPlayer.sqrMagnitude < 0.001f || titanForward.sqrMagnitude < 0.001f) continue;
-                    if (Vector3.Dot(titanForward.normalized, toPlayer.normalized) > rearDotLimit) continue;
+                    float facingDot = Vector3.Dot(titanForward.normalized, toPlayer.normalized);
+
+                    // Front-only eye/face blind check (does not trigger nape damage or stack while already blinded).
+                    if (facingDot >= frontDotLimit && !titan.IsBlinded && titan.HasHeadBone)
+                    {
+                        float expandedEyeRadius = titan.FaceHitRadius + contactRadius;
+                        float eyeRadiusSqr = expandedEyeRadius * expandedEyeRadius;
+                        Vector3 leftEye = titan.GetEyeWorldPosition(true);
+                        Vector3 rightEye = titan.GetEyeWorldPosition(false);
+
+                        Vector3 leftBladePt = ClosestPointOnSegment(leftEye, bladeStart, bladeTip);
+                        float leftDistSqr = (leftEye - leftBladePt).sqrMagnitude;
+                        if (leftDistSqr <= eyeRadiusSqr && leftDistSqr < closestFaceDistance &&
+                            !IsOccludedByWorld(titan, leftBladePt, leftEye))
+                        {
+                            closestFaceDistance = leftDistSqr;
+                            faceTarget = titan;
+                            faceEyeSide = 1;
+                            faceHitPoint = (leftBladePt + leftEye) * 0.5f;
+                            Vector3 dir = leftBladePt - leftEye;
+                            faceHitNormal = dir.sqrMagnitude > 0.0001f ? dir.normalized : titan.transform.forward;
+                        }
+
+                        Vector3 rightBladePt = ClosestPointOnSegment(rightEye, bladeStart, bladeTip);
+                        float rightDistSqr = (rightEye - rightBladePt).sqrMagnitude;
+                        if (rightDistSqr <= eyeRadiusSqr && rightDistSqr < closestFaceDistance &&
+                            !IsOccludedByWorld(titan, rightBladePt, rightEye))
+                        {
+                            closestFaceDistance = rightDistSqr;
+                            faceTarget = titan;
+                            faceEyeSide = 2;
+                            faceHitPoint = (rightBladePt + rightEye) * 0.5f;
+                            Vector3 dir = rightBladePt - rightEye;
+                            faceHitNormal = dir.sqrMagnitude > 0.0001f ? dir.normalized : titan.transform.forward;
+                        }
+                    }
+
+                    // Ankle/foot knockdown check (works from any angle around the Titan's feet).
+                    if (!titan.IsKnockedDown && titan.HasLegBones)
+                    {
+                        float expandedAnkleRadius = titan.AnkleHitRadius + contactRadius;
+                        float ankleRadiusSqr = expandedAnkleRadius * expandedAnkleRadius;
+                        Vector3 leftFoot = titan.GetFootWorldPosition(true);
+                        Vector3 rightFoot = titan.GetFootWorldPosition(false);
+
+                        Vector3 leftFootBladePt = ClosestPointOnSegment(leftFoot, bladeStart, bladeTip);
+                        float leftFootDistSqr = (leftFoot - leftFootBladePt).sqrMagnitude;
+                        if (leftFootDistSqr <= ankleRadiusSqr && leftFootDistSqr < closestLegDistance &&
+                            !IsOccludedByWorld(titan, leftFootBladePt, leftFoot))
+                        {
+                            closestLegDistance = leftFootDistSqr;
+                            legTarget = titan;
+                            legSide = 1;
+                            legHitPoint = (leftFootBladePt + leftFoot) * 0.5f;
+                            Vector3 dir = leftFootBladePt - leftFoot;
+                            legHitNormal = dir.sqrMagnitude > 0.0001f ? dir.normalized : Vector3.up;
+                        }
+
+                        Vector3 rightFootBladePt = ClosestPointOnSegment(rightFoot, bladeStart, bladeTip);
+                        float rightFootDistSqr = (rightFoot - rightFootBladePt).sqrMagnitude;
+                        if (rightFootDistSqr <= ankleRadiusSqr && rightFootDistSqr < closestLegDistance &&
+                            !IsOccludedByWorld(titan, rightFootBladePt, rightFoot))
+                        {
+                            closestLegDistance = rightFootDistSqr;
+                            legTarget = titan;
+                            legSide = 2;
+                            legHitPoint = (rightFootBladePt + rightFoot) * 0.5f;
+                            Vector3 dir = rightFootBladePt - rightFoot;
+                            legHitNormal = dir.sqrMagnitude > 0.0001f ? dir.normalized : Vector3.up;
+                        }
+                    }
 
                     Vector3 exactNape = titan.NapeWorldPosition;
                     Vector3 headward = titan.NapeHeadwardDirection;
-                    Vector3 zoneLow = exactNape - headward * napeBelowCenter;
-                    Vector3 zoneHigh = exactNape + headward * napeAboveCenter;
+
+                    if (titan.IsKnockedDown)
+                    {
+                        // When kneeling and leaning forward, the neck shifts forward of the root feet and faces upward.
+                        // Measure the player angle relative to the nape itself with a slightly wider top-down/rear allowance.
+                        Vector3 napeToPlayer = transform.position - exactNape;
+                        napeToPlayer.y = 0f;
+                        float knockedRearLimit = -Mathf.Cos(Mathf.Min(backAngle, 65f) * Mathf.Deg2Rad);
+                        if (napeToPlayer.sqrMagnitude > 0.001f)
+                        {
+                            float napeFacingDot = Vector3.Dot(titanForward.normalized, napeToPlayer.normalized);
+                            if (napeFacingDot > knockedRearLimit) continue;
+                        }
+                    }
+                    else if (facingDot > rearDotLimit)
+                    {
+                        continue;
+                    }
+
+                    float titanHeadScale = titan.HeadWorldScale;
+                    // Keep standing nape zone strictly on lower hair, neck, and top of upper back
+                    // with a hard vertical cut so the capsule bottom cap cannot hit mid-back.
+                    // When knocked down and tilted forward, allow a slightly fuller neck margin so slashes connect cleanly.
+                    float effectiveAbove = Mathf.Max(0.20f, titanHeadScale * (titan.IsKnockedDown ? 0.42f : 0.32f));
+                    float effectiveBelow = Mathf.Max(0.10f, titanHeadScale * (titan.IsKnockedDown ? 0.32f : 0.18f));
+                    float effectiveNapeRadius = Mathf.Max(0.22f, titanHeadScale * (titan.IsKnockedDown ? 0.40f : 0.28f)) + contactRadius;
+                    float effectiveNapeRadiusSqr = effectiveNapeRadius * effectiveNapeRadius;
+                    float effectiveCoreRadius = Mathf.Max(0.14f, titanHeadScale * (titan.IsKnockedDown ? 0.26f : 0.18f)) + contactRadius;
+                    float effectiveCoreRadiusSqr = effectiveCoreRadius * effectiveCoreRadius;
+
+                    Vector3 zoneLow = exactNape - headward * effectiveBelow;
+                    Vector3 zoneHigh = exactNape + headward * effectiveAbove;
                     Vector3 bladePoint = bladeStart;
                     Vector3 targetPoint = exactNape;
                     float zoneDistanceSqr = float.MaxValue;
-                    for (int napeStep = 0; napeStep <= 8; napeStep++)
+                    for (int napeStep = 0; napeStep <= 10; napeStep++)
                     {
-                        Vector3 axisPoint = Vector3.Lerp(zoneLow, zoneHigh, napeStep / 8f);
+                        Vector3 axisPoint = Vector3.Lerp(zoneLow, zoneHigh, napeStep / 10f);
                         Vector3 bladeAxisPoint = ClosestPointOnSegment(axisPoint, bladeStart, bladeTip);
                         float distanceSqr = (axisPoint - bladeAxisPoint).sqrMagnitude;
                         if (distanceSqr < zoneDistanceSqr)
@@ -176,12 +285,12 @@ public class TitanCombat : MonoBehaviour
                         }
                     }
 
-                    if (zoneDistanceSqr > napeRadiusSqr ||
+                    float bladeHeadwardOffset = Vector3.Dot(bladePoint - exactNape, headward);
+                    if (zoneDistanceSqr > effectiveNapeRadiusSqr ||
+                        (!titan.IsKnockedDown && (bladeHeadwardOffset < -effectiveBelow || bladeHeadwardOffset > effectiveAbove)) ||
                         IsOccludedByWorld(titan, bladePoint, targetPoint)) continue;
 
-                    Vector3 exactBladePoint = ClosestPointOnSegment(exactNape, bladeStart, bladeTip);
-                    float exactDistanceSqr = (exactNape - exactBladePoint).sqrMagnitude;
-                    float damageScale = exactDistanceSqr <= coreRadiusSqr ? 1f : 0.5f;
+                    float damageScale = zoneDistanceSqr <= effectiveCoreRadiusSqr ? 1f : 0.5f;
                     if (zoneDistanceSqr < closestNapeDistance)
                     {
                         closestNapeDistance = zoneDistanceSqr;
@@ -206,7 +315,7 @@ public class TitanCombat : MonoBehaviour
         }
         hasPreviousBladeSample = true;
 
-        if (contactedTitan == null && napeTarget == null) return false;
+        if (contactedTitan == null && napeTarget == null && faceTarget == null && legTarget == null) return false;
         if (!bladeUseConsumedThisSwing)
         {
             bool ackermanNapeSave = napeTarget != null && AOTFamilySystem.IsActiveFamily(AOTFamilyId.Ackerman);
@@ -218,7 +327,33 @@ public class TitanCombat : MonoBehaviour
             bladeUseConsumedThisSwing = true;
         }
 
-        if (napeTarget == null || damagedTitansThisSwing.Contains(napeTarget)) return false;
+        if (napeTarget == null)
+        {
+            if (faceTarget != null && faceEyeSide != 0)
+            {
+                bool triggered = faceTarget.TryTriggerFaceBlind(faceEyeSide, faceHitPoint, faceHitNormal);
+                Debug.Log($"[FaceBlindDebug] HIT {(faceEyeSide == 1 ? "LEFT" : "RIGHT")} eye on {faceTarget.name} dist={Mathf.Sqrt(closestFaceDistance):F2}m hit={faceHitPoint} triggered={triggered}");
+                if (triggered)
+                {
+                    damageAppliedThisSwing = true;
+                    PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
+                    return true;
+                }
+            }
+            if (legTarget != null && legSide != 0)
+            {
+                bool triggered = legTarget.TryTriggerLegKnockdown(legSide, legHitPoint, legHitNormal);
+                if (triggered)
+                {
+                    damageAppliedThisSwing = true;
+                    PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (damagedTitansThisSwing.Contains(napeTarget)) return false;
 
         float damage = AOTProgression.GetTitanNapeDamage(napeDamage) * napeDamageScale * chargeDamageMultiplier;
         // Reiss passive: +50% damage dealt when strictly below 30% max HP (applied once).

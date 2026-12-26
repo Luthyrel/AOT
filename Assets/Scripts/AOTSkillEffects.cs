@@ -279,8 +279,8 @@ public sealed class AOTSkillEffects : MonoBehaviour
 
     void ScanAndRegisterTitans()
     {
-        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
-        for (int i = 0; i < titans.Length; i++)
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = 0; i < titans.Count; i++)
         {
             TitanHealth titan = titans[i];
             if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy || outlineEntries.ContainsKey(titan))
@@ -357,16 +357,16 @@ public sealed class AOTSkillEffects : MonoBehaviour
         nextMarkerRefreshTime = Time.unscaledTime + MarkerVisibilityRefreshInterval;
 
         cachedTitanMarkers.Clear();
-        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
-        if (titans == null || titans.Length == 0)
+        var titans = TitanHealth.ActiveTitans;
+        if (titans.Count == 0)
             return;
 
         bool permanent = AOTProgression.AreTitanMarkersPermanent;
-        Camera cam = Camera.main;
+        Camera cam = GetCachedMainCamera();
         Vector3 camPos = cam != null ? cam.transform.position : (player != null ? player.transform.position + Vector3.up * 1.6f : Vector3.zero);
         float maxOccludedSqr = OccludedMarkerMaxDistance * OccludedMarkerMaxDistance;
 
-        for (int i = 0; i < titans.Length; i++)
+        for (int i = 0; i < titans.Count; i++)
         {
             TitanHealth titan = titans[i];
             if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy)
@@ -412,7 +412,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
     void DrawTitanDiamondMarkers(float scale)
     {
         if (cachedTitanMarkers.Count == 0) return;
-        Camera cam = Camera.main;
+        Camera cam = GetCachedMainCamera();
         if (cam == null) return;
 
         float dSize = Mathf.Clamp(14f * scale, 11f, 18f);
@@ -479,8 +479,8 @@ public sealed class AOTSkillEffects : MonoBehaviour
         float rangeSqr = AOTSkillSystem.WeakPointSenseRange * AOTSkillSystem.WeakPointSenseRange;
         Vector3 origin = player.transform.position;
         int marked = 0;
-        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
-        for (int i = 0; i < titans.Length; i++)
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = 0; i < titans.Count; i++)
         {
             TitanHealth titan = titans[i];
             if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy) continue;
@@ -495,14 +495,14 @@ public sealed class AOTSkillEffects : MonoBehaviour
 
     void DrawWeakPointMarkers(float scale)
     {
-        Camera cam = Camera.main;
+        Camera cam = GetCachedMainCamera();
         if (cam == null) return;
 
-        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
+        var titans = TitanHealth.ActiveTitans;
         float pulse = 0.85f + 0.15f * Mathf.Sin(Time.unscaledTime * 8f);
         Color prev = GUI.color;
 
-        for (int i = 0; i < titans.Length; i++)
+        for (int i = 0; i < titans.Count; i++)
         {
             TitanHealth titan = titans[i];
             if (titan == null || titan.IsDead || !titan.IsWeakPointMarked) continue;
@@ -530,6 +530,32 @@ public sealed class AOTSkillEffects : MonoBehaviour
         }
 
         GUI.color = prev;
+    }
+
+    static readonly string[] CachedSlotNumbers = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+    static readonly string[] CachedSecondStrings = BuildSecondStrings(120);
+    private Camera cachedMainCam;
+
+    static string[] BuildSecondStrings(int maxSeconds)
+    {
+        var arr = new string[maxSeconds + 1];
+        for (int i = 0; i <= maxSeconds; i++)
+            arr[i] = i + "s";
+        return arr;
+    }
+
+    static string FormatSeconds(int sec)
+    {
+        if (sec < 0) sec = 0;
+        if (sec < CachedSecondStrings.Length) return CachedSecondStrings[sec];
+        return sec + "s";
+    }
+
+    Camera GetCachedMainCamera()
+    {
+        if (cachedMainCam == null)
+            cachedMainCam = Camera.main;
+        return cachedMainCam;
     }
 
     void DrawActiveSkillSlots(float scale)
@@ -563,8 +589,9 @@ public sealed class AOTSkillEffects : MonoBehaviour
             GUI.DrawTexture(new Rect(r.xMax - b, r.y, b, r.height), Texture2D.whiteTexture);
             GUI.color = Color.white;
 
+            string slotLabel = i < CachedSlotNumbers.Length ? CachedSlotNumbers[i] : (i + 1).ToString();
             GUI.Label(new Rect(r.x + 4f * scale, r.y + 2f * scale, 18f * scale, 16f * scale),
-                (i + 1).ToString(), slotNumberStyle);
+                slotLabel, slotNumberStyle);
 
             if (hasSkill)
             {
@@ -577,13 +604,13 @@ public sealed class AOTSkillEffects : MonoBehaviour
                     float maxCd = def != null && def.CooldownSeconds > 0f ? def.CooldownSeconds : 1f;
                     float fillH = r.height * Mathf.Clamp01(cooldown / maxCd);
                     GUI.DrawTexture(new Rect(r.x, r.yMax - fillH, r.width, fillH), cooldownTex);
-                    GUI.Label(r, Mathf.CeilToInt(cooldown) + "s", slotCooldownStyle);
+                    GUI.Label(r, FormatSeconds(Mathf.CeilToInt(cooldown)), slotCooldownStyle);
                 }
                 else if (isSkillActive)
                 {
                     string activeText = isDeadlyReady
                         ? "2X" :
-                        Mathf.CeilToInt(isWeakActive ? AOTSkillSystem.WeakPointSenseRemaining : (isReflexActive ? AOTSkillSystem.SharpReflexRemaining : AOTSkillSystem.LastGasRemaining)) + "s";
+                        FormatSeconds(Mathf.CeilToInt(isWeakActive ? AOTSkillSystem.WeakPointSenseRemaining : (isReflexActive ? AOTSkillSystem.SharpReflexRemaining : AOTSkillSystem.LastGasRemaining)));
                     GUI.Label(new Rect(r.x, r.yMax - 18f * scale, r.width, 16f * scale),
                         activeText, slotNumberStyle);
                 }

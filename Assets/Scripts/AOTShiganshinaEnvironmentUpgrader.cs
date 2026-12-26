@@ -25,7 +25,8 @@ namespace AOT.Shiganshina
         public const float CanalCenterX = 125f;
         public const float CanalWaterHalfW = 8.0f;   // 16m wide water channel
         public const float CanalQuayWidth = 3.2f;    // Stone walkway banks on both sides
-        public const float CanalHalfLen = 188f;      // z = -188..+188 inside circular Wall Maria
+        public const float CanalHalfLen = 196f;      // South end z = -196 tucked inside curved South Wall Maria
+        public const float CanalNorthZ = 216f;       // North end z = +216 tucked inside straight North Wall Maria
         public static readonly float[] SavakZs = { -126f, -42f, 42f, 126f };
 
         private const string AnimeShaderName = "AOT/Anime Architecture";
@@ -91,8 +92,7 @@ namespace AOT.Shiganshina
             var root = new GameObject(RootName);
             SceneManager.MoveGameObjectToScene(root, scene);
 
-            // 0. Ensure central landmark, fountain, and any lifted houses sit flush on y = 0 (fixes unsaved terrace Y offsets)
-            RestoreLandmarksToGround(scene);
+            // 0. Do not reset house/landmark Y positions here — ShiganshinaRealTerrainBuilder owns terrain-aligned heights.
 
             // 1. East Stone Water Canal + 4 AoT-accurate elevated Savak (sluice/watergate) structures (NO road bridges!)
             BuildEastCanalAndSavak(root.transform, palette, markStatic);
@@ -209,14 +209,34 @@ namespace AOT.Shiganshina
 
         private static Material CreateCanalWaterMaterial()
         {
+            Shader canalShader = Shader.Find("AOT/Canal Water");
+            if (canalShader != null)
+            {
+                var waterMat = new Material(canalShader) { name = "AOT_Canal_Water_Mat" };
+                waterMat.SetColor("_ShallowColor", new Color(0.28f, 0.52f, 0.51f, 0.72f));
+                waterMat.SetColor("_DeepColor", new Color(0.11f, 0.25f, 0.30f, 0.94f));
+                waterMat.SetColor("_FoamColor", new Color(0.88f, 0.93f, 0.92f, 0.62f));
+                waterMat.SetFloat("_DepthRange", 2.6f);
+                waterMat.SetFloat("_FoamWidth", 0.42f);
+                waterMat.SetFloat("_WaveScale", 0.32f);
+                waterMat.SetFloat("_WaveSpeed", 0.45f);
+                waterMat.SetFloat("_WaveStrength", 0.28f);
+                waterMat.SetFloat("_Refraction", 0.014f);
+                waterMat.SetFloat("_Smoothness", 0.88f);
+                waterMat.SetFloat("_SpecIntensity", 0.75f);
+                waterMat.SetColor("_SkyTint", new Color(0.64f, 0.78f, 0.88f, 1.0f));
+                waterMat.SetVector("_FlowDir", new Vector4(0f, 1f, 0f, 0f));
+                waterMat.enableInstancing = true;
+                return waterMat;
+            }
+
+            // Fallback to URP Lit if the custom shader is unavailable.
             Shader urpLit = Shader.Find(UrpLitShaderName) ?? Shader.Find("Standard");
             var m = new Material(urpLit) { name = "AOT_Canal_Water_Mat" };
-            // Natural muted teal-slate river water matching reference photos
             if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", new Color(0.24f, 0.40f, 0.41f, 0.92f));
             if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.88f);
             if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", 0.14f);
 
-            // Subtle procedural water ripple texture for gentle current scrolling
             var rippleTex = BuildWaterRippleTexture(128);
             if (m.HasProperty("_BaseMap"))
             {
@@ -267,29 +287,32 @@ namespace AOT.Shiganshina
             canalRoot.transform.SetParent(parent, false);
 
             var mb = new MultiMeshBuilder(MAT_COUNT);
-            float fullLen = CanalHalfLen * 2f;
+            float southZ = -CanalHalfLen;
+            float northZ = CanalNorthZ;
+            float centerZ = (southZ + northZ) * 0.5f;
+            float fullLen = northZ - southZ;
             float wallThick = 1.6f;
             float quayTopY = 0.85f;
             float bedY = -0.35f;
 
             // Dark stone canal bed
-            mb.AddBox(new Vector3(CanalCenterX, bedY, 0f), new Vector3(CanalWaterHalfW * 2f + 1.2f, 0.3f, fullLen), M_STONE_DARK, 0.12f);
+            mb.AddBox(new Vector3(CanalCenterX, bedY, centerZ), new Vector3(CanalWaterHalfW * 2f + 1.2f, 0.3f, fullLen), M_STONE_DARK, 0.12f);
 
             // West & East sloped gravel/dirt embankment shoulders inside quay walls (matches image_e11110.png)
             for (int side = -1; side <= 1; side += 2)
             {
                 float slopeX = CanalCenterX + side * (CanalWaterHalfW - 1.15f);
-                mb.AddBox(new Vector3(slopeX, 0.05f, 0f), new Vector3(2.8f, 0.42f, fullLen),
+                mb.AddBox(new Vector3(slopeX, 0.05f, centerZ), new Vector3(2.8f, 0.42f, fullLen),
                     Quaternion.Euler(0f, 0f, side * 14f), M_DIRT, 0.18f);
 
                 float bankX = CanalCenterX + side * (CanalWaterHalfW + wallThick * 0.5f);
                 // Main stone embankment wall
-                mb.AddBox(new Vector3(bankX, (bedY + quayTopY) * 0.5f, 0f), new Vector3(wallThick, quayTopY - bedY, fullLen), M_STONE_DARK, 0.2f);
+                mb.AddBox(new Vector3(bankX, (bedY + quayTopY) * 0.5f, centerZ), new Vector3(wallThick, quayTopY - bedY, fullLen), M_STONE_DARK, 0.2f);
                 // Coping stone ledge along water edge
-                mb.AddBox(new Vector3(bankX, quayTopY + 0.12f, 0f), new Vector3(wallThick + 0.35f, 0.24f, fullLen), M_STONE, 0.25f);
+                mb.AddBox(new Vector3(bankX, quayTopY + 0.12f, centerZ), new Vector3(wallThick + 0.35f, 0.24f, fullLen), M_STONE, 0.25f);
                 // Paved waterside promenade behind coping wall
                 float promX = CanalCenterX + side * (CanalWaterHalfW + wallThick + CanalQuayWidth * 0.5f);
-                mb.AddBox(new Vector3(promX, quayTopY * 0.5f, 0f), new Vector3(CanalQuayWidth, quayTopY, fullLen), M_STONE, 0.22f);
+                mb.AddBox(new Vector3(promX, quayTopY * 0.5f, centerZ), new Vector3(CanalQuayWidth, quayTopY, fullLen), M_STONE, 0.22f);
             }
 
             // Dedicated terracotta/brown roof & stone materials for the 4 Savak structures
@@ -299,9 +322,18 @@ namespace AOT.Shiganshina
             var savakRoot = new GameObject("Shiganshina_Canal_Savak_Structures");
             savakRoot.transform.SetParent(canalRoot.transform, false);
 
-            Material savakStoneMat = CreateSavakMaterial("AOT_Savak_Stone", new Color(0.70f, 0.67f, 0.61f), 0.14f);
-            Material savakDarkMat  = CreateSavakMaterial("AOT_Savak_Dark",  new Color(0.38f, 0.36f, 0.33f), 0.12f);
-            Material savakRoofMat  = CreateSavakMaterial("AOT_Savak_Roof",  new Color(0.46f, 0.30f, 0.24f), 0.14f);
+#if UNITY_EDITOR
+            Material savakStoneMat = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/Shiganshina/Materials/Limestone.mat")
+                ?? CreateSavakMaterial("AOT_Savak_Stone", new Color(0.70f, 0.67f, 0.61f), 0.08f);
+            Material savakDarkMat  = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/Shiganshina/Materials/Weathered_Cobble.mat")
+                ?? CreateSavakMaterial("AOT_Savak_Dark",  new Color(0.38f, 0.36f, 0.33f), 0.06f);
+            Material savakRoofMat  = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/Shiganshina/Materials/Terracotta_Roof.mat")
+                ?? CreateSavakMaterial("AOT_Savak_Roof",  new Color(0.46f, 0.30f, 0.24f), 0.08f);
+#else
+            Material savakStoneMat = CreateSavakMaterial("AOT_Savak_Stone", new Color(0.70f, 0.67f, 0.61f), 0.08f);
+            Material savakDarkMat  = CreateSavakMaterial("AOT_Savak_Dark",  new Color(0.38f, 0.36f, 0.33f), 0.06f);
+            Material savakRoofMat  = CreateSavakMaterial("AOT_Savak_Roof",  new Color(0.46f, 0.30f, 0.24f), 0.08f);
+#endif
             Material[] savakMats   = { savakStoneMat, savakDarkMat, savakRoofMat };
 
             var smb = new MultiMeshBuilder(3);
@@ -318,18 +350,20 @@ namespace AOT.Shiganshina
             var masonryGo = new GameObject("Canal_Masonry");
             masonryGo.transform.SetParent(canalRoot.transform, false);
             masonryGo.isStatic = markStatic;
-            masonryGo.AddComponent<MeshFilter>().sharedMesh = mb.ToMesh("Shiganshina_East_Canal_Masonry");
+            Mesh masonryMesh = mb.ToMesh("Shiganshina_East_Canal_Masonry");
+            masonryGo.AddComponent<MeshFilter>().sharedMesh = masonryMesh;
             masonryGo.AddComponent<MeshRenderer>().sharedMaterials = palette;
+            masonryGo.AddComponent<MeshCollider>().sharedMesh = masonryMesh;
 
             // Calm muted teal-slate animated water surface plane (matches image_e11110.png)
             var waterGo = new GameObject("Canal_Water_Surface");
             waterGo.transform.SetParent(canalRoot.transform, false);
             var wmb = new MultiMeshBuilder(1);
             float wY = 0.26f;
-            Vector3 a = new Vector3(CanalCenterX - CanalWaterHalfW, wY, -CanalHalfLen);
-            Vector3 b = new Vector3(CanalCenterX - CanalWaterHalfW, wY,  CanalHalfLen);
-            Vector3 c = new Vector3(CanalCenterX + CanalWaterHalfW, wY,  CanalHalfLen);
-            Vector3 d = new Vector3(CanalCenterX + CanalWaterHalfW, wY, -CanalHalfLen);
+            Vector3 a = new Vector3(CanalCenterX - CanalWaterHalfW, wY, southZ);
+            Vector3 b = new Vector3(CanalCenterX - CanalWaterHalfW, wY, northZ);
+            Vector3 c = new Vector3(CanalCenterX + CanalWaterHalfW, wY, northZ);
+            Vector3 d = new Vector3(CanalCenterX + CanalWaterHalfW, wY, southZ);
             wmb.AddQuad(a, b, c, d, Vector3.up, 0, 1f, 1f);
             waterGo.AddComponent<MeshFilter>().sharedMesh = wmb.ToMesh("Shiganshina_Canal_Water_Mesh");
             var wmr = waterGo.AddComponent<MeshRenderer>();
@@ -431,7 +465,8 @@ namespace AOT.Shiganshina
         {
             float minX = CanalCenterX - (CanalWaterHalfW + CanalQuayWidth + 4.8f);
             float maxX = CanalCenterX + (CanalWaterHalfW + CanalQuayWidth + 4.8f);
-            float maxZ = CanalHalfLen + 4.0f;
+            float minZ = -CanalHalfLen - 4.0f;
+            float maxZ = CanalNorthZ + 4.0f;
 
             int hidden = 0;
             foreach (GameObject root in scene.GetRootGameObjects())
@@ -442,7 +477,7 @@ namespace AOT.Shiganshina
                         continue;
 
                     Vector3 p = t.position;
-                    if (p.x >= minX && p.x <= maxX && Mathf.Abs(p.z) <= maxZ)
+                    if (p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ)
                     {
                         if (t.gameObject.activeSelf)
                         {
@@ -1132,29 +1167,6 @@ namespace AOT.Shiganshina
                 mesh.RecalculateBounds();
                 return mesh;
             }
-        }
-    }
-
-    /// <summary>
-    /// Gentle scrolling animation for the East Canal water surface.
-    /// </summary>
-    public class AOTCanalWaterScroller : MonoBehaviour
-    {
-        public Vector2 scrollSpeed = new Vector2(0.015f, 0.085f);
-        private Material _mat;
-        private Vector2 _offset;
-
-        private void Awake()
-        {
-            var r = GetComponent<Renderer>();
-            if (r != null) _mat = r.material;
-        }
-
-        private void Update()
-        {
-            if (_mat == null || !_mat.HasProperty("_BaseMap")) return;
-            _offset += scrollSpeed * Time.deltaTime;
-            _mat.SetTextureOffset("_BaseMap", _offset);
         }
     }
 }

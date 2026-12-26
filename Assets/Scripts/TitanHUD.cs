@@ -12,6 +12,8 @@ public class TitanHUD : MonoBehaviour
     private int aliveTitans;
     private float fps;
     private float nextTitanRefresh;
+    private int lastDisplayedFps = -1;
+    private string cachedFpsText = "FPS: 0";
     private GUIStyle hudStyle;
 
     void Start()
@@ -38,7 +40,7 @@ public class TitanHUD : MonoBehaviour
 
     void RefreshTitanCount()
     {
-        aliveTitans = FindObjectsByType<TitanHealth>().Length;
+        aliveTitans = TitanHealth.ActiveTitans.Count;
         totalTitans = AOTProgression.MissionActive ? AOTProgression.MissionTitanTarget : aliveTitans;
     }
 
@@ -58,16 +60,17 @@ public class TitanHUD : MonoBehaviour
 
         hudStyle.fontSize = fontSize;
 
-        int killedTitans = Mathf.Clamp(
-            totalTitans - aliveTitans,
-            0,
-            totalTitans
-        );
+        int roundedFps = Mathf.RoundToInt(fps);
+        if (roundedFps != lastDisplayedFps)
+        {
+            lastDisplayedFps = roundedFps;
+            cachedFpsText = $"FPS: {roundedFps}";
+        }
 
         float width = 250f;
         bool showPing = AOTMultiplayer.IsConnected;
         float height = showPing ? 100f : 70f;
-        string pingLine = showPing ? "\n" + AOTMultiplayer.PingStatus : string.Empty;
+        string labelText = showPing ? cachedFpsText + "\n" + AOTMultiplayer.PingStatus : cachedFpsText;
 
         GUI.Label(
             new Rect(
@@ -76,7 +79,7 @@ public class TitanHUD : MonoBehaviour
                 width,
                 height
             ),
-            $"FPS: {Mathf.RoundToInt(fps)}{pingLine}",
+            labelText,
             hudStyle
         );
     }

@@ -192,19 +192,23 @@ public sealed class AOTTyburBarrier : MonoBehaviour
     {
         if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
 
-        TitanAI[] titans = FindObjectsByType<TitanAI>();
+        var titans = TitanHealth.ActiveTitans;
         Vector3 center = transform.position;
-        for (int i = 0; i < titans.Length; i++)
+        float broadRadius = barrierRadius + 4f;
+        float broadRadiusSqr = broadRadius * broadRadius;
+        for (int i = 0; i < titans.Count; i++)
         {
-            TitanAI titan = titans[i];
-            if (titan == null) continue;
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead) continue;
+
+            Vector3 delta = titan.transform.position - center;
+            delta.y = 0f;
+            if (delta.sqrMagnitude > broadRadiusSqr) continue;
 
             CharacterController cc = titan.GetComponent<CharacterController>();
             float titanRadius = cc != null ? cc.radius : 0.4f;
             float minDist = barrierRadius + titanRadius + 0.35f;
 
-            Vector3 delta = titan.transform.position - center;
-            delta.y = 0f;
             float dist = delta.magnitude;
             if (dist >= minDist) continue;
 

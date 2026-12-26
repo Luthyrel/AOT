@@ -1,5 +1,6 @@
 using UnityEngine;
 using System;
+using System.Collections.Generic;
 
 // Shared audio identifiers live beside the existing ODM controller so projects
 // that refresh this established script immediately can resolve every callsite.
@@ -34,10 +35,10 @@ public class TitanODMController : MonoBehaviour
 
     [Header("Back Jump - double tap S / mobile joystick backward")]
     public float doubleSPressWindow = 0.3f;
-    public float backJumpDistance = 12f;
-    public float backJumpHeight = 1.5f;
-    public float backJumpDuration = 0.4f;
-    public float backJumpCooldown = 1f;
+    public float backJumpDistance = 15f;
+    public float backJumpHeight = 3.6f;
+    public float backJumpDuration = 0.78f;
+    public float backJumpCooldown = 0.55f;
 
     [Header("Forward Boost - double tap Space / mobile jump")]
     public float doubleSpacePressWindow = 0.3f;
@@ -112,6 +113,7 @@ public class TitanODMController : MonoBehaviour
     private float sideJumpPreviousProgress;
     private float activeSideJumpDistance;
     private float activeSideJumpHeight;
+    private float oppositeHookStuckTimer;
 
     private LineRenderer leftCable;
     private LineRenderer rightCable;
@@ -138,6 +140,33 @@ public class TitanODMController : MonoBehaviour
     private Vector3 previewHookWorldPos;
     private bool previewHookIsAutoNape;
     private TitanHealth previewHookTitan;
+    private sealed class TitanBodyCache
+    {
+        public TitanHealth titan;
+        public Animator animator;
+        public Transform hips;
+        public Transform spine;
+        public Transform torsoTop;
+        public Transform neck;
+        public Transform head;
+        public Transform headTop;
+        public Transform lUpperArm;
+        public Transform lLowerArm;
+        public Transform lHand;
+        public Transform rUpperArm;
+        public Transform rLowerArm;
+        public Transform rHand;
+        public Transform lUpperLeg;
+        public Transform lLowerLeg;
+        public Transform lFoot;
+        public Transform rUpperLeg;
+        public Transform rLowerLeg;
+        public Transform rFoot;
+        public float refScale;
+    }
+    private readonly System.Collections.Generic.List<TitanBodyCache> cachedTitanBodies = new System.Collections.Generic.List<TitanBodyCache>(16);
+    private float nextTitanCacheRefreshTime;
+    private const float TitanCacheRefreshInterval = 0.25f;
     private AudioSource odmAudioSource;
     private AudioSource gasFlowAudioSource;
     private AudioSource boostAudioSource;
@@ -149,6 +178,28 @@ public class TitanODMController : MonoBehaviour
     private float gasFlowVolume;
 
     public bool IsGrappling => leftHookActive || rightHookActive;
+    public bool TryGetActiveHookFocusPoint(out Vector3 focusPoint)
+    {
+        if (leftHookActive && rightHookActive)
+        {
+            Vector3 leftPos = leftHookTarget != null ? leftHookTarget.TransformPoint(leftLocalPoint) : leftHookPoint;
+            Vector3 rightPos = rightHookTarget != null ? rightHookTarget.TransformPoint(rightLocalPoint) : rightHookPoint;
+            focusPoint = (leftPos + rightPos) * 0.5f;
+            return true;
+        }
+        if (leftHookActive)
+        {
+            focusPoint = leftHookTarget != null ? leftHookTarget.TransformPoint(leftLocalPoint) : leftHookPoint;
+            return true;
+        }
+        if (rightHookActive)
+        {
+            focusPoint = rightHookTarget != null ? rightHookTarget.TransformPoint(rightLocalPoint) : rightHookPoint;
+            return true;
+        }
+        focusPoint = default;
+        return false;
+    }
     public bool IsBoosting { get; private set; }
     public bool IsDoubleTapBoosting => backJumpTimer > 0f || forwardBoostTimer > 0f || sideJumpTimer > 0f;
     public float HorizontalMomentumSpeed => new Vector2(odmVelocity.x, odmVelocity.z).magnitude;
@@ -619,7 +670,16 @@ public class TitanODMController : MonoBehaviour
 
     bool CanStartBackJump()
     {
-        return CurrentGas > 0f && backJumpTimer <= 0f && forwardBoostTimer <= 0f && sideJumpTimer <= 0f && backJumpCooldownTimer <= 0f;
+        if (CurrentGas <= 0f || backJumpTimer > 0f || forwardBoostTimer > 0f || sideJumpTimer > 0f || backJumpCooldownTimer > 0f)
+            return false;
+
+        // Second boost mid-air is only allowed after the character has peaked and started descending.
+        if (characterController != null && !characterController.isGrounded && playerController != null)
+        {
+            if (playerController.CurrentVerticalVelocity > -0.35f)
+                return false;
+        }
+        return true;
     }
 
     bool CanStartForwardBoost()
@@ -764,7 +824,12 @@ public class TitanODMController : MonoBehaviour
         SideBoostSpinDirection = 2;
         SideBoostSpinCounter++;
         if (playerController != null)
-            playerController.TriggerSideBoostSpin(SideBoostSpinDirection, Mathf.Max(0.12f, backJumpDuration));
+        {
+            playerController.SetVerticalVelocity(0f);
+            // Keep the backflip crisp (~0.42s) instead of stretching it slowly across the full glide boost.
+            float flipDuration = Mathf.Clamp(backJumpDuration * 0.55f, 0.36f, 0.46f);
+            playerController.TriggerSideBoostSpin(SideBoostSpinDirection, flipDuration);
+        }
         PlayBoostSound(true);
     }
 
@@ -794,7 +859,10 @@ public class TitanODMController : MonoBehaviour
         SideBoostSpinDirection = 1;
         SideBoostSpinCounter++;
         if (playerController != null)
+        {
+            playerController.SetVerticalVelocity(0f);
             playerController.TriggerSideBoostSpin(SideBoostSpinDirection, Mathf.Max(0.12f, forwardBoostSpinDuration));
+        }
         PlayBoostSound(true);
     }
 
@@ -888,20 +956,42 @@ public class TitanODMController : MonoBehaviour
         if (backJumpTimer > 0f)
         {
             float nextTimer = Mathf.Max(0f, backJumpTimer - dt);
-            float progress = 1f - Mathf.Clamp01(nextTimer / backJumpDuration);
-            float nextDistance = backJumpDistance * progress;
+            float progress = 1f - Mathf.Clamp01(nextTimer / Mathf.Max(0.01f, backJumpDuration));
+            // Smooth ease-out horizontal travel blended with linear so launch feels responsive and tail glides naturally.
+            float inv = 1f - progress;
+            float easedHoriz = Mathf.Lerp(progress, 1f - inv * inv * inv, 0.70f);
+            float nextDistance = backJumpDistance * easedHoriz;
             float step = nextDistance - backJumpDistanceTravelled;
-            float previousHeight = JumpHeight(backJumpPreviousProgress, backJumpHeight);
-            float nextHeight = JumpHeight(progress, backJumpHeight);
+            float previousHeight = BackJumpArc(backJumpPreviousProgress, backJumpHeight);
+            float nextHeight = BackJumpArc(progress, backJumpHeight);
             Vector3 movement = backJumpDirection * step;
             movement.y += nextHeight - previousHeight;
+            movement = ResolveBoostTitanCollision(movement, out bool hitTitanBack);
+            // Prevent accumulated fall gravity from canceling out the mid-air boost arc.
+            if (playerController != null)
+                playerController.SetVerticalVelocity(0f);
             Vector3 before = transform.position;
             characterController.Move(movement);
             ConsumeGasForDistance(Vector3.Distance(before, transform.position), false);
             backJumpDistanceTravelled = nextDistance;
             backJumpPreviousProgress = progress;
-            backJumpTimer = nextTimer;
-            if (backJumpTimer <= 0f) backJumpCooldownTimer = backJumpCooldown;
+            backJumpTimer = hitTitanBack ? 0f : nextTimer;
+            if (backJumpTimer <= 0f)
+            {
+                RestoreGhostTitanCollisions();
+                backJumpCooldownTimer = backJumpCooldown;
+                if (hitTitanBack)
+                {
+                    odmVelocity = Vector3.zero;
+                }
+                else
+                {
+                    float avgSpeed = backJumpDistance / Mathf.Max(0.01f, backJumpDuration);
+                    odmVelocity = backJumpDirection * (avgSpeed * 0.32f);
+                }
+                if (playerController != null)
+                    playerController.SetVerticalVelocity(-1.4f);
+            }
             UpdateCables();
             return;
         }
@@ -916,30 +1006,31 @@ public class TitanODMController : MonoBehaviour
             float nextHeight = JumpHeight(progress, forwardBoostHeight);
             Vector3 movement = forwardBoostDirection * step;
             movement.y += nextHeight - previousHeight;
-            if (forwardBoostUsesCameraDirection)
-            {
-                Vector3 lookHorizontal = new Vector3(forwardBoostDirection.x, 0f, forwardBoostDirection.z);
-                if (lookHorizontal.sqrMagnitude > 0.0001f)
-                {
-                    Quaternion targetRot = Quaternion.LookRotation(lookHorizontal.normalized, Vector3.up);
-                    transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, 1f - Mathf.Exp(-14f * dt));
-                }
-            }
+            movement = ResolveBoostTitanCollision(movement, out bool hitTitan);
+
             Vector3 before = transform.position;
             IsBoosting = CurrentGas > 0f;
             characterController.Move(movement);
             ConsumeGasForDistance(Vector3.Distance(before, transform.position), true);
             forwardBoostDistanceTravelled = nextDistance;
             forwardBoostPreviousProgress = progress;
-            forwardBoostTimer = nextTimer;
+            forwardBoostTimer = hitTitan ? 0f : nextTimer;
             if (forwardBoostTimer <= 0f)
             {
+                RestoreGhostTitanCollisions();
                 forwardBoostCooldownTimer = forwardBoostCooldown;
-                // Carry forward momentum into odmVelocity so the boost blends smoothly
-                // instead of snapping dead from full speed to zero on the final frame.
-                float boostSpeed = forwardBoostDistance / Mathf.Max(0.01f, forwardBoostDuration);
-                float exitSpeed = Mathf.Min(boostSpeed * 0.45f, pullSpeed * 0.55f);
-                odmVelocity = forwardBoostDirection * exitSpeed;
+                if (hitTitan)
+                {
+                    odmVelocity = Vector3.zero;
+                }
+                else
+                {
+                    // Carry forward momentum into odmVelocity so the boost blends smoothly
+                    // instead of snapping dead from full speed to zero on the final frame.
+                    float boostSpeed = forwardBoostDistance / Mathf.Max(0.01f, forwardBoostDuration);
+                    float exitSpeed = Mathf.Min(boostSpeed * 0.45f, pullSpeed * 0.55f);
+                    odmVelocity = forwardBoostDirection * exitSpeed;
+                }
             }
             UpdateCables();
             return;
@@ -949,7 +1040,8 @@ public class TitanODMController : MonoBehaviour
         // This keeps forward travel toward the hook instead of replacing it with a
         // pure sideways dash when A/D is double-tapped.
         Vector3 sideJumpMovement = Vector3.zero;
-        if (sideJumpTimer > 0f)
+        bool wasSideJumping = sideJumpTimer > 0f;
+        if (wasSideJumping)
         {
             float nextTimer = Mathf.Max(0f, sideJumpTimer - dt);
             float progress = 1f - Mathf.Clamp01(nextTimer / sideJumpDuration);
@@ -959,10 +1051,20 @@ public class TitanODMController : MonoBehaviour
             float nextHeight = JumpHeight(progress, activeSideJumpHeight);
             sideJumpMovement = sideJumpDirection * step;
             sideJumpMovement.y += nextHeight - previousHeight;
+            sideJumpMovement = ResolveBoostTitanCollision(sideJumpMovement, out bool hitTitanSide);
             sideJumpDistanceTravelled = nextDistance;
             sideJumpPreviousProgress = progress;
-            sideJumpTimer = nextTimer;
-            if (sideJumpTimer <= 0f) sideJumpCooldownTimer = sideJumpCooldown;
+            sideJumpTimer = hitTitanSide ? 0f : nextTimer;
+            if (sideJumpTimer <= 0f)
+            {
+                sideJumpCooldownTimer = sideJumpCooldown;
+                if (!AOTSkillSystem.HasGhost)
+                    RestoreGhostTitanCollisions();
+            }
+        }
+        else if (ghostIgnoredColliders.Count > 0)
+        {
+            RestoreGhostTitanCollisions();
         }
 
         if (!IsGrappling)
@@ -1020,8 +1122,15 @@ public class TitanODMController : MonoBehaviour
                     }
                 }
             }
+            Vector3 glideStep = odmVelocity * dt + sideJumpMovement;
+            if (!AOTSkillSystem.HasGhost || !sideBoostActive)
+            {
+                glideStep = ResolveGrappleTitanCollision(glideStep, out bool hitTitanGlide);
+                if (hitTitanGlide)
+                    odmVelocity = Vector3.zero;
+            }
             Vector3 before = transform.position;
-            CollisionFlags moveFlags = characterController.Move(odmVelocity * dt + sideJumpMovement);
+            CollisionFlags moveFlags = characterController.Move(glideStep);
             if (!sideBoostActive && ((moveFlags & CollisionFlags.Below) != 0 || characterController.isGrounded))
             {
                 Vector3 landingHoriz = new Vector3(odmVelocity.x, 0f, odmVelocity.z);
@@ -1050,6 +1159,35 @@ public class TitanODMController : MonoBehaviour
             : GetHookPosition(leftHookActive);
         Vector3 toTarget = target - transform.position;
         float distance = toTarget.magnitude;
+
+        if (leftHookActive && rightHookActive)
+        {
+            Vector3 toLeft = GetHookPosition(true) - transform.position;
+            Vector3 toRight = GetHookPosition(false) - transform.position;
+            bool areOpposite = toLeft.sqrMagnitude > 0.25f && toRight.sqrMagnitude > 0.25f &&
+                               Vector3.Dot(toLeft.normalized, toRight.normalized) <= -0.5f;
+            bool stuckInMiddle = distance <= stopDistance + 1.5f || odmVelocity.sqrMagnitude < 4f;
+            if (areOpposite && stuckInMiddle)
+            {
+                oppositeHookStuckTimer += dt;
+                if (oppositeHookStuckTimer >= 1f)
+                {
+                    oppositeHookStuckTimer = 0f;
+                    ReleaseHook(true);
+                    ReleaseHook(false);
+                    UpdateCables();
+                    return;
+                }
+            }
+            else
+            {
+                oppositeHookStuckTimer = 0f;
+            }
+        }
+        else
+        {
+            oppositeHookStuckTimer = 0f;
+        }
 
         bool boosting = TitanKeybinds.GetKey(TitanKeybinds.Action.Jump);
         float horizontalInput = (Input.GetKey(TitanKeybinds.right) ? 1f : 0f) -
@@ -1083,9 +1221,53 @@ public class TitanODMController : MonoBehaviour
             movementAcceleration = Mathf.Max(movementAcceleration, 32f);
         odmVelocity = Vector3.MoveTowards(odmVelocity, desiredVelocity, movementAcceleration * dt);
 
+        Vector3 grappleStep = odmVelocity * dt + sideJumpMovement;
+        if (!AOTSkillSystem.HasGhost || !wasSideJumping)
+        {
+            grappleStep = ResolveGrappleTitanCollision(grappleStep, out bool hitTitanGrapple);
+            if (hitTitanGrapple)
+            {
+                // Kill only the inward velocity component so the player can still slide sideways around the Titan.
+                odmVelocity = Vector3.zero;
+            }
+        }
         Vector3 movementBefore = transform.position;
-        characterController.Move(odmVelocity * dt + sideJumpMovement);
+        characterController.Move(grappleStep);
         ConsumeGasForDistance(Vector3.Distance(movementBefore, transform.position), IsBoosting);
+    }
+
+    Vector3 ResolveGrappleTitanCollision(Vector3 movement, out bool hitTitan)
+    {
+        hitTitan = false;
+        float moveDist = movement.magnitude;
+        if (moveDist <= 0.001f || characterController == null) return movement;
+
+        Vector3 castDir = movement / moveDist;
+        Vector3 castOrigin = transform.TransformPoint(characterController.center);
+        float castRadius = Mathf.Max(0.15f, characterController.radius * Mathf.Max(Mathf.Abs(transform.lossyScale.x), Mathf.Abs(transform.lossyScale.z)));
+        float halfHeight = Mathf.Max(0f, characterController.height * Mathf.Abs(transform.lossyScale.y) * 0.5f - castRadius);
+        Vector3 p1 = castOrigin + Vector3.up * halfHeight;
+        Vector3 p2 = castOrigin - Vector3.up * halfHeight;
+        RaycastHit[] hits = Physics.CapsuleCastAll(p1, p2, castRadius, castDir, moveDist, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        float closestTitanDist = float.MaxValue;
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Collider col = hits[i].collider;
+            if (col == null || col.transform == transform || col.transform.IsChildOf(transform)) continue;
+            TitanHealth titan = col.GetComponentInParent<TitanHealth>();
+            if (titan == null || titan.IsDead) continue;
+            if (hits[i].distance < closestTitanDist)
+            {
+                closestTitanDist = hits[i].distance;
+                hitTitan = true;
+            }
+        }
+        if (hitTitan)
+        {
+            float allowed = Mathf.Max(0f, closestTitanDist - 0.05f);
+            return castDir * allowed;
+        }
+        return movement;
     }
 
     Ray GetCenterCrosshairRay(out Vector2 viewportCenter)
@@ -1161,18 +1343,7 @@ public class TitanODMController : MonoBehaviour
 
             TitanHealth titan = target.GetComponentInParent<TitanHealth>();
             if (titan != null)
-            {
-                if (TryIntersectTitanBody(ray, titan, maxRange, out Transform bone, out Vector3 bodyPoint, out float bodyDist) &&
-                    bodyDist < nearest)
-                {
-                    nearest = bodyDist;
-                    hitTransform = bone;
-                    hitPoint = bodyPoint;
-                    hitDistance = bodyDist;
-                    found = true;
-                }
                 continue;
-            }
 
             if (hit.distance >= nearest) continue;
             nearest = hit.distance;
@@ -1181,7 +1352,104 @@ public class TitanODMController : MonoBehaviour
             hitDistance = hit.distance;
             found = true;
         }
+
+        // Check cached living Titan bone capsules/head sphere directly so the face and upper head
+        // remain valid hook targets even when the ray misses the root capsule collider,
+        // without calling FindObjectsByType or GetComponentInChildren per raycast.
+        EnsureTitanBodyCache();
+        for (int i = 0; i < cachedTitanBodies.Count; i++)
+        {
+            TitanBodyCache cache = cachedTitanBodies[i];
+            if (cache == null || cache.titan == null || cache.titan.IsDead || !cache.titan.gameObject.activeInHierarchy)
+                continue;
+
+            if (TryIntersectTitanBody(ray, cache, Mathf.Min(maxRange, nearest), out Transform bone, out Vector3 bodyPoint, out float bodyDist) &&
+                bodyDist < nearest)
+            {
+                nearest = bodyDist;
+                hitTransform = bone;
+                hitPoint = bodyPoint;
+                hitDistance = bodyDist;
+                found = true;
+            }
+        }
         return found;
+    }
+
+    void EnsureTitanBodyCache()
+    {
+        if (Time.time < nextTitanCacheRefreshTime && cachedTitanBodies.Count > 0)
+            return;
+
+        nextTitanCacheRefreshTime = Time.time + TitanCacheRefreshInterval;
+        cachedTitanBodies.Clear();
+
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = 0; i < titans.Count; i++)
+        {
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy)
+                continue;
+
+            Animator anim = titan.GetComponentInChildren<Animator>();
+            Transform[] allBones = (anim != null && anim.isHuman)
+                ? System.Array.Empty<Transform>()
+                : titan.GetComponentsInChildren<Transform>(false);
+
+            Transform hips = FindTitanBone(anim, allBones, HumanBodyBones.Hips, "mixamorig:Hips");
+            Transform head = FindTitanBone(anim, allBones, HumanBodyBones.Head, "mixamorig:Head");
+            if (hips == null && head == null)
+                continue;
+
+            Transform chest = FindTitanBone(anim, allBones, HumanBodyBones.Chest, "mixamorig:Spine1");
+            Transform upperChest = FindTitanBone(anim, allBones, HumanBodyBones.UpperChest, "mixamorig:Spine2");
+            Transform neck = FindTitanBone(anim, allBones, HumanBodyBones.Neck, "mixamorig:Neck");
+            Transform headTop = null;
+            if (head != null && head.childCount > 0)
+            {
+                for (int c = 0; c < head.childCount; c++)
+                {
+                    Transform child = head.GetChild(c);
+                    if (child == null) continue;
+                    if (child.name.Contains("HeadTop") || child.name.Contains("headTop"))
+                    {
+                        headTop = child;
+                        break;
+                    }
+                }
+                if (headTop == null)
+                    headTop = head.GetChild(0);
+            }
+
+            float refScale = (hips != null && head != null)
+                ? Mathf.Max(0.2f, Vector3.Distance(hips.position, head.position))
+                : 1f;
+
+            cachedTitanBodies.Add(new TitanBodyCache
+            {
+                titan = titan,
+                animator = anim,
+                hips = hips,
+                spine = FindTitanBone(anim, allBones, HumanBodyBones.Spine, "mixamorig:Spine"),
+                torsoTop = upperChest != null ? upperChest : (chest != null ? chest : neck),
+                neck = neck,
+                head = head,
+                headTop = headTop,
+                lUpperArm = FindTitanBone(anim, allBones, HumanBodyBones.LeftUpperArm, "mixamorig:LeftArm"),
+                lLowerArm = FindTitanBone(anim, allBones, HumanBodyBones.LeftLowerArm, "mixamorig:LeftForeArm"),
+                lHand = FindTitanBone(anim, allBones, HumanBodyBones.LeftHand, "mixamorig:LeftHand"),
+                rUpperArm = FindTitanBone(anim, allBones, HumanBodyBones.RightUpperArm, "mixamorig:RightArm"),
+                rLowerArm = FindTitanBone(anim, allBones, HumanBodyBones.RightLowerArm, "mixamorig:RightForeArm"),
+                rHand = FindTitanBone(anim, allBones, HumanBodyBones.RightHand, "mixamorig:RightHand"),
+                lUpperLeg = FindTitanBone(anim, allBones, HumanBodyBones.LeftUpperLeg, "mixamorig:LeftUpLeg"),
+                lLowerLeg = FindTitanBone(anim, allBones, HumanBodyBones.LeftLowerLeg, "mixamorig:LeftLeg"),
+                lFoot = FindTitanBone(anim, allBones, HumanBodyBones.LeftFoot, "mixamorig:LeftFoot"),
+                rUpperLeg = FindTitanBone(anim, allBones, HumanBodyBones.RightUpperLeg, "mixamorig:RightUpLeg"),
+                rLowerLeg = FindTitanBone(anim, allBones, HumanBodyBones.RightLowerLeg, "mixamorig:RightLeg"),
+                rFoot = FindTitanBone(anim, allBones, HumanBodyBones.RightFoot, "mixamorig:RightFoot"),
+                refScale = refScale
+            });
+        }
     }
 
     static readonly float[] FallbackRings = { 0.06f, 0.12f, 0.20f, 0.30f, 0.42f, 0.55f };
@@ -1263,24 +1531,19 @@ public class TitanODMController : MonoBehaviour
         float radiusSqr = autoNapeLockViewportRadius * autoNapeLockViewportRadius;
         float bestScore = float.MaxValue;
 
-        TitanHealth[] titans = FindObjectsByType<TitanHealth>();
-        for (int i = 0; i < titans.Length; i++)
+        EnsureTitanBodyCache();
+        for (int i = 0; i < cachedTitanBodies.Count; i++)
         {
-            TitanHealth titan = titans[i];
-            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy) continue;
+            TitanBodyCache cache = cachedTitanBodies[i];
+            if (cache == null || cache.titan == null || cache.titan.IsDead || !cache.titan.gameObject.activeInHierarchy) continue;
+            TitanHealth titan = cache.titan;
 
             Vector3 napePos = titan.NapeWorldPosition;
             float distToNape = Vector3.Distance(ray.origin, napePos);
             if (distToNape > maxRange || distToNape < 0.5f) continue;
 
-            Animator anim = titan.GetComponentInChildren<Animator>();
-            Transform headBone = null;
-            Transform neckBone = null;
-            if (anim != null && anim.isHuman && anim.avatar != null && anim.avatar.isValid)
-            {
-                headBone = anim.GetBoneTransform(HumanBodyBones.Head);
-                neckBone = anim.GetBoneTransform(HumanBodyBones.Neck);
-            }
+            Transform headBone = cache.head;
+            Transform neckBone = cache.neck;
 
             Vector3 headPos = headBone != null ? headBone.position : (napePos + titan.NapeHeadwardDirection * 0.45f);
 
@@ -1341,70 +1604,81 @@ public class TitanODMController : MonoBehaviour
         return null;
     }
 
-    bool TryIntersectTitanBody(Ray ray, TitanHealth titan, float maxRange,
+    static bool RayIntersectsBroadSphere(Ray ray, Vector3 center, float radius, float maxRange)
+    {
+        Vector3 oc = ray.origin - center;
+        float b = Vector3.Dot(oc, ray.direction);
+        float c = Vector3.Dot(oc, oc) - radius * radius;
+        if (c > 0f && b > 0f) return false;
+        float disc = b * b - c;
+        if (disc < 0f) return false;
+        float tNear = Mathf.Max(0f, -b - Mathf.Sqrt(disc));
+        return tNear <= maxRange;
+    }
+
+    bool TryIntersectTitanBody(Ray ray, TitanBodyCache cache, float maxRange,
         out Transform bestBone, out Vector3 bestPoint, out float bestDist)
     {
         bestBone = null;
         bestPoint = Vector3.zero;
         bestDist = float.MaxValue;
-        Animator anim = titan.GetComponentInChildren<Animator>();
-        Transform[] allBones = (anim != null && anim.isHuman)
-            ? System.Array.Empty<Transform>()
-            : titan.GetComponentsInChildren<Transform>(false);
-
-        Transform hips = FindTitanBone(anim, allBones, HumanBodyBones.Hips, "mixamorig:Hips");
-        Transform spine = FindTitanBone(anim, allBones, HumanBodyBones.Spine, "mixamorig:Spine");
-        Transform chest = FindTitanBone(anim, allBones, HumanBodyBones.Chest, "mixamorig:Spine1");
-        Transform upperChest = FindTitanBone(anim, allBones, HumanBodyBones.UpperChest, "mixamorig:Spine2");
-        Transform neck = FindTitanBone(anim, allBones, HumanBodyBones.Neck, "mixamorig:Neck");
-        Transform head = FindTitanBone(anim, allBones, HumanBodyBones.Head, "mixamorig:Head");
-        Transform torsoTop = upperChest != null ? upperChest : (chest != null ? chest : neck);
-
-        Transform lUpperArm = FindTitanBone(anim, allBones, HumanBodyBones.LeftUpperArm, "mixamorig:LeftArm");
-        Transform lLowerArm = FindTitanBone(anim, allBones, HumanBodyBones.LeftLowerArm, "mixamorig:LeftForeArm");
-        Transform lHand = FindTitanBone(anim, allBones, HumanBodyBones.LeftHand, "mixamorig:LeftHand");
-        Transform rUpperArm = FindTitanBone(anim, allBones, HumanBodyBones.RightUpperArm, "mixamorig:RightArm");
-        Transform rLowerArm = FindTitanBone(anim, allBones, HumanBodyBones.RightLowerArm, "mixamorig:RightForeArm");
-        Transform rHand = FindTitanBone(anim, allBones, HumanBodyBones.RightHand, "mixamorig:RightHand");
-
-        Transform lUpperLeg = FindTitanBone(anim, allBones, HumanBodyBones.LeftUpperLeg, "mixamorig:LeftUpLeg");
-        Transform lLowerLeg = FindTitanBone(anim, allBones, HumanBodyBones.LeftLowerLeg, "mixamorig:LeftLeg");
-        Transform lFoot = FindTitanBone(anim, allBones, HumanBodyBones.LeftFoot, "mixamorig:LeftFoot");
-        Transform rUpperLeg = FindTitanBone(anim, allBones, HumanBodyBones.RightUpperLeg, "mixamorig:RightUpLeg");
-        Transform rLowerLeg = FindTitanBone(anim, allBones, HumanBodyBones.RightLowerLeg, "mixamorig:RightLeg");
-        Transform rFoot = FindTitanBone(anim, allBones, HumanBodyBones.RightFoot, "mixamorig:RightFoot");
-
-        if (hips == null && head == null)
+        if (cache == null || (cache.hips == null && cache.head == null))
             return false;
 
-        float refScale = 1f;
-        if (hips != null && head != null)
-            refScale = Mathf.Max(0.2f, Vector3.Distance(hips.position, head.position));
+        float refScale = cache.refScale;
+        Vector3 hipsPos = cache.hips != null ? cache.hips.position : cache.head.position;
+        Vector3 headPos = cache.head != null ? cache.head.position : hipsPos;
+
+        // Cheap broad-phase bounding sphere rejection before testing all 13 bone capsules/spheres.
+        Vector3 broadCenter = (hipsPos + headPos) * 0.5f;
+        float broadRadius = refScale * 1.45f;
+        if (!RayIntersectsBroadSphere(ray, broadCenter, broadRadius, maxRange))
+            return false;
 
         // Torso & head
-        TestBoneCapsule(ray, maxRange, hips, spine, refScale * 0.24f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, spine, torsoTop, refScale * 0.26f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, torsoTop, neck, refScale * 0.22f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, neck, head, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
-        if (head != null)
+        TestBoneCapsule(ray, maxRange, cache.hips, cache.spine, refScale * 0.24f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.spine, cache.torsoTop, refScale * 0.26f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.torsoTop, cache.neck, refScale * 0.22f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.neck, cache.head, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
+        if (cache.head != null)
         {
-            Vector3 headCenter = neck != null
-                ? Vector3.Lerp(head.position, head.position + (head.position - neck.position), 0.35f)
-                : head.position;
-            TestBoneSphere(ray, maxRange, head, headCenter, refScale * 0.20f, ref bestBone, ref bestPoint, ref bestDist);
+            Vector3 headAxis;
+            if (cache.headTop != null && (cache.headTop.position - headPos).sqrMagnitude > 0.0001f)
+            {
+                headAxis = cache.headTop.position - headPos;
+            }
+            else
+            {
+                Vector3 upDir = (cache.neck != null && (headPos - cache.neck.position).sqrMagnitude > 0.0001f)
+                    ? (headPos - cache.neck.position).normalized
+                    : cache.titan.transform.up;
+                headAxis = upDir * (refScale * 0.38f);
+            }
+
+            if (headAxis.magnitude < refScale * 0.30f)
+                headAxis = headAxis.normalized * (refScale * 0.38f);
+
+            Vector3 headTopPos = headPos + headAxis;
+
+            // Vertical cranial capsule from jaw/mouth hinge (Head bone) up to crown (HeadTop_End)
+            TestBoneCapsulePoints(ray, maxRange, cache.head, headPos, headTopPos, refScale * 0.20f, ref bestBone, ref bestPoint, ref bestDist);
+
+            // Forward upper-face sphere covering nose, eyes, brow, and forehead
+            Vector3 faceCenter = headPos + headAxis * 0.55f + cache.titan.transform.forward * (refScale * 0.10f);
+            TestBoneSphere(ray, maxRange, cache.head, faceCenter, refScale * 0.19f, ref bestBone, ref bestPoint, ref bestDist);
         }
 
         // Arms
-        TestBoneCapsule(ray, maxRange, lUpperArm, lLowerArm, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, lLowerArm, lHand, refScale * 0.09f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, rUpperArm, rLowerArm, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, rLowerArm, rHand, refScale * 0.09f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.lUpperArm, cache.lLowerArm, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.lLowerArm, cache.lHand, refScale * 0.09f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.rUpperArm, cache.rLowerArm, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.rLowerArm, cache.rHand, refScale * 0.09f, ref bestBone, ref bestPoint, ref bestDist);
 
         // Legs
-        TestBoneCapsule(ray, maxRange, lUpperLeg, lLowerLeg, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, lLowerLeg, lFoot, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, rUpperLeg, rLowerLeg, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
-        TestBoneCapsule(ray, maxRange, rLowerLeg, rFoot, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.lUpperLeg, cache.lLowerLeg, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.lLowerLeg, cache.lFoot, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.rUpperLeg, cache.rLowerLeg, refScale * 0.14f, ref bestBone, ref bestPoint, ref bestDist);
+        TestBoneCapsule(ray, maxRange, cache.rLowerLeg, cache.rFoot, refScale * 0.11f, ref bestBone, ref bestPoint, ref bestDist);
 
         return bestBone != null;
     }
@@ -1428,13 +1702,23 @@ public class TitanODMController : MonoBehaviour
         ref Transform bestBone, ref Vector3 bestPoint, ref float bestDist)
     {
         if (a == null || b == null) return;
-        Vector3 pa = a.position;
-        Vector3 pb = b.position;
+        TestBoneCapsulePoints(ray, maxRange, a, b, a.position, b.position, radius, ref bestBone, ref bestPoint, ref bestDist);
+    }
+
+    static void TestBoneCapsulePoints(Ray ray, float maxRange, Transform bone, Vector3 pa, Vector3 pb, float radius,
+        ref Transform bestBone, ref Vector3 bestPoint, ref float bestDist)
+    {
+        TestBoneCapsulePoints(ray, maxRange, bone, bone, pa, pb, radius, ref bestBone, ref bestPoint, ref bestDist);
+    }
+
+    static void TestBoneCapsulePoints(Ray ray, float maxRange, Transform boneA, Transform boneB, Vector3 pa, Vector3 pb, float radius,
+        ref Transform bestBone, ref Vector3 bestPoint, ref float bestDist)
+    {
         Vector3 ab = pb - pa;
         float abLenSq = ab.sqrMagnitude;
         if (abLenSq < 0.0001f)
         {
-            TestBoneSphere(ray, maxRange, a, pa, radius, ref bestBone, ref bestPoint, ref bestDist);
+            TestBoneSphere(ray, maxRange, boneA, pa, radius, ref bestBone, ref bestPoint, ref bestDist);
             return;
         }
 
@@ -1471,9 +1755,17 @@ public class TitanODMController : MonoBehaviour
         if (hitT > maxRange || hitT >= bestDist) return;
 
         bestDist = hitT;
-        bestBone = sSeg > 0.5f ? b : a;
+        bestBone = sSeg > 0.5f ? boneB : boneA;
         bestPoint = ray.origin + ray.direction * hitT;
     }
+
+    float nextFallbackPreviewTime;
+    bool cachedLeftFallbackHit;
+    Vector3 cachedLeftFallbackPoint;
+    float cachedLeftFallbackDist;
+    bool cachedRightFallbackHit;
+    Vector3 cachedRightFallbackPoint;
+    float cachedRightFallbackDist;
 
     void UpdateHookAvailability()
     {
@@ -1484,10 +1776,62 @@ public class TitanODMController : MonoBehaviour
         previewHookIsAutoNape = false;
         previewHookTitan = null;
         rightHookTargetDistance = 0f;
-        if (CurrentGas <= 0f) return;
+        if (CurrentGas <= 0f || playerCamera == null) return;
 
-        bool leftHit = TryFindHookTarget(true, out _, out Vector3 leftPoint, out _, out bool leftAuto, out TitanHealth leftTitan, out bool leftFallback);
-        bool rightHit = TryFindHookTarget(false, out _, out Vector3 rightPoint, out float rightDistance, out bool rightAuto, out TitanHealth rightTitan, out bool rightFallback);
+        // Compute the shared center crosshair target ONCE per frame (instead of twice for left and right).
+        Ray centerRay = GetCenterCrosshairRay(out Vector2 viewportCenter);
+        float maxRange = EffectiveHookRange;
+
+        bool leftHit = false;
+        bool rightHit = false;
+        bool leftAuto = false;
+        bool rightAuto = false;
+        bool leftFallback = false;
+        bool rightFallback = false;
+        Vector3 leftPoint = Vector3.zero;
+        Vector3 rightPoint = Vector3.zero;
+        float rightDistance = 0f;
+        TitanHealth leftTitan = null;
+        TitanHealth rightTitan = null;
+
+        if (TryFindAutoNapeTarget(centerRay, viewportCenter, maxRange, out _, out Vector3 autoPoint, out float autoDist, out TitanHealth autoTitan))
+        {
+            leftHit = rightHit = true;
+            leftAuto = rightAuto = true;
+            leftPoint = rightPoint = autoPoint;
+            rightDistance = autoDist;
+            leftTitan = rightTitan = autoTitan;
+        }
+        else if (RaycastHookSurface(centerRay, maxRange, out _, out Vector3 centerPoint, out float centerDist))
+        {
+            leftHit = rightHit = true;
+            leftPoint = rightPoint = centerPoint;
+            rightDistance = centerDist;
+        }
+        else
+        {
+            // Throttle only the expensive 96-ray fallback ring preview scan (~30 Hz).
+            // FireHook() still executes an immediate live check on button press.
+            if (Time.unscaledTime >= nextFallbackPreviewTime)
+            {
+                nextFallbackPreviewTime = Time.unscaledTime + 0.033f;
+                cachedLeftFallbackHit = TryFindNearestHookableFallback(true, maxRange, null, out _, out cachedLeftFallbackPoint, out cachedLeftFallbackDist);
+                cachedRightFallbackHit = TryFindNearestHookableFallback(false, maxRange, null, out _, out cachedRightFallbackPoint, out cachedRightFallbackDist);
+            }
+            if (cachedLeftFallbackHit)
+            {
+                leftHit = true;
+                leftFallback = true;
+                leftPoint = cachedLeftFallbackPoint;
+            }
+            if (cachedRightFallbackHit)
+            {
+                rightHit = true;
+                rightFallback = true;
+                rightPoint = cachedRightFallbackPoint;
+                rightDistance = cachedRightFallbackDist;
+            }
+        }
 
         leftHookAvailable = leftHit && !leftHookActive && Time.time >= leftHookNextFireTime;
         rightHookAvailable = rightHit && !rightHookActive && Time.time >= rightHookNextFireTime;
@@ -1597,8 +1941,122 @@ public class TitanODMController : MonoBehaviour
         }
     }
 
+    static readonly System.Collections.Generic.List<TitanODMController> activeControllers =
+        new System.Collections.Generic.List<TitanODMController>();
+
+    void OnEnable()
+    {
+        if (!activeControllers.Contains(this))
+            activeControllers.Add(this);
+    }
+
+    public static void RefreshHooksForTitan(Transform titanRoot)
+    {
+        if (titanRoot == null) return;
+        for (int i = 0; i < activeControllers.Count; i++)
+        {
+            TitanODMController ctrl = activeControllers[i];
+            if (ctrl == null) continue;
+            bool leftOnTitan = ctrl.leftHookActive && ctrl.leftHookTarget != null &&
+                (ctrl.leftHookTarget == titanRoot || ctrl.leftHookTarget.IsChildOf(titanRoot));
+            bool rightOnTitan = ctrl.rightHookActive && ctrl.rightHookTarget != null &&
+                (ctrl.rightHookTarget == titanRoot || ctrl.rightHookTarget.IsChildOf(titanRoot));
+            if (leftOnTitan || rightOnTitan)
+                ctrl.UpdateCables();
+        }
+    }
+
+    public static void ReleaseAllHooksOnTarget(Transform target)
+    {
+        if (target == null) return;
+        for (int i = 0; i < activeControllers.Count; i++)
+        {
+            TitanODMController ctrl = activeControllers[i];
+            if (ctrl != null)
+                ctrl.ReleaseHooksOnTarget(target);
+        }
+    }
+
+    private readonly List<Collider> ghostIgnoredColliders = new List<Collider>(16);
+
+    Vector3 ResolveBoostTitanCollision(Vector3 movement, out bool hitTitan)
+    {
+        hitTitan = false;
+        if (AOTSkillSystem.HasGhost)
+        {
+            EnableGhostTitanPassThrough();
+            return movement;
+        }
+
+        float moveDist = movement.magnitude;
+        if (moveDist <= 0.001f || characterController == null) return movement;
+
+        Vector3 castDir = movement / moveDist;
+        Vector3 castOrigin = transform.TransformPoint(characterController.center);
+        float castRadius = Mathf.Max(0.15f, characterController.radius * Mathf.Max(Mathf.Abs(transform.lossyScale.x), Mathf.Abs(transform.lossyScale.z)));
+        float halfHeight = Mathf.Max(0f, characterController.height * Mathf.Abs(transform.lossyScale.y) * 0.5f - castRadius);
+        Vector3 p1 = castOrigin + Vector3.up * halfHeight;
+        Vector3 p2 = castOrigin - Vector3.up * halfHeight;
+        RaycastHit[] hits = Physics.CapsuleCastAll(p1, p2, castRadius, castDir, moveDist, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        float closestTitanDist = float.MaxValue;
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Collider col = hits[i].collider;
+            if (col == null || col.transform == transform || col.transform.IsChildOf(transform)) continue;
+            TitanHealth titan = col.GetComponentInParent<TitanHealth>();
+            if (titan == null || titan.IsDead) continue;
+            if (hits[i].distance < closestTitanDist)
+            {
+                closestTitanDist = hits[i].distance;
+                hitTitan = true;
+            }
+        }
+        if (hitTitan)
+        {
+            float allowed = Mathf.Max(0f, closestTitanDist - 0.05f);
+            return castDir * allowed;
+        }
+        return movement;
+    }
+
+    void EnableGhostTitanPassThrough()
+    {
+        if (characterController == null || ghostIgnoredColliders.Count > 0) return;
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = 0; i < titans.Count; i++)
+        {
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead) continue;
+            Collider[] cols = titan.GetComponents<Collider>();
+            for (int c = 0; c < cols.Length; c++)
+            {
+                Collider col = cols[c];
+                if (col == null || !col.enabled) continue;
+                Physics.IgnoreCollision(characterController, col, true);
+                ghostIgnoredColliders.Add(col);
+            }
+        }
+    }
+
+    void RestoreGhostTitanCollisions()
+    {
+        if (ghostIgnoredColliders.Count == 0) return;
+        if (characterController != null)
+        {
+            for (int i = 0; i < ghostIgnoredColliders.Count; i++)
+            {
+                Collider col = ghostIgnoredColliders[i];
+                if (col != null)
+                    Physics.IgnoreCollision(characterController, col, false);
+            }
+        }
+        ghostIgnoredColliders.Clear();
+    }
+
     void OnDisable()
     {
+        RestoreGhostTitanCollisions();
+        activeControllers.Remove(this);
         gasFlowRequested = false;
         gasFlowVolume = 0f;
         if (gasFlowAudioSource != null)
@@ -1659,6 +2117,16 @@ public class TitanODMController : MonoBehaviour
     {
         float t = Mathf.Clamp01(progress);
         return height * 4f * t * (1f - t);
+    }
+
+    float BackJumpArc(float progress, float height)
+    {
+        float t = Mathf.Clamp01(progress);
+        // Smooth upward boost that peaks high and retains ~68% net altitude gain at the end,
+        // so chaining double-S boosts after starting to descend actually climbs higher.
+        float arch = height * 4f * t * (1f - t) * 0.42f;
+        float lift = height * (1f - (1f - t) * (1f - t)) * 0.68f;
+        return arch + lift;
     }
 
 

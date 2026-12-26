@@ -1,13 +1,27 @@
 using UnityEngine;
 
+[DefaultExecutionOrder(30)]
 [RequireComponent(typeof(CharacterController))]
 public class TitanPlayerController : MonoBehaviour
 {
+    public static readonly System.Collections.Generic.List<TitanPlayerController> ActivePlayers = new System.Collections.Generic.List<TitanPlayerController>();
+
     [Header("References")]
     public Transform cameraPivot;
     public Animator animator;
     public TitanODMController odmController;
     public TitanCombat titanCombat;
+
+    void OnEnable()
+    {
+        if (!ActivePlayers.Contains(this))
+            ActivePlayers.Add(this);
+    }
+
+    void OnDisable()
+    {
+        ActivePlayers.Remove(this);
+    }
 
     [Header("Movement")]
     public float moveSpeed = 7f;
@@ -43,6 +57,17 @@ public class TitanPlayerController : MonoBehaviour
     [Min(0f)] public float flightForwardLeanDegrees = 8f;
     [Min(0.01f)] public float flightCameraTransition = 0.22f;
     [Range(0f, 1.2f)] public float flightCameraSideOffset = 0.85f;
+
+    [Header("Controlled Fall & Freefall")]
+    [Min(4f)] public float controlledFallMaxSpeed = 16.5f;
+    [Min(2f)] public float freefallEnterHeight = 6.5f;
+    [Min(1f)] public float freefallExitHeight = 4.0f;
+    public float freefallEnterSpeed = -2.2f;
+    [Range(0f, 95f)] public float freefallPitchDegrees = 50f;
+
+    public float CurrentVerticalVelocity => verticalVelocity;
+    public void SetVerticalVelocity(float value) { verticalVelocity = value; }
+    public bool IsFreefallingVisual => freefallPoseWeight > 0.25f;
 
     private const float CameraZoomSpeed = 4.2f;
     private const float CameraMinDistance = 3.3f;
@@ -130,6 +155,7 @@ public class TitanPlayerController : MonoBehaviour
     private float sideFlipTimer;
     private float downedPoseBlend;
     private float revivePoseBlend;
+    private float hookFacingYawOffset;
     private bool isGroundSliding;
     private bool networkGroundSliding;
     private float slideVisualLiftBlend;
@@ -246,6 +272,37 @@ public class TitanPlayerController : MonoBehaviour
     private float flightPoseWeight;
     private float flightLateral;
     private float flightLateralVelocity;
+    private float freefallPoseWeight;
+    private bool networkFreefallPose;
+    private readonly int[] freefallMuscleIndices = new int[15];
+    private static readonly string[] FreefallMuscleNames =
+    {
+        "Spine Front-Back",
+        "Chest Front-Back",
+        "UpperChest Front-Back",
+        "Left Arm Down-Up",
+        "Right Arm Down-Up",
+        "Left Arm Front-Back",
+        "Right Arm Front-Back",
+        "Left Forearm Stretch",
+        "Right Forearm Stretch",
+        "Left Upper Leg In-Out",
+        "Right Upper Leg In-Out",
+        "Left Upper Leg Front-Back",
+        "Right Upper Leg Front-Back",
+        "Left Lower Leg Stretch",
+        "Right Lower Leg Stretch"
+    };
+    private static readonly float[] FreefallMuscleTargets =
+    {
+         0.04f,  0.03f,  0.02f, // Straight, flat horizontal torso line
+        -0.36f, -0.36f,         // Arms angled closer along the torso sides (sleek swept-back arrow)
+        -0.68f, -0.68f,         // Arms swept firmly back behind the shoulders
+         0.45f,  0.45f,         // Elbows extended straighter back
+         0.38f,  0.38f,         // Legs parted into a clean V
+         0.08f,  0.08f,         // Legs aligned straight behind the horizontal body
+         0.55f,  0.55f          // Knees extended straighter back
+    };
     private Vector3 cameraPivotBaseLocalPosition;
     private float cameraLensBaseSideOffset;
     private bool hasCameraPivotBaseLocalPosition;
@@ -354,9 +411,14 @@ public class TitanPlayerController : MonoBehaviour
             return;
 
         if (controller.isGrounded && verticalVelocity < 0f)
-            verticalVelocity = -2f;
+            verticalVelocity = -4.5f;
         else
+        {
             verticalVelocity += gravity * Time.deltaTime;
+            // Controlled air-drag fall cap so high drops remain smooth without freezing gravity.
+            if (verticalVelocity < -controlledFallMaxSpeed)
+                verticalVelocity = Mathf.MoveTowards(verticalVelocity, -controlledFallMaxSpeed, 18f * Time.deltaTime);
+        }
 
         controller.Move(Vector3.up * (verticalVelocity * Time.deltaTime));
     }
@@ -448,6 +510,18 @@ public class TitanPlayerController : MonoBehaviour
                 if (availableMuscles[muscle] != FlightMuscleNames[i])
                     continue;
                 flightMuscleIndices[i] = muscle;
+                break;
+            }
+        }
+
+        for (int i = 0; i < freefallMuscleIndices.Length; i++)
+        {
+            freefallMuscleIndices[i] = -1;
+            for (int muscle = 0; muscle < availableMuscles.Length; muscle++)
+            {
+                if (availableMuscles[muscle] != FreefallMuscleNames[i])
+                    continue;
+                freefallMuscleIndices[i] = muscle;
                 break;
             }
         }
@@ -547,9 +621,17 @@ public class TitanPlayerController : MonoBehaviour
         bool wantsFlightPose = !IsGroundSliding && (networkRemoteVisualOnly
             ? networkFlightPose
             : odmController != null && odmController.IsFlightPoseActive);
-        float blendDuration = IsGroundSliding ? 0.03f : Mathf.Max(0.35f, flightPoseTransitionDuration);
+
+        bool wantsFreefall = ComputeWantsFreefall(wantsFlightPose);
+        float ffTransitionDur = wantsFreefall ? 0.25f : 0.20f;
+        freefallPoseWeight = Mathf.MoveTowards(freefallPoseWeight, wantsFreefall ? 1f : 0f, Time.deltaTime / ffTransitionDur);
+
+        bool effectiveIsFlying = wantsFlightPose || wantsFreefall;
+        bool isBoostingSpin = (odmController != null && odmController.IsDoubleTapBoosting) || spinTimer > 0f;
+        float blendDuration = IsGroundSliding ? 0.03f
+            : (isBoostingSpin && effectiveIsFlying ? 0.08f : Mathf.Max(0.35f, flightPoseTransitionDuration));
         flightPoseWeight = Mathf.MoveTowards(flightPoseWeight,
-            wantsFlightPose ? 1f : 0f, Time.deltaTime / blendDuration);
+            effectiveIsFlying ? 1f : 0f, Time.deltaTime / blendDuration);
 
         float lateralTarget = wantsFlightPose
             ? (networkRemoteVisualOnly ? networkFlightLateral : odmController.FlightLateralInput)
@@ -560,7 +642,7 @@ public class TitanPlayerController : MonoBehaviour
         if (animator != null && animator.runtimeAnimatorController != null)
         {
             if (hasIsFlyingParam)
-                animator.SetBool(IsFlyingHash, wantsFlightPose);
+                animator.SetBool(IsFlyingHash, effectiveIsFlying);
             if (hasFlightLateralParam)
                 animator.SetFloat(FlightLateralHash, flightLateral);
             if (hasIsSlidingParam)
@@ -682,12 +764,13 @@ public class TitanPlayerController : MonoBehaviour
     }
 
     /// <summary>Leaves LateUpdate flight posing active while remote input/movement stays disabled.</summary>
-    public void SetNetworkRemoteVisualOnly(bool enabled, bool flying, float lateral)
+    public void SetNetworkRemoteVisualOnly(bool enabled, bool flying, float lateral, bool freefall = false)
     {
         bool wasRemoteVisualOnly = networkRemoteVisualOnly;
         networkRemoteVisualOnly = enabled;
         networkFlightPose = flying;
         networkFlightLateral = Mathf.Clamp(lateral, -1f, 1f);
+        networkFreefallPose = freefall;
         // This method is refreshed every frame by AOTNetworkPlayer. Reset the
         // locomotion parameter only on entry, otherwise it overwrites the
         // replicated Speed value before the Animator can enter Walking.
@@ -698,6 +781,45 @@ public class TitanPlayerController : MonoBehaviour
     public void SetNetworkGroundSliding(bool sliding)
     {
         networkGroundSliding = sliding;
+    }
+
+    bool ComputeWantsFreefall(bool wantsFlightPose)
+    {
+        if (isDead || isDowned || isReviving || IsGroundSliding)
+            return false;
+
+        if (networkRemoteVisualOnly)
+            return networkFreefallPose;
+
+        if (controller == null || !controller.enabled || IsGroundedForJump())
+            return false;
+
+        // Only block freefall while actively grappling or boosting — NOT while gliding
+        // after releasing a hook high in the air (odmVelocity > 6 m/s keeps wantsFlightPose true).
+        if (odmController != null && (odmController.IsGrappling || odmController.IsDoubleTapBoosting))
+            return false;
+
+        float clearance = GetGroundClearance(freefallEnterHeight + 6f);
+        float heightThreshold = freefallPoseWeight > 0.25f ? freefallExitHeight : freefallEnterHeight;
+        return clearance >= heightThreshold && verticalVelocity <= freefallEnterSpeed;
+    }
+
+    float GetGroundClearance(float maxCheckDistance)
+    {
+        if (controller == null) return 0f;
+        Vector3 feet = transform.TransformPoint(controller.center - Vector3.up * (controller.height * 0.5f) + Vector3.up * 0.1f);
+        int count = Physics.RaycastNonAlloc(feet, Vector3.down, groundProbeHits, maxCheckDistance,
+            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+        float nearest = maxCheckDistance;
+        for (int i = 0; i < count; i++)
+        {
+            RaycastHit hit = groundProbeHits[i];
+            if (hit.collider == null || hit.normal.y < 0.35f) continue;
+            Transform ht = hit.collider.transform;
+            if (ht == transform || ht.IsChildOf(transform)) continue;
+            if (hit.distance < nearest) nearest = hit.distance;
+        }
+        return nearest;
     }
 
     void ApplyForwardFlightLean(float blend)
@@ -846,7 +968,7 @@ public class TitanPlayerController : MonoBehaviour
         transform.Rotate(Vector3.up * mouseX);
         cameraPitch -= mouseY;
 
-        cameraPitch = Mathf.Clamp(cameraPitch, -50f, 85f);
+        cameraPitch = Mathf.Clamp(cameraPitch, -85f, 85f);
         bool flightActive = odmController != null && odmController.IsFlightPoseActive;
         float lateralInput = flightActive
             ? Mathf.Clamp(odmController.FlightLateralInput, -1f, 1f)
@@ -980,7 +1102,7 @@ public class TitanPlayerController : MonoBehaviour
 
         bool grounded = IsGroundedForJump();
         if (grounded && verticalVelocity < 0f)
-            verticalVelocity = -2f;
+            verticalVelocity = -4.5f;
 
         bool odmMovementActive = odmController != null &&
             (odmController.IsGrappling || odmController.IsBoosting || odmController.IsFlightPoseActive);
@@ -992,6 +1114,8 @@ public class TitanPlayerController : MonoBehaviour
         }
 
         verticalVelocity += gravity * Time.deltaTime;
+        if (!grounded && verticalVelocity < -controlledFallMaxSpeed && !odmMovementActive)
+            verticalVelocity = Mathf.MoveTowards(verticalVelocity, -controlledFallMaxSpeed, 18f * Time.deltaTime);
         if (animator != null && !isAttacking)
         {
             bool suppressGroundLocomotion = !grounded || isGroundSliding ||
@@ -1037,6 +1161,8 @@ public class TitanPlayerController : MonoBehaviour
 
     bool IsInRunningSlideVisualState()
     {
+        if ((odmController != null && odmController.IsDoubleTapBoosting) || spinTimer > 0f)
+            return false;
         if (IsGroundSliding)
             return true;
         if (animator == null || animator.runtimeAnimatorController == null)
@@ -1075,10 +1201,10 @@ public class TitanPlayerController : MonoBehaviour
             Vector3.up * (controller.height * 0.5f) + Vector3.up * 0.075f);
         Vector3 rightOffset = transform.right * radius;
         Vector3 forwardOffset = transform.forward * radius;
-        return HasGroundBelow(feet + rightOffset, 0.18f) ||
-               HasGroundBelow(feet - rightOffset, 0.18f) ||
-               HasGroundBelow(feet + forwardOffset, 0.18f) ||
-               HasGroundBelow(feet - forwardOffset, 0.18f);
+        return HasGroundBelow(feet + rightOffset, 0.55f) ||
+               HasGroundBelow(feet - rightOffset, 0.55f) ||
+               HasGroundBelow(feet + forwardOffset, 0.55f) ||
+               HasGroundBelow(feet - forwardOffset, 0.55f);
     }
 
     bool HasGroundBelow(Vector3 origin, float distance)
@@ -2026,6 +2152,24 @@ public class TitanPlayerController : MonoBehaviour
         spinDuration = Mathf.Max(0.2f, duration);
         spinTimer = spinDuration;
         hasSpinPivot = false;
+        flightPoseWeight = 1f;
+        freefallPoseWeight = 0f;
+
+        // Force every boost spin to enter the exact same ODMFlight pose quickly so
+        // boosts started from Jumping, RunningSlide, Idle, or Run match the airborne look.
+        // Force every boost spin straight into ODMFlight immediately (no blend from Jumping)
+        // and evaluate it right away so LateUpdate reads clean ODMFlight bones for the spin pivot.
+        if (animator != null && animator.runtimeAnimatorController != null && !isAttacking)
+        {
+            AnimatorStateInfo curr = animator.GetCurrentAnimatorStateInfo(0);
+            bool alreadyInFlight = curr.IsName("ODMFlight") &&
+                (!animator.IsInTransition(0) || animator.GetNextAnimatorStateInfo(0).IsName("ODMFlight"));
+            if (!alreadyInFlight)
+            {
+                animator.Play(ODMFlightHash, 0, 0f);
+                animator.Update(0f);
+            }
+        }
     }
 
     public void CancelSideBoostSpin()
@@ -2093,6 +2237,13 @@ public class TitanPlayerController : MonoBehaviour
                                    Quaternion.AngleAxis(flightRoll, Vector3.forward) *
                                    Quaternion.AngleAxis(flightPitch, Vector3.right);
             centerRot = flightRot * centerRot;
+            applyCenterPivot = true;
+        }
+        else if (freefallPoseWeight > 0.001f && !isDowned && !isReviving && !isDead)
+        {
+            float ffBlend = freefallPoseWeight * freefallPoseWeight * (3f - 2f * freefallPoseWeight);
+            float ffPitch = freefallPitchDegrees * ffBlend;
+            centerRot = Quaternion.AngleAxis(ffPitch, Vector3.right) * centerRot;
             applyCenterPivot = true;
         }
 
@@ -2169,6 +2320,25 @@ public class TitanPlayerController : MonoBehaviour
             float easedRevive = revivePoseBlend * revivePoseBlend * (3f - 2f * revivePoseBlend);
             rotationOffset = Quaternion.AngleAxis(24f * easedRevive, Vector3.right) * rotationOffset;
             positionOffset += Vector3.down * (0.28f * easedRevive);
+        }
+
+        float targetHookYaw = 0f;
+        if (odmController != null && odmController.IsGrappling && !isDowned && !isReviving && !isDead &&
+            odmController.TryGetActiveHookFocusPoint(out Vector3 hookFocusPoint))
+        {
+            Vector3 flatToHook = hookFocusPoint - transform.position;
+            flatToHook.y = 0f;
+            Vector3 flatForward = transform.forward;
+            flatForward.y = 0f;
+            if (flatToHook.sqrMagnitude > 0.1225f && flatForward.sqrMagnitude > 0.0001f)
+                targetHookYaw = Vector3.SignedAngle(flatForward, flatToHook, Vector3.up);
+        }
+        float yawSpeed = Mathf.Abs(targetHookYaw) > 0.1f ? 420f : 360f;
+        hookFacingYawOffset = Mathf.MoveTowardsAngle(hookFacingYawOffset, targetHookYaw, dt * yawSpeed);
+        if (Mathf.Abs(hookFacingYawOffset) > 0.05f)
+        {
+            Quaternion hookYawRot = Quaternion.AngleAxis(hookFacingYawOffset, Vector3.up);
+            rotationOffset = Quaternion.Inverse(visualBaseLocalRotation) * hookYawRot * visualBaseLocalRotation * rotationOffset;
         }
 
         visual.localRotation = visualBaseLocalRotation * rotationOffset;

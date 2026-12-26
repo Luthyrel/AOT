@@ -38,6 +38,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     readonly NetworkVariable<float> animatorHorizontal = new();
     readonly NetworkVariable<float> animatorVertical = new();
     readonly NetworkVariable<bool> flightPose = new();
+    readonly NetworkVariable<bool> freefallPose = new();
     readonly NetworkVariable<float> flightLateral = new();
     readonly NetworkVariable<bool> groundSliding = new();
     readonly NetworkVariable<int> sideBoostSpinCounter = new();
@@ -300,7 +301,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         }
         if (controller != null)
         {
-            controller.SetNetworkRemoteVisualOnly(true, flightPose.Value, flightLateral.Value);
+            controller.SetNetworkRemoteVisualOnly(true, flightPose.Value, flightLateral.Value, freefallPose.Value);
             controller.SetNetworkGroundSliding(groundSliding.Value);
             controller.SetNetworkManualReloadState(manualReloading.Value, manualReloadProgress.Value);
             controller.SetNetworkAttackState(attackActive.Value, attackCharging.Value, attackProgress.Value);
@@ -342,6 +343,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
                 vertical = animator.GetFloat("Vertical");
         }
         bool flying = odm != null && odm.IsFlightPoseActive;
+        bool freefalling = controller != null && controller.IsFreefallingVisual;
         bool sliding = controller != null && controller.IsGroundSliding;
         float lateral = odm != null ? odm.FlightLateralInput : 0f;
         int spinCount = odm != null ? odm.SideBoostSpinCounter : 0;
@@ -362,6 +364,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             animatorHorizontal.Value = Mathf.Clamp(horizontal, -1f, 1f);
             animatorVertical.Value = Mathf.Clamp(vertical, -1f, 1f);
             flightPose.Value = flying;
+            freefallPose.Value = freefalling;
             groundSliding.Value = sliding;
             flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
             sideBoostSpinCounter.Value = spinCount;
@@ -378,7 +381,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         }
         else
         {
-            SendVisualStateServerRpc(state, speed, horizontal, vertical, flying, sliding, lateral,
+            SendVisualStateServerRpc(state, speed, horizontal, vertical, flying, freefalling, sliding, lateral,
                 spinCount, spinDir, hasLeft, leftEnd, hasRight, rightEnd, reloading, reloadProgress,
                 attacking, charging, atkProgress);
         }
@@ -416,7 +419,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
 
     [ServerRpc]
     void SendVisualStateServerRpc(int state, float speed, float horizontal, float vertical,
-        bool flying, bool sliding, float lateral, int spinCount, int spinDir,
+        bool flying, bool freefalling, bool sliding, float lateral, int spinCount, int spinDir,
         bool hasLeft, Vector3 leftEnd, bool hasRight, Vector3 rightEnd,
         bool reloading, float reloadProgress,
         bool attacking, bool charging, float atkProgress)
@@ -426,6 +429,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         animatorHorizontal.Value = Mathf.Clamp(horizontal, -1f, 1f);
         animatorVertical.Value = Mathf.Clamp(vertical, -1f, 1f);
         flightPose.Value = flying;
+        freefallPose.Value = freefalling;
         groundSliding.Value = sliding;
         flightLateral.Value = Mathf.Clamp(lateral, -1f, 1f);
         sideBoostSpinCounter.Value = spinCount;
@@ -730,13 +734,16 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
 
         float rangeSqr = AOTSkillSystem.WeakPointSenseRange * AOTSkillSystem.WeakPointSenseRange;
         Vector3 origin = transform.position;
-        AOTNetworkTitan[] titans = FindObjectsByType<AOTNetworkTitan>();
-        for (int i = 0; i < titans.Length; i++)
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = 0; i < titans.Count; i++)
         {
-            AOTNetworkTitan netTitan = titans[i];
-            if (netTitan == null || !netTitan.IsSpawned || netTitan.titanHealth == null || netTitan.titanHealth.IsDead)
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead || !titan.gameObject.activeInHierarchy)
                 continue;
-            if ((netTitan.transform.position - origin).sqrMagnitude <= rangeSqr)
+            if ((titan.transform.position - origin).sqrMagnitude > rangeSqr)
+                continue;
+            AOTNetworkTitan netTitan = titan.GetComponent<AOTNetworkTitan>();
+            if (netTitan != null && netTitan.IsSpawned)
                 netTitan.ApplyWeakPointMarkOnServer(AOTSkillSystem.WeakPointSenseDuration);
         }
     }
