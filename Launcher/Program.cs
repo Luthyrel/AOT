@@ -25,6 +25,8 @@ internal sealed class LauncherForm : Form
     private readonly TextBox pathBox = new();
     private readonly Label status = new();
     private readonly Label version = new();
+    private readonly Label notesTitle = new();
+    private readonly TextBox notesBox = new();
     private readonly ProgressBar progress = new();
     private readonly Button installButton = new();
     private readonly Button playButton = new();
@@ -38,8 +40,8 @@ internal sealed class LauncherForm : Form
     {
         Text = "Attack on Titan: Shiganshina";
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(800, 510);
-        MinimumSize = new Size(800, 510);
+        Size = new Size(800, 690);
+        MinimumSize = new Size(800, 690);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         BackColor = Color.FromArgb(17, 20, 27);
@@ -73,23 +75,41 @@ internal sealed class LauncherForm : Form
         status.ForeColor = Color.Gainsboro;
         status.Text = "GitHub sürüm kontrolü bekleniyor.";
 
-        progress.Location = new Point(40, 350);
+        notesTitle.Text = "SÜRÜM NOTLARI";
+        notesTitle.AutoSize = true;
+        notesTitle.Location = new Point(40, 350);
+        notesTitle.ForeColor = Color.FromArgb(106, 194, 181);
+        notesTitle.Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold);
+
+        notesBox.Location = new Point(40, 378);
+        notesBox.Size = new Size(720, 145);
+        notesBox.Multiline = true;
+        notesBox.ReadOnly = true;
+        notesBox.ScrollBars = ScrollBars.Vertical;
+        notesBox.WordWrap = true;
+        notesBox.BackColor = Color.FromArgb(25, 29, 37);
+        notesBox.ForeColor = Color.Gainsboro;
+        notesBox.BorderStyle = BorderStyle.FixedSingle;
+        notesBox.Font = new Font("Segoe UI", 9.5F);
+        notesBox.Text = "Sürüm notları yükleniyor...";
+
+        progress.Location = new Point(40, 540);
         progress.Size = new Size(720, 14);
         progress.Visible = false;
 
         installButton.Text = "KONTROL EDİLİYOR";
-        installButton.Location = new Point(40, 400);
+        installButton.Location = new Point(40, 575);
         installButton.Size = new Size(220, 48);
         StyleButton(installButton, Color.FromArgb(42, 137, 126));
         installButton.Click += async (_, _) => await InstallOrUpdateAsync();
 
         playButton.Text = "OYNA";
-        playButton.Location = new Point(278, 400);
+        playButton.Location = new Point(278, 575);
         playButton.Size = new Size(160, 48);
         StyleButton(playButton, Color.FromArgb(57, 67, 82));
         playButton.Click += (_, _) => LaunchGame();
 
-        Controls.AddRange([title, subtitle, version, pathLabel, pathBox, browseButton, status, progress, installButton, playButton]);
+        Controls.AddRange([title, subtitle, version, pathLabel, pathBox, browseButton, status, notesTitle, notesBox, progress, installButton, playButton]);
         Shown += async (_, _) => await CheckForUpdatesAsync();
         RefreshButtons();
     }
@@ -146,17 +166,20 @@ internal sealed class LauncherForm : Form
             if (latest is null)
             {
                 version.Text = "Henüz oyun sürümü yayınlanmadı.";
+                notesBox.Text = "Bu sürüm için sürüm notu bulunmuyor.";
                 SetStatus("Oyun sürümü yayınlandığında burada görünecek.");
             }
             else
             {
                 version.Text = "En son oyun sürümü: " + latest.Tag;
+                notesBox.Text = string.IsNullOrWhiteSpace(latest.Notes) ? "Bu sürüm için sürüm notu bulunmuyor." : latest.Notes.Replace("\r\n", Environment.NewLine).Replace("\n", Environment.NewLine);
                 SetStatus("Sürüm kontrolü tamamlandı.");
             }
         }
         catch (Exception ex)
         {
             version.Text = "Sürüm bilgisi alınamadı.";
+            notesBox.Text = "Sürüm notları şu anda alınamıyor.";
             SetStatus("GitHub'a bağlanılamadı. İnternet bağlantını kontrol edip tekrar dene. " + ex.Message);
         }
         finally
@@ -173,7 +196,8 @@ internal sealed class LauncherForm : Form
             if (string.Equals(asset.GetProperty("name").GetString(), GameAssetName, StringComparison.OrdinalIgnoreCase))
                 return new GameRelease(
                     release.GetProperty("tag_name").GetString() ?? "",
-                    asset.GetProperty("browser_download_url").GetString() ?? "");
+                    asset.GetProperty("browser_download_url").GetString() ?? "",
+                    release.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "");
         }
         return null;
     }
@@ -386,6 +410,6 @@ internal sealed class LauncherForm : Form
             CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
     }
 
-    private sealed record GameRelease(string Tag, string DownloadUrl);
+    private sealed record GameRelease(string Tag, string DownloadUrl, string Notes);
     private sealed record InstalledGame(string Version, string ExecutableRelativePath);
 }
