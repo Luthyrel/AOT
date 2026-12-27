@@ -242,7 +242,10 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
-                Process.Start(updater) ?? throw new InvalidOperationException("Güncelleme işlemi başlatılamadı.");
+                var updaterProcess = Process.Start(updater);
+                if (updaterProcess is null)
+                    throw new InvalidOperationException("Güncelleme işlemi başlatılamadı.");
+                updaterProcess.Dispose();
                 SetStatus("Launcher güncelleniyor, yeniden başlatılacak...");
                 Close();
                 return true;
