@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace ShiganshinaLauncher;
@@ -110,7 +111,11 @@ internal sealed class LauncherForm : Form
         playButton.Click += (_, _) => LaunchGame();
 
         Controls.AddRange([title, subtitle, version, pathLabel, pathBox, browseButton, status, notesTitle, notesBox, progress, installButton, playButton]);
-        Shown += async (_, _) => await CheckForUpdatesAsync();
+        Shown += async (_, _) =>
+        {
+            if (await CheckForLauncherUpdateAsync()) return;
+            await CheckForUpdatesAsync();
+        };
         RefreshButtons();
     }
 
@@ -146,6 +151,122 @@ internal sealed class LauncherForm : Form
             RefreshButtons();
         }
     }
+
+    private async Task<bool> CheckForLauncherUpdateAsync()
+    {
+        try
+        {
+            SetBusy(true, "Launcher güncellemesi kontrol ediliyor...");
+            using var response = await Http.GetAsync(ReleasesApi);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync();
+            using var json = await JsonDocument.ParseAsync(stream);
+
+            JsonElement? launcherAsset = null;
+            foreach (var release in json.RootElement.EnumerateArray())
+            {
+                if (release.GetProperty("draft").GetBoolean()) continue;
+                var tag = release.GetProperty("tag_name").GetString() ?? "";
+                if (!tag.StartsWith("launcher-v", StringComparison.OrdinalIgnoreCase)) continue;
+
+                foreach (var asset in release.GetProperty("assets").EnumerateArray())
+                {
+                    if (string.Equals(asset.GetProperty("name").GetString(), "ShiganshinaLauncher.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        launcherAsset = asset.Clone();
+                        break;
+                    }
+                }
+                if (launcherAsset.HasValue) break;
+            }
+
+            if (!launcherAsset.HasValue ||
+                !launcherAsset.Value.TryGetProperty("digest", out var digestElement))
+                return false;
+
+            var expectedHash = (digestElement.GetString() ?? "").Replace("sha256:", "", StringComparison.OrdinalIgnoreCase).Trim();
+            if (expectedHash.Length != 64) return false;
+
+            var currentExe = Application.ExecutablePath;
+            await using var currentStream = File.OpenRead(currentExe);
+            var currentHash = Convert.ToHexString(await SHA256.HashDataAsync(currentStream));
+            if (string.Equals(currentHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var answer = MessageBox.Show(this,
+                "Launcher için yeni bir güncelleme bulundu.\n\nGüncelleme şimdi indirilecek ve launcher yeniden başlatılacak. Oyun dosyaların etkilenmeyecek.",
+                "Launcher güncellemesi", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (answer != DialogResult.Yes) return false;
+
+            var stagedExe = currentExe + ".update";
+            var backupExe = currentExe + ".previous";
+            var scriptPath = Path.Combine(Path.GetTempPath(), "ShiganshinaLauncherUpdate-" + Guid.NewGuid().ToString("N") + ".ps1");
+
+            try
+            {
+                SetBusy(true, "Launcher güncellemesi indiriliyor...");
+                progress.Visible = true;
+                progress.Value = 0;
+                await DownloadAsync(launcherAsset.Value.GetProperty("browser_download_url").GetString() ?? "", stagedExe);
+
+                await using var stagedStream = File.OpenRead(stagedExe);
+                var stagedHash = Convert.ToHexString(await SHA256.HashDataAsync(stagedStream));
+                if (!string.Equals(stagedHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("İndirilen launcher dosyasının doğrulaması başarısız oldu.");
+
+                var script = $@"
+$ErrorActionPreference = 'Stop'
+$launcherPid = {Environment.ProcessId}
+$target = '{EscapePowerShellLiteral(currentExe)}'
+$staged = '{EscapePowerShellLiteral(stagedExe)}'
+$backup = '{EscapePowerShellLiteral(backupExe)}'
+try {{
+    Wait-Process -Id $launcherPid -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $target) {{ Copy-Item -LiteralPath $target -Destination $backup -Force }}
+    Move-Item -LiteralPath $staged -Destination $target -Force
+    Start-Process -FilePath $target
+    if (Test-Path -LiteralPath $backup) {{ Remove-Item -LiteralPath $backup -Force }}
+}} catch {{
+    if (Test-Path -LiteralPath $backup) {{
+        if (Test-Path -LiteralPath $target) {{ Remove-Item -LiteralPath $target -Force }}
+        Move-Item -LiteralPath $backup -Destination $target -Force
+    }}
+}}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+";
+                await File.WriteAllTextAsync(scriptPath, script);
+                var updater = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                Process.Start(updater) ?? throw new InvalidOperationException("Güncelleme işlemi başlatılamadı.");
+                SetStatus("Launcher güncelleniyor, yeniden başlatılacak...");
+                Close();
+                return true;
+            }
+            catch
+            {
+                if (File.Exists(stagedExe)) File.Delete(stagedExe);
+                if (File.Exists(scriptPath)) File.Delete(scriptPath);
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Launcher güncellemesi kontrol edilemedi: " + ex.Message);
+            return false;
+        }
+        finally
+        {
+            progress.Visible = false;
+            SetBusy(false);
+        }
+    }
+
+    private static string EscapePowerShellLiteral(string value) => value.Replace("'", "''");
 
     private async Task CheckForUpdatesAsync()
     {
