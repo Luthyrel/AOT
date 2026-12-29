@@ -111,6 +111,11 @@ public class TitanCombat : MonoBehaviour
         float closestLegDistance = float.MaxValue;
         Vector3 legHitPoint = Vector3.zero;
         Vector3 legHitNormal = Vector3.up;
+        TitanHealth armTarget = null;
+        byte armSide = 0; // 1 = Left, 2 = Right
+        float closestArmDistance = float.MaxValue;
+        Vector3 armHitPoint = Vector3.zero;
+        Vector3 armHitNormal = Vector3.up;
         float contactRadius = Mathf.Max(0.02f, bladeContactRadius);
         float napeRadius = Mathf.Max(0.05f, napeStrikeRadius);
         float expandedNapeRadius = napeRadius + contactRadius;
@@ -235,6 +240,44 @@ public class TitanCombat : MonoBehaviour
                         }
                     }
 
+                    // Left & Right arm disable check using the exact same capsule proportions as ODM hooking
+                    // (upperArm->elbow: 0.11 * refScale, elbow->hand: 0.09 * refScale).
+                    float expandedUpperArmRadius = titan.UpperArmHitRadius + contactRadius;
+                    float upperArmRadiusSqr = expandedUpperArmRadius * expandedUpperArmRadius;
+                    float expandedForeArmRadius = titan.ForeArmHitRadius + contactRadius;
+                    float foreArmRadiusSqr = expandedForeArmRadius * expandedForeArmRadius;
+                    for (int sideIndex = 0; sideIndex < 2; sideIndex++)
+                    {
+                        byte candidateSide = (byte)(sideIndex + 1); // 1 = Left, 2 = Right
+                        bool isLeftArm = candidateSide == 1;
+                        if (titan.IsArmDisabled(candidateSide) || !titan.HasArmBones(isLeftArm))
+                            continue;
+                        if (!titan.TryGetArmSegment(isLeftArm, out Vector3 upperPos, out Vector3 elbowPos, out Vector3 handPos))
+                            continue;
+
+                        for (int step = 0; step <= 6; step++)
+                        {
+                            float t = step / 6f;
+                            bool isUpper = t <= 0.5f;
+                            Vector3 samplePt = isUpper
+                                ? Vector3.Lerp(upperPos, elbowPos, t * 2f)
+                                : Vector3.Lerp(elbowPos, handPos, (t - 0.5f) * 2f);
+                            float segRadiusSqr = isUpper ? upperArmRadiusSqr : foreArmRadiusSqr;
+                            Vector3 armBladePt = ClosestPointOnSegment(samplePt, bladeStart, bladeTip);
+                            float distSqr = (samplePt - armBladePt).sqrMagnitude;
+                            if (distSqr <= segRadiusSqr && distSqr < closestArmDistance &&
+                                !IsOccludedByWorld(titan, armBladePt, samplePt))
+                            {
+                                closestArmDistance = distSqr;
+                                armTarget = titan;
+                                armSide = candidateSide;
+                                armHitPoint = (armBladePt + samplePt) * 0.5f;
+                                Vector3 dir = armBladePt - samplePt;
+                                armHitNormal = dir.sqrMagnitude > 0.0001f ? dir.normalized : titan.transform.right * (isLeftArm ? -1f : 1f);
+                            }
+                        }
+                    }
+
                     Vector3 exactNape = titan.NapeWorldPosition;
                     Vector3 headward = titan.NapeHeadwardDirection;
 
@@ -315,7 +358,7 @@ public class TitanCombat : MonoBehaviour
         }
         hasPreviousBladeSample = true;
 
-        if (contactedTitan == null && napeTarget == null && faceTarget == null && legTarget == null) return false;
+        if (contactedTitan == null && napeTarget == null && faceTarget == null && legTarget == null && armTarget == null) return false;
         if (!bladeUseConsumedThisSwing)
         {
             bool ackermanNapeSave = napeTarget != null && AOTFamilySystem.IsActiveFamily(AOTFamilyId.Ackerman);
@@ -335,6 +378,7 @@ public class TitanCombat : MonoBehaviour
                 Debug.Log($"[FaceBlindDebug] HIT {(faceEyeSide == 1 ? "LEFT" : "RIGHT")} eye on {faceTarget.name} dist={Mathf.Sqrt(closestFaceDistance):F2}m hit={faceHitPoint} triggered={triggered}");
                 if (triggered)
                 {
+                    AOTAttackTitanShifter.NotifyHumanDamageDealt(GetComponent<TitanPlayerController>(), 4.0f);
                     damageAppliedThisSwing = true;
                     PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
                     return true;
@@ -345,6 +389,18 @@ public class TitanCombat : MonoBehaviour
                 bool triggered = legTarget.TryTriggerLegKnockdown(legSide, legHitPoint, legHitNormal);
                 if (triggered)
                 {
+                    AOTAttackTitanShifter.NotifyHumanDamageDealt(GetComponent<TitanPlayerController>(), 4.0f);
+                    damageAppliedThisSwing = true;
+                    PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
+                    return true;
+                }
+            }
+            if (armTarget != null && armSide != 0)
+            {
+                bool triggered = armTarget.TryTriggerArmDisable(armSide, armHitPoint, armHitNormal);
+                if (triggered)
+                {
+                    AOTAttackTitanShifter.NotifyHumanDamageDealt(GetComponent<TitanPlayerController>(), 3.5f);
                     damageAppliedThisSwing = true;
                     PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
                     return true;
@@ -372,6 +428,7 @@ public class TitanCombat : MonoBehaviour
         int appliedDamage = Mathf.CeilToInt(Mathf.Min(damage * effectiveSkillMultiplier, napeTarget.CurrentHealth));
         napeTarget.TakeDamage(damage, napeHitPoint, napeHitNormal, useDeadlyStrike);
         AOTProgression.RecordOdmDamage(appliedDamage);
+        AOTAttackTitanShifter.NotifyHumanDamageDealt(ownerCtrl, appliedDamage);
         damagedTitansThisSwing.Add(napeTarget);
         damageAppliedThisSwing = true;
         PlayOneShot(titanHitClip != null ? titanHitClip : fallbackHit, hitVolume);
@@ -450,6 +507,19 @@ public class TitanCombat : MonoBehaviour
         }
 
         return segmentCount;
+    }
+
+    /// <summary>Updates and returns the current animated world-space grip and tip of both swords.</summary>
+    public int GetLiveBladeSegments(Vector3[] outStarts, Vector3[] outTips)
+    {
+        int count = UpdateBladeSegments();
+        int copyCount = Mathf.Min(count, Mathf.Min(outStarts.Length, outTips.Length));
+        for (int i = 0; i < copyCount; i++)
+        {
+            outStarts[i] = bladeStarts[i];
+            outTips[i] = bladeTips[i];
+        }
+        return copyCount;
     }
 
     static Vector3 ClosestPointOnSegment(Vector3 point, Vector3 start, Vector3 end)

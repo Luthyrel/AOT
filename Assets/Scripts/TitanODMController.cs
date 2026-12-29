@@ -510,6 +510,24 @@ public class TitanODMController : MonoBehaviour
             }
         }
 
+        // Keep '>' and '<' arrows (and their Q/E labels) from ever overlapping on screen.
+        const float minArrowSeparation = 36f;
+        float sepDx = rightX - leftX;
+        float sepDy = rightY - leftY;
+        if (Mathf.Abs(sepDy) < 34f && sepDx < minArrowSeparation)
+        {
+            float push = (minArrowSeparation - sepDx) * 0.5f;
+            leftX = Mathf.Clamp(leftX - push, 28f, Screen.width - 28f);
+            rightX = Mathf.Clamp(rightX + push, 28f, Screen.width - 28f);
+            if (rightX - leftX < minArrowSeparation)
+            {
+                if (leftX <= 28f + 0.5f)
+                    rightX = Mathf.Clamp(leftX + minArrowSeparation, 28f, Screen.width - 28f);
+                else if (rightX >= Screen.width - 28f - 0.5f)
+                    leftX = Mathf.Clamp(rightX - minArrowSeparation, 28f, Screen.width - 28f);
+            }
+        }
+
         GUI.color = leftHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.2f);
         GUI.Label(new Rect(leftX - 17f, leftY - 20f, 34f, 40f), ">", hookStyle);
         GUI.color = rightHookAvailable ? indicatorTint : new Color(1f, 1f, 1f, 0.2f);
@@ -589,6 +607,14 @@ public class TitanODMController : MonoBehaviour
         // Recomputed below from actual movement this frame, so stopped, blocked,
         // or disabled movement cannot leave the loop running.
         gasFlowRequested = false;
+
+        if (playerController != null && playerController.IsGrabbed)
+        {
+            gasFlowRequested = false;
+            UpdateCables();
+            UpdateGasFlowAudio();
+            return;
+        }
 
         if (Time.unscaledTime >= nextHookQueryTime)
         {
@@ -1309,8 +1335,26 @@ public class TitanODMController : MonoBehaviour
         }
 
         // 2) Standard hook raycast directly at the center '+' crosshair.
-        if (RaycastHookSurface(centerRay, maxRange, out hitTransform, out hitPoint, out hitDistance))
+        bool centerHit = RaycastHookSurface(centerRay, maxRange, out Transform centerTransform, out Vector3 centerPoint, out float centerDist);
+        bool centerHitIsTitan = centerHit && centerTransform != null && centerTransform.GetComponentInParent<TitanHealth>() != null;
+
+        // 2.5) Close-aim Titan snap for whichever arrow ('>' left / '<' right) is closer to the Titan.
+        // Reduces misses when aiming just inches outside the Titan's silhouette against a distant wall.
+        if (!centerHitIsTitan &&
+            TryFindNearbyTitanForHookSide(isLeft, centerRay, viewportCenter, maxRange, centerHit ? centerDist : maxRange,
+                out hitTransform, out hitPoint, out hitDistance))
+        {
+            usedFallback = true;
             return true;
+        }
+
+        if (centerHit)
+        {
+            hitTransform = centerTransform;
+            hitPoint = centerPoint;
+            hitDistance = centerDist;
+            return true;
+        }
 
         // 3) Fallback when '+' is out of range / misses: find the nearest hookable point on screen,
         // preferring the left half for '>' (left hook) and the right half for '<' (right hook),
@@ -1524,7 +1568,7 @@ public class TitanODMController : MonoBehaviour
         hitDistance = 0f;
         bestTitan = null;
 
-        if (!AOTSkillSystem.HasAutoNapeLock)
+        if (!AOTSkillSystem.IsAutoNapeLockActive)
             return false;
 
         float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
@@ -1577,6 +1621,86 @@ public class TitanODMController : MonoBehaviour
         }
 
         return bestTitan != null;
+    }
+
+    const float CloseTitanSnapViewportRadius = 0.095f;
+
+    bool TryFindNearbyTitanForHookSide(bool isLeft, Ray centerRay, Vector2 viewportCenter, float maxRange,
+        float maxAllowedDist, out Transform bestBone, out Vector3 bestPoint, out float bestDist)
+    {
+        bestBone = null;
+        bestPoint = Vector3.zero;
+        bestDist = 0f;
+        if (playerCamera == null) return false;
+
+        float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
+        float radiusSqr = CloseTitanSnapViewportRadius * CloseTitanSnapViewportRadius;
+        float bestScore = float.MaxValue;
+
+        EnsureTitanBodyCache();
+        for (int i = 0; i < cachedTitanBodies.Count; i++)
+        {
+            TitanBodyCache cache = cachedTitanBodies[i];
+            if (cache == null || cache.titan == null || cache.titan.IsDead || !cache.titan.gameObject.activeInHierarchy)
+                continue;
+
+            TestCloseTitanBone(cache.titan, cache.hips, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.spine, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.torsoTop, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.neck, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.head, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.lUpperArm, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.lLowerArm, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.lHand, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.rUpperArm, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.rLowerArm, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.rHand, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.lUpperLeg, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.lLowerLeg, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.rUpperLeg, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+            TestCloseTitanBone(cache.titan, cache.rLowerLeg, isLeft, centerRay, viewportCenter, aspect, maxRange, maxAllowedDist, radiusSqr, ref bestScore, ref bestBone, ref bestPoint, ref bestDist);
+        }
+
+        return bestBone != null;
+    }
+
+    void TestCloseTitanBone(TitanHealth titan, Transform bone, bool isLeft, Ray centerRay, Vector2 viewportCenter,
+        float aspect, float maxRange, float maxAllowedDist, float radiusSqr,
+        ref float bestScore, ref Transform bestBone, ref Vector3 bestPoint, ref float bestDist)
+    {
+        if (bone == null || titan == null) return;
+        Vector3 worldPos = bone.position;
+        float dist = Vector3.Distance(centerRay.origin, worldPos);
+        if (dist > maxRange || dist < 0.5f || dist > maxAllowedDist + 0.5f) return;
+
+        Vector3 vp = playerCamera.WorldToViewportPoint(worldPos);
+        if (vp.z <= 0.5f) return;
+
+        // Only snap the side arrow ('>' left or '<' right) that is on the same side as the Titan.
+        if (isLeft && vp.x > viewportCenter.x + 0.01f) return;
+        if (!isLeft && vp.x < viewportCenter.x - 0.01f) return;
+
+        float dx = (vp.x - viewportCenter.x) * aspect;
+        float dy = vp.y - viewportCenter.y;
+        float distSqr = dx * dx + dy * dy;
+        if (distSqr > radiusSqr) return;
+
+        float weightedScore = distSqr + (dist / Mathf.Max(1f, maxRange)) * 0.0005f;
+        if (weightedScore >= bestScore) return;
+
+        if (Physics.Linecast(centerRay.origin, worldPos, out RaycastHit occluder,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+        {
+            Transform occT = occluder.transform;
+            if (occT != null && occT != titan.transform && !occT.IsChildOf(titan.transform) &&
+                occT != transform && !occT.IsChildOf(transform))
+                return;
+        }
+
+        bestScore = weightedScore;
+        bestBone = bone;
+        bestPoint = worldPos;
+        bestDist = dist;
     }
 
     float GetReticleViewportDistSqr(Vector3 worldPos, float aspect, Vector2 viewportCenter)
@@ -1802,29 +1926,70 @@ public class TitanODMController : MonoBehaviour
             rightDistance = autoDist;
             leftTitan = rightTitan = autoTitan;
         }
-        else if (RaycastHookSurface(centerRay, maxRange, out _, out Vector3 centerPoint, out float centerDist))
+        else if (RaycastHookSurface(centerRay, maxRange, out Transform centerTransform, out Vector3 centerPoint, out float centerDist))
         {
+            bool centerIsTitan = centerTransform != null && centerTransform.GetComponentInParent<TitanHealth>() != null;
             leftHit = rightHit = true;
             leftPoint = rightPoint = centerPoint;
             rightDistance = centerDist;
+
+            if (!centerIsTitan)
+            {
+                bool leftSnap = TryFindNearbyTitanForHookSide(true, centerRay, viewportCenter, maxRange, centerDist,
+                    out _, out Vector3 leftSnapPoint, out float leftSnapDist);
+                bool rightSnap = TryFindNearbyTitanForHookSide(false, centerRay, viewportCenter, maxRange, centerDist,
+                    out _, out Vector3 rightSnapPoint, out float rightSnapDist);
+
+                if (leftSnap)
+                {
+                    leftFallback = true;
+                    leftPoint = leftSnapPoint;
+                    rightDistance = leftSnapDist;
+                }
+                if (rightSnap)
+                {
+                    rightFallback = true;
+                    rightPoint = rightSnapPoint;
+                    rightDistance = rightSnapDist;
+                }
+            }
         }
         else
         {
             // Throttle only the expensive 96-ray fallback ring preview scan (~30 Hz).
             // FireHook() still executes an immediate live check on button press.
+            bool leftSnap = TryFindNearbyTitanForHookSide(true, centerRay, viewportCenter, maxRange, maxRange,
+                out _, out Vector3 leftSnapPoint, out float leftSnapDist);
+            bool rightSnap = TryFindNearbyTitanForHookSide(false, centerRay, viewportCenter, maxRange, maxRange,
+                out _, out Vector3 rightSnapPoint, out float rightSnapDist);
+
             if (Time.unscaledTime >= nextFallbackPreviewTime)
             {
                 nextFallbackPreviewTime = Time.unscaledTime + 0.033f;
-                cachedLeftFallbackHit = TryFindNearestHookableFallback(true, maxRange, null, out _, out cachedLeftFallbackPoint, out cachedLeftFallbackDist);
-                cachedRightFallbackHit = TryFindNearestHookableFallback(false, maxRange, null, out _, out cachedRightFallbackPoint, out cachedRightFallbackDist);
+                cachedLeftFallbackHit = !leftSnap && TryFindNearestHookableFallback(true, maxRange, null, out _, out cachedLeftFallbackPoint, out cachedLeftFallbackDist);
+                cachedRightFallbackHit = !rightSnap && TryFindNearestHookableFallback(false, maxRange, null, out _, out cachedRightFallbackPoint, out cachedRightFallbackDist);
             }
-            if (cachedLeftFallbackHit)
+            if (leftSnap)
+            {
+                leftHit = true;
+                leftFallback = true;
+                leftPoint = leftSnapPoint;
+                rightDistance = leftSnapDist;
+            }
+            else if (cachedLeftFallbackHit)
             {
                 leftHit = true;
                 leftFallback = true;
                 leftPoint = cachedLeftFallbackPoint;
             }
-            if (cachedRightFallbackHit)
+            if (rightSnap)
+            {
+                rightHit = true;
+                rightFallback = true;
+                rightPoint = rightSnapPoint;
+                rightDistance = rightSnapDist;
+            }
+            else if (cachedRightFallbackHit)
             {
                 rightHit = true;
                 rightFallback = true;
@@ -1918,6 +2083,14 @@ public class TitanODMController : MonoBehaviour
     public void SuspendForStationReload()
     {
         StopAllODM();
+    }
+
+    public void ApplyExternalVelocity(Vector3 horizontalVelocity)
+    {
+        horizontalVelocity.y = 0f;
+        odmVelocity = horizontalVelocity;
+        IsBoosting = false;
+        backJumpTimer = forwardBoostTimer = sideJumpTimer = 0f;
     }
 
     void UpdateGasFlowAudio()
@@ -2129,6 +2302,18 @@ public class TitanODMController : MonoBehaviour
         return arch + lift;
     }
 
+
+    public void ForceReleaseAllHooks()
+    {
+        ReleaseHook(true);
+        ReleaseHook(false);
+        if (leftCable != null) leftCable.enabled = false;
+        if (rightCable != null) rightCable.enabled = false;
+        if (leftHookMarker != null) leftHookMarker.enabled = false;
+        if (rightHookMarker != null) rightHookMarker.enabled = false;
+        leftMarkerActive = false;
+        rightMarkerActive = false;
+    }
 
     public void ReleaseHooksOnTarget(Transform destroyedTarget)
     {

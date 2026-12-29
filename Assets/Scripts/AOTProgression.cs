@@ -50,6 +50,8 @@ public static class AOTProgression
         { "AOT_Gear_Damage", "AOT_Gear_Range", "AOT_Gear_Gas", "AOT_Gear_Blade" };
     private static readonly int[] MinimumMissionGrades = { 0, 2, 5, 9, 12 };
     private static readonly int[] TitanCounts = { 12, 18, 24, 31, 38 };
+    private static readonly int[] TitanCountMins = { 10, 15, 21, 26, 31 };
+    private static readonly int[] TitanCountMaxs = { 14, 20, 25, 30, 36 };
     private static readonly int[] StationSupplies = { 10, 8, 6, 4, 3 };
     private static readonly int[] MaximumRewards = { 600, 1100, 1900, 3100, 4700 };
     private static readonly int[] TitanBaseHealth = { 3, 4, 5, 6, 7 };
@@ -97,6 +99,10 @@ public static class AOTProgression
     public static string OverallGradeName => GetGradeName(GetOverallGrade());
     public static int GetRequiredGrade(AOTMissionRank rank) => MinimumMissionGrades[(int)rank];
     public static int GetTitanCount(AOTMissionRank rank) => TitanCounts[(int)rank];
+    public static int GetTitanCountMin(AOTMissionRank rank) => TitanCountMins[(int)rank];
+    public static int GetTitanCountMax(AOTMissionRank rank) => TitanCountMaxs[(int)rank];
+    public static string GetTitanCountRangeLabel(AOTMissionRank rank) => GetTitanCountMin(rank) + "-" + GetTitanCountMax(rank);
+    public static int RollTitanCount(AOTMissionRank rank) => Random.Range(GetTitanCountMin(rank), GetTitanCountMax(rank) + 1);
     public static int GetSupplyCount(AOTMissionRank rank) => StationSupplies[(int)rank];
     public static int GetMaximumReward(AOTMissionRank rank) => MaximumRewards[(int)rank];
     public static int GetTitanHealth(AOTMissionRank rank) => TitanBaseHealth[(int)rank];
@@ -175,7 +181,7 @@ public static class AOTProgression
         CurrentKillStreak = 0;
         MissionBestKillStreak = 0;
         MissionElapsed = 0f;
-        MissionTitanTarget = GetTitanCount(rank);
+        MissionTitanTarget = RollTitanCount(rank);
         MissionSuppliesRemaining = GetSupplyCount(rank);
         MissionReloadsRemaining = 3 + (AOTFamilySystem.IsActiveFamily(AOTFamilyId.Kirstein) ? 1 : 0);
         MissionBladeUsesRemaining = GetBladeDurability();

@@ -27,6 +27,7 @@ public class TitanPauseMenu : MonoBehaviour
     private Font uiFont;
     private bool isPaused;
     private bool waitingForKey;
+    private int rebindArmedFrame = -1;
     private float previousTimeScale = 1f;
     private TitanKeybinds.Action waitingAction;
     private Text waitingText;
@@ -272,6 +273,7 @@ public class TitanPauseMenu : MonoBehaviour
     void BeginRebind(TitanKeybinds.Action action)
     {
         waitingForKey = true;
+        rebindArmedFrame = Time.frameCount;
         waitingAction = action;
         if (waitingText != null) waitingText.text = "Yeni tuşa bas... (ESC ile iptal)";
         if (eventSystem != null) eventSystem.SetSelectedGameObject(null);
@@ -279,6 +281,9 @@ public class TitanPauseMenu : MonoBehaviour
 
     void CaptureKey()
     {
+        if (Time.frameCount <= rebindArmedFrame)
+            return;
+
         if (Input.GetKeyDown(KeyCode.Escape))
         {
             waitingForKey = false;
@@ -300,8 +305,7 @@ public class TitanPauseMenu : MonoBehaviour
         bool isHook = waitingAction == TitanKeybinds.Action.LeftHook || waitingAction == TitanKeybinds.Action.RightHook;
         if (isAttack || isHook)
         {
-            int firstButton = isAttack ? 0 : 3;
-            for (int i = firstButton; i <= 6; i++)
+            for (int i = 0; i <= 6; i++)
             {
                 if (!Input.GetMouseButtonDown(i)) continue;
                 KeyCode key = (KeyCode)((int)KeyCode.Mouse0 + i);

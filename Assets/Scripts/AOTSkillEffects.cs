@@ -100,6 +100,10 @@ public sealed class AOTSkillEffects : MonoBehaviour
 
     void HandleSlotHotkeys()
     {
+        AOTAttackTitanShifter shifter = player != null ? player.GetComponent<AOTAttackTitanShifter>() : null;
+        if (shifter != null && shifter.IsTitanForm)
+            return;
+
         for (int i = 0; i < AOTSkillSystem.ActiveSlotCount; i++)
         {
             if (Input.GetKeyDown(SlotKeys[i]))
@@ -560,6 +564,10 @@ public sealed class AOTSkillEffects : MonoBehaviour
 
     void DrawActiveSkillSlots(float scale)
     {
+        AOTAttackTitanShifter shifter = player != null ? player.GetComponent<AOTAttackTitanShifter>() : null;
+        if (shifter != null && shifter.IsTitanForm)
+            return;
+
         float slotSize = 58f * scale;
         float gap = 8f * scale;
         float totalW = AOTSkillSystem.ActiveSlotCount * slotSize + (AOTSkillSystem.ActiveSlotCount - 1) * gap;

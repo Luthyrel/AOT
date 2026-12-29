@@ -68,6 +68,27 @@ public class TitanPlayerController : MonoBehaviour
     public float CurrentVerticalVelocity => verticalVelocity;
     public void SetVerticalVelocity(float value) { verticalVelocity = value; }
     public bool IsFreefallingVisual => freefallPoseWeight > 0.25f;
+    public bool IsGrabbed { get; private set; }
+
+    public void SetGrabbedState(bool grabbed)
+    {
+        IsGrabbed = grabbed;
+        if (grabbed)
+        {
+            verticalVelocity = 0f;
+            isAttacking = false;
+            isChargingAttack = false;
+            if (odmController != null) odmController.StopAllODM();
+            if (animator != null) animator.SetFloat(SpeedHash, 0f);
+        }
+    }
+
+    public void ApplyExternalThrowImpulse(Vector3 velocity)
+    {
+        verticalVelocity = velocity.y;
+        if (odmController != null)
+            odmController.ApplyExternalVelocity(new Vector3(velocity.x, 0f, velocity.z));
+    }
 
     private const float CameraZoomSpeed = 4.2f;
     private const float CameraMinDistance = 3.3f;
@@ -353,6 +374,10 @@ public class TitanPlayerController : MonoBehaviour
 
         if (titanCombat == null)
             titanCombat = GetComponent<TitanCombat>();
+        if (GetComponent<AOTCosmeticApplier>() == null)
+            gameObject.AddComponent<AOTCosmeticApplier>();
+        if (GetComponent<AOTAttackTitanShifter>() == null)
+            gameObject.AddComponent<AOTAttackTitanShifter>();
         if (animator == null)
             animator = GetComponentInChildren<Animator>();
         if (animator == null)
@@ -392,6 +417,11 @@ public class TitanPlayerController : MonoBehaviour
         }
 
         Look();
+        AOTAttackTitanShifter shifter = GetComponent<AOTAttackTitanShifter>();
+        if (shifter != null && shifter.IsTitanForm)
+            return;
+        if (IsGrabbed)
+            return;
         UpdateManualReload();
         if (UpdateStationReload())
             return;
@@ -437,6 +467,7 @@ public class TitanPlayerController : MonoBehaviour
         UpdateFlightPose();
         UpdateProceduralVisuals();
         LockSlideHipsInPlace();
+        ClampVisualFeetAboveCapsuleBottom();
         ApplyUpperBodyAttackAndChargePose();
         ApplyManualReloadPose();
 
@@ -987,6 +1018,15 @@ public class TitanPlayerController : MonoBehaviour
             hasCameraPivotBaseLocalPosition = true;
         }
 
+        // Let AOTAttackTitanShifter own camera distance/height while in Attack Titan form,
+        // while keeping vertical mouse look (pitch) responsive.
+        AOTAttackTitanShifter activeShifter = GetComponent<AOTAttackTitanShifter>();
+        if (activeShifter != null && (activeShifter.IsTitanForm || activeShifter.IsReverting))
+        {
+            cameraPivot.localRotation = Quaternion.Euler(cameraPitch, 0f, 0f);
+            return;
+        }
+
         // Translate the camera rig sideways for a side view while keeping its yaw
         // fixed. The reticle and the camera's forward viewing direction stay put.
         cameraPivot.localPosition = cameraPivotBaseLocalPosition +
@@ -1187,6 +1227,64 @@ public class TitanPlayerController : MonoBehaviour
         hipLocal.x = 0f;
         hipLocal.z = 0f;
         flightHips.position = transform.TransformPoint(hipLocal);
+    }
+
+    private Transform cachedVisualLeftFoot;
+    private Transform cachedVisualRightFoot;
+    private bool visualFootBonesLookedUp;
+
+    void ClampVisualFeetAboveCapsuleBottom()
+    {
+        if (networkRemoteVisualOnly || isDead || IsGrabbed || controller == null || !controller.enabled || animator == null)
+            return;
+        if (spinTimer > 0f || (odmController != null && odmController.enabled && !IsGroundedForJump() && !IsInJumpVisualState()))
+            return;
+
+        if (!visualFootBonesLookedUp)
+        {
+            visualFootBonesLookedUp = true;
+            if (animator.isHuman)
+            {
+                cachedVisualLeftFoot = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
+                cachedVisualRightFoot = animator.GetBoneTransform(HumanBodyBones.RightFoot);
+            }
+            if (cachedVisualLeftFoot == null || cachedVisualRightFoot == null)
+            {
+                Transform[] bones = animator.GetComponentsInChildren<Transform>(true);
+                for (int i = 0; i < bones.Length; i++)
+                {
+                    if (bones[i] == null) continue;
+                    if (cachedVisualLeftFoot == null && bones[i].name == "mixamorig:LeftFoot")
+                        cachedVisualLeftFoot = bones[i];
+                    else if (cachedVisualRightFoot == null && bones[i].name == "mixamorig:RightFoot")
+                        cachedVisualRightFoot = bones[i];
+                }
+            }
+        }
+
+        if (cachedVisualLeftFoot == null && cachedVisualRightFoot == null)
+            return;
+
+        float lowestAnkleY = float.MaxValue;
+        if (cachedVisualLeftFoot != null) lowestAnkleY = Mathf.Min(lowestAnkleY, cachedVisualLeftFoot.position.y);
+        if (cachedVisualRightFoot != null) lowestAnkleY = Mathf.Min(lowestAnkleY, cachedVisualRightFoot.position.y);
+
+        float minAllowedAnkleY = controller.bounds.min.y + 0.04f;
+        if (lowestAnkleY < minAllowedAnkleY)
+        {
+            float lift = Mathf.Min(minAllowedAnkleY - lowestAnkleY, 0.55f);
+            animator.transform.position += Vector3.up * lift;
+        }
+    }
+
+    bool IsInJumpVisualState()
+    {
+        if (animator == null || animator.runtimeAnimatorController == null)
+            return false;
+        AnimatorStateInfo curr = animator.GetCurrentAnimatorStateInfo(0);
+        if (curr.IsName("Jumping"))
+            return true;
+        return animator.IsInTransition(0) && animator.GetNextAnimatorStateInfo(0).IsName("Jumping");
     }
 
     bool IsGroundedForJump()
@@ -2379,6 +2477,13 @@ public class TitanPlayerController : MonoBehaviour
 
         int actualDamage = Mathf.Min(finalDamage, currentHealth);
         currentHealth = Mathf.Clamp(currentHealth - finalDamage, 0, maxHealth);
+        if (actualDamage > 0 && !networkRemoteVisualOnly)
+        {
+            AOTDamageScreenFX dmgFx = GetComponent<AOTDamageScreenFX>();
+            if (dmgFx == null) dmgFx = gameObject.AddComponent<AOTDamageScreenFX>();
+            dmgFx.Initialize(this, true);
+            dmgFx.TriggerHitFlash(actualDamage, maxHealth);
+        }
         AOTProgression.RecordPlayerDamage(actualDamage);
         if (actualDamage > 0 && AOTMultiplayer.IsConnected)
         {

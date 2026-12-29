@@ -106,7 +106,9 @@ public static class AOTOptionalObjectives
         activeObjectives.Clear();
         activeMask = 0;
 
-        int targetTitans = AOTProgression.GetTitanCount(rank);
+        int targetTitans = (AOTProgression.MissionActive && AOTProgression.MissionTitanTarget > 0)
+            ? AOTProgression.MissionTitanTarget
+            : AOTProgression.GetTitanCount(rank);
         int effectiveMapTitans = availableMapTitans > 0 ? availableMapTitans : targetTitans;
         totalMissionTitans = Mathf.Max(targetTitans, effectiveMapTitans);
 

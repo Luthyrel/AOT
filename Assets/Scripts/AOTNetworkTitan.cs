@@ -14,6 +14,10 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
     public readonly NetworkVariable<byte> BlindedEyeSide = new(0);
     public readonly NetworkVariable<double> KnockdownExpiresAt = new(0.0);
     public readonly NetworkVariable<byte> KnockdownLegSide = new(0);
+    public readonly NetworkVariable<byte> ActiveAttackType = new(0);
+    public readonly NetworkVariable<byte> ActiveAttackSide = new(0);
+    public readonly NetworkVariable<byte> ActiveAttackPhase = new(0);
+    public readonly NetworkVariable<ulong> GrabbedPlayerNetId = new(0);
     readonly NetworkVariable<int> animatorState = new();
 
     Animator titanAnimator;
@@ -57,7 +61,15 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
             KnockdownExpiresAt.OnValueChanged += OnKnockdownExpiresAtChanged;
             KnockdownLegSide.OnValueChanged += OnKnockdownLegSideChanged;
         }
-        if (titanAi != null) titanAi.SetNetworkAuthority(IsServer);
+        if (titanAi != null)
+        {
+            titanAi.SetNetworkAuthority(IsServer);
+            if (!IsServer)
+                titanAi.ApplyNetworkAttackState(ActiveAttackType.Value, ActiveAttackSide.Value, ActiveAttackPhase.Value);
+        }
+        ActiveAttackType.OnValueChanged += OnAttackStateChanged;
+        ActiveAttackSide.OnValueChanged += OnAttackStateChanged;
+        ActiveAttackPhase.OnValueChanged += OnAttackStateChanged;
     }
 
     public override void OnNetworkDespawn()
@@ -69,6 +81,9 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         BlindedEyeSide.OnValueChanged -= OnBlindedEyeSideChanged;
         KnockdownExpiresAt.OnValueChanged -= OnKnockdownExpiresAtChanged;
         KnockdownLegSide.OnValueChanged -= OnKnockdownLegSideChanged;
+        ActiveAttackType.OnValueChanged -= OnAttackStateChanged;
+        ActiveAttackSide.OnValueChanged -= OnAttackStateChanged;
+        ActiveAttackPhase.OnValueChanged -= OnAttackStateChanged;
         TitanODMController[] controllers = FindObjectsByType<TitanODMController>();
         foreach (TitanODMController controller in controllers)
             if (controller != null) controller.ReleaseHooksOnTarget(transform);
@@ -260,6 +275,95 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         Health.Value = titanHealth.CurrentHealth;
         PlayHitEffectClientRpc(titanHealth.NapeWorldPosition, -transform.forward);
         if (titanHealth.IsDead) HandleDeathOnServer();
+    }
+
+    void OnAttackStateChanged(byte oldValue, byte newValue)
+    {
+        if (!IsServer && titanAi != null)
+            titanAi.ApplyNetworkAttackState(ActiveAttackType.Value, ActiveAttackSide.Value, ActiveAttackPhase.Value);
+    }
+
+    public void SetServerAttackState(byte type, byte side, byte phase)
+    {
+        if (!IsServer) return;
+        if (ActiveAttackType.Value != type) ActiveAttackType.Value = type;
+        if (ActiveAttackSide.Value != side) ActiveAttackSide.Value = side;
+        if (ActiveAttackPhase.Value != phase) ActiveAttackPhase.Value = phase;
+    }
+
+    public void SetGrabbedPlayerNetId(ulong netObjId)
+    {
+        if (!IsServer) return;
+        if (GrabbedPlayerNetId.Value != netObjId)
+            GrabbedPlayerNetId.Value = netObjId;
+    }
+
+    public void ReportArmGrabQteResult(bool escaped)
+    {
+        if (IsServer)
+        {
+            if (titanAi != null)
+                titanAi.ResolveArmGrabResult(escaped, ActiveAttackSide.Value);
+        }
+        else
+        {
+            ReportArmGrabQteResultServerRpc(escaped);
+        }
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    void ReportArmGrabQteResultServerRpc(bool escaped, RpcParams rpcParams = default)
+    {
+        if (GrabbedPlayerNetId.Value == 0 || NetworkManager == null) return;
+        if (!NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(GrabbedPlayerNetId.Value, out NetworkObject grabbedObj))
+            return;
+        if (grabbedObj.OwnerClientId != rpcParams.Receive.SenderClientId)
+            return;
+        if (titanAi != null)
+            titanAi.ResolveArmGrabResult(escaped, ActiveAttackSide.Value);
+    }
+
+    [ClientRpc]
+    public void NotifyGrabStartedClientRpc(ulong victimNetId, bool mouthGrab, byte armSide, int requiredPresses, float duration)
+    {
+        if (NetworkManager == null || titanAi == null) return;
+        if (!NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(victimNetId, out NetworkObject victimObj))
+            return;
+        TitanPlayerController victim = victimObj.GetComponent<TitanPlayerController>();
+        if (victim == null) return;
+        bool isLocalVictim = victimObj.IsOwner;
+        titanAi.ApplyGrabToPlayerLocal(victim, mouthGrab, armSide, isLocalVictim, requiredPresses, duration);
+    }
+
+    [ClientRpc]
+    public void NotifyGrabEndedClientRpc(ulong victimNetId, Vector3 releaseVelocity, int damage)
+    {
+        if (NetworkManager == null) return;
+        if (!NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(victimNetId, out NetworkObject victimObj))
+            return;
+        TitanGrabController grabCtrl = victimObj.GetComponent<TitanGrabController>();
+        if (grabCtrl != null)
+            grabCtrl.EndGrab(releaseVelocity);
+        if (damage > 0 && victimObj.IsOwner)
+        {
+            TitanPlayerController victim = victimObj.GetComponent<TitanPlayerController>();
+            if (victim != null)
+                victim.TakeDamage(damage, titanHealth);
+        }
+    }
+
+    [ClientRpc]
+    public void NotifyStompHitClientRpc(ulong victimNetId, Vector3 impulse, int damage)
+    {
+        if (NetworkManager == null) return;
+        if (!NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(victimNetId, out NetworkObject victimObj))
+            return;
+        if (!victimObj.IsOwner) return;
+        TitanPlayerController victim = victimObj.GetComponent<TitanPlayerController>();
+        if (victim == null) return;
+        if (damage > 0)
+            victim.TakeDamage(damage, titanHealth);
+        victim.ApplyExternalThrowImpulse(impulse);
     }
 
     [ClientRpc]

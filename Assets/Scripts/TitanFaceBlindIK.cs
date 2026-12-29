@@ -112,7 +112,29 @@ public sealed class TitanFaceBlindIK : MonoBehaviour
         if (!bonesResolved)
             ResolveBones();
 
-        bool isLeftEye = activeEyeSide == 1;
+        Vector3 headForward = titanHealth.transform.forward;
+        Vector3 headRight = titanHealth.transform.right;
+        Vector3 headUp = titanHealth.HeadAxisDirection;
+        float scale = titanHealth.HeadWorldScale;
+
+        // Cover the face/eyes with BOTH hands regardless of which eye was hit.
+        ApplyArmCoverEye(true, headForward, headRight, headUp, scale);
+        ApplyArmCoverEye(false, headForward, headRight, headUp, scale);
+
+        // Subtle head flinch slightly downward toward the injured eye side.
+        if (headBone != null)
+        {
+            bool hitLeftEye = activeEyeSide == 1;
+            Quaternion origHeadRot = headBone.rotation;
+            Quaternion flinch =
+                Quaternion.AngleAxis(hitLeftEye ? -10f : 10f, headUp) *
+                Quaternion.AngleAxis(14f, headRight);
+            headBone.rotation = Quaternion.Slerp(origHeadRot, flinch * origHeadRot, currentWeight * 0.65f);
+        }
+    }
+
+    void ApplyArmCoverEye(bool isLeftEye, Vector3 headForward, Vector3 headRight, Vector3 headUp, float scale)
+    {
         Transform upperArm = isLeftEye ? leftUpperArm : rightUpperArm;
         Transform foreArm = isLeftEye ? leftForeArm : rightForeArm;
         Transform hand = isLeftEye ? leftHand : rightHand;
@@ -121,13 +143,9 @@ public sealed class TitanFaceBlindIK : MonoBehaviour
             return;
 
         Vector3 eyePos = titanHealth.GetEyeWorldPosition(isLeftEye);
-        Vector3 headForward = titanHealth.transform.forward;
-        Vector3 headRight = titanHealth.transform.right;
-        Vector3 headUp = titanHealth.HeadAxisDirection;
-        float scale = titanHealth.HeadWorldScale;
         Vector3 outward = isLeftEye ? -headRight : headRight;
 
-        // Position the wrist just slightly outward and below the eye so the palm covers the eyeball directly.
+        // Position each wrist slightly outward and below its respective eye so both palms cover the face.
         Vector3 handTarget = eyePos
             + outward * (0.12f * scale)
             + headForward * (0.12f * scale)
@@ -139,16 +157,6 @@ public sealed class TitanFaceBlindIK : MonoBehaviour
 
         ApplyTwoBoneIK(upperArm, foreArm, hand, handTarget, elbowHint, currentWeight);
         OrientHandPalmTowardEye(hand, foreArm, isLeftEye, headForward, headUp, outward, currentWeight);
-
-        // Subtle head flinch slightly downward toward the injured eye side.
-        if (headBone != null)
-        {
-            Quaternion origHeadRot = headBone.rotation;
-            Quaternion flinch =
-                Quaternion.AngleAxis(isLeftEye ? -12f : 12f, headUp) *
-                Quaternion.AngleAxis(14f, headRight);
-            headBone.rotation = Quaternion.Slerp(origHeadRot, flinch * origHeadRot, currentWeight * 0.65f);
-        }
     }
 
     static bool TryComputeHandBasis(

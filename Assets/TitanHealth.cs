@@ -41,6 +41,12 @@ public class TitanHealth : MonoBehaviour
     private Transform rightLegBone;
     private Transform leftFootBone;
     private Transform rightFootBone;
+    private Transform leftUpperArmBone;
+    private Transform leftForeArmBone;
+    private Transform leftHandBone;
+    private Transform rightUpperArmBone;
+    private Transform rightForeArmBone;
+    private Transform rightHandBone;
     private Vector3 napeAnchorLocalPosition;
     private Vector3 initialNeckLocalPosition;
     private bool hasNapeAnchor;
@@ -58,6 +64,8 @@ public class TitanHealth : MonoBehaviour
     private bool useNetworkKnockdownState;
     private double networkKnockdownExpiresAt;
     private byte networkKnockdownLegSide;
+    private double localLeftArmDisableExpiresAt;
+    private double localRightArmDisableExpiresAt;
     private TitanAI titanAi;
 
     [Header("Face Blind Hitbox")]
@@ -73,6 +81,12 @@ public class TitanHealth : MonoBehaviour
     [Header("Leg Knockdown Hitbox")]
     [Tooltip("Hit radius around each ankle/foot for knocking the Titan down (in cranial-height units).")]
     [Min(0.1f)] public float ankleHitRadius = 0.55f;
+
+    [Header("Arm Disable")]
+    [Tooltip("How long a hit arm stays disabled and pulled inward (seconds).")]
+    [Min(1f)] public float armDisableDuration = 9f;
+    [Tooltip("Legacy fallback multiplier for arm hit radius (runtime uses hook capsule proportions: 0.11x upper, 0.09x forearm torso height).")]
+    [Min(0.1f)] public float armHitRadius = 0.29f;
 
     public int CurrentHealth => Mathf.CeilToInt(currentHealth);
     public bool IsDead => deathHandled || currentHealth <= 0;
@@ -121,6 +135,43 @@ public class TitanHealth : MonoBehaviour
     public float KnockdownDuration => titanAi != null ? Mathf.Max(1f, titanAi.legKnockdownDuration) : 8f;
     public float AnkleHitRadius => Mathf.Max(0.25f, ankleHitRadius * HeadWorldScale);
     public bool HasLegBones => (leftFootBone != null || leftLegBone != null) && (rightFootBone != null || rightLegBone != null);
+    public bool IsLeftArmDisabled => !IsDead && Time.timeAsDouble < localLeftArmDisableExpiresAt;
+    public bool IsRightArmDisabled => !IsDead && Time.timeAsDouble < localRightArmDisableExpiresAt;
+    public bool IsArmDisabled(byte armSide) => armSide == 1 ? IsLeftArmDisabled : (armSide == 2 && IsRightArmDisabled);
+    public float ArmDisableDuration => Mathf.Max(1f, armDisableDuration);
+    public float HookRefScale
+    {
+        get
+        {
+            if (hipsBone != null && headBone != null)
+                return Mathf.Max(0.2f, Vector3.Distance(hipsBone.position, headBone.position));
+            return HeadWorldScale / 0.38f;
+        }
+    }
+    public float UpperArmHitRadius => Mathf.Max(0.12f, HookRefScale * 0.11f);
+    public float ForeArmHitRadius => Mathf.Max(0.10f, HookRefScale * 0.09f);
+    public float ArmHitRadius => UpperArmHitRadius;
+    public bool HasArmBones(bool leftArm)
+    {
+        return leftArm
+            ? (leftUpperArmBone != null && leftForeArmBone != null && leftHandBone != null)
+            : (rightUpperArmBone != null && rightForeArmBone != null && rightHandBone != null);
+    }
+    public bool TryGetArmSegment(bool leftArm, out Vector3 upperPos, out Vector3 elbowPos, out Vector3 handPos)
+    {
+        Transform upper = leftArm ? leftUpperArmBone : rightUpperArmBone;
+        Transform fore = leftArm ? leftForeArmBone : rightForeArmBone;
+        Transform hand = leftArm ? leftHandBone : rightHandBone;
+        if (upper != null && fore != null && hand != null)
+        {
+            upperPos = upper.position;
+            elbowPos = fore.position;
+            handPos = hand.position;
+            return true;
+        }
+        upperPos = elbowPos = handPos = Vector3.zero;
+        return false;
+    }
     public Vector3 GetFootWorldPosition(bool leftFoot)
     {
         Transform foot = leftFoot ? leftFootBone : rightFootBone;
@@ -248,6 +299,12 @@ public class TitanHealth : MonoBehaviour
             rightLegBone = animator.GetBoneTransform(HumanBodyBones.RightLowerLeg);
             leftFootBone = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
             rightFootBone = animator.GetBoneTransform(HumanBodyBones.RightFoot);
+            leftUpperArmBone = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+            leftForeArmBone = animator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+            leftHandBone = animator.GetBoneTransform(HumanBodyBones.LeftHand);
+            rightUpperArmBone = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+            rightForeArmBone = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+            rightHandBone = animator.GetBoneTransform(HumanBodyBones.RightHand);
             if (headBone != null && headBone.childCount > 0)
             {
                 for (int c = 0; c < headBone.childCount; c++)
@@ -269,6 +326,12 @@ public class TitanHealth : MonoBehaviour
             TitanFaceBlindIK blindIk = animator.GetComponent<TitanFaceBlindIK>();
             if (blindIk == null) blindIk = animator.gameObject.AddComponent<TitanFaceBlindIK>();
             blindIk.Initialize(this);
+            TitanArmDisableIK armIk = animator.GetComponent<TitanArmDisableIK>();
+            if (armIk == null) armIk = animator.gameObject.AddComponent<TitanArmDisableIK>();
+            armIk.Initialize(this);
+            TitanAttackIK attackIk = animator.GetComponent<TitanAttackIK>();
+            if (attackIk == null) attackIk = animator.gameObject.AddComponent<TitanAttackIK>();
+            attackIk.Initialize(this);
         }
         else
         {
@@ -287,6 +350,12 @@ public class TitanHealth : MonoBehaviour
                 else if (rightLegBone == null && (n == "mixamorig:RightLeg" || n == "RightLeg")) rightLegBone = t;
                 else if (leftFootBone == null && (n == "mixamorig:LeftFoot" || n == "LeftFoot")) leftFootBone = t;
                 else if (rightFootBone == null && (n == "mixamorig:RightFoot" || n == "RightFoot")) rightFootBone = t;
+                else if (leftUpperArmBone == null && (n == "mixamorig:LeftArm" || n == "LeftArm")) leftUpperArmBone = t;
+                else if (leftForeArmBone == null && (n == "mixamorig:LeftForeArm" || n == "LeftForeArm")) leftForeArmBone = t;
+                else if (leftHandBone == null && (n == "mixamorig:LeftHand" || n == "LeftHand")) leftHandBone = t;
+                else if (rightUpperArmBone == null && (n == "mixamorig:RightArm" || n == "RightArm")) rightUpperArmBone = t;
+                else if (rightForeArmBone == null && (n == "mixamorig:RightForeArm" || n == "RightForeArm")) rightForeArmBone = t;
+                else if (rightHandBone == null && (n == "mixamorig:RightHand" || n == "RightHand")) rightHandBone = t;
             }
             GameObject ikHost = animators.Length > 0 && animators[0] != null ? animators[0].gameObject : gameObject;
             TitanLegKnockdownIK legIk = ikHost.GetComponent<TitanLegKnockdownIK>();
@@ -295,6 +364,12 @@ public class TitanHealth : MonoBehaviour
             TitanFaceBlindIK blindIk = ikHost.GetComponent<TitanFaceBlindIK>();
             if (blindIk == null) blindIk = ikHost.AddComponent<TitanFaceBlindIK>();
             blindIk.Initialize(this);
+            TitanArmDisableIK armIk = ikHost.GetComponent<TitanArmDisableIK>();
+            if (armIk == null) armIk = ikHost.AddComponent<TitanArmDisableIK>();
+            armIk.Initialize(this);
+            TitanAttackIK attackIk = ikHost.GetComponent<TitanAttackIK>();
+            if (attackIk == null) attackIk = ikHost.AddComponent<TitanAttackIK>();
+            attackIk.Initialize(this);
         }
         if (napePoint != null)
         {
@@ -529,6 +604,32 @@ public class TitanHealth : MonoBehaviour
         networkKnockdownLegSide = legSide;
     }
 
+    public bool TryTriggerArmDisable(byte armSide, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (IsDead || IsBlinded || IsArmDisabled(armSide) || (armSide != 1 && armSide != 2))
+            return false;
+
+        ApplyArmDisableLocal(armSide, ArmDisableDuration, hitPoint, hitNormal);
+        return true;
+    }
+
+    public void ApplyArmDisableLocal(byte armSide, float duration, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (IsDead || IsBlinded || duration <= 0f || (armSide != 1 && armSide != 2))
+            return;
+
+        double expiry = Time.timeAsDouble + duration;
+        if (armSide == 1)
+            localLeftArmDisableExpiresAt = expiry;
+        else
+            localRightArmDisableExpiresAt = expiry;
+
+        if (titanAi != null)
+            titanAi.OnArmDisabled(armSide == 1);
+
+        PlayLocalHitEffect(hitPoint, hitNormal);
+    }
+
     public void ApplyNetworkDamage(float damage, bool deadlyStrike = false)
     {
         ApplyDamage(damage, true, NapeWorldPosition, -transform.forward, deadlyStrike);
@@ -581,6 +682,8 @@ public class TitanHealth : MonoBehaviour
             localBlindedEyeSide = 0;
             networkBlindExpiresAt = 0.0;
             networkBlindedEyeSide = 0;
+            localLeftArmDisableExpiresAt = 0.0;
+            localRightArmDisableExpiresAt = 0.0;
             if (networkDamage) return;
             AOTProgression.RecordTitanKilled();
 

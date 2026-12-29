@@ -7,7 +7,7 @@ using UnityEngine.SceneManagement;
 /// <summary>Connects the existing Eren, ODM and Titan components to the mission flow.</summary>
 public sealed class AOTGameRuntime : MonoBehaviour
 {
-    enum Page { Main, Missions, Party, Equipment, SkillTree, Family, Settings, Stats, Profile, Leaderboards, Results }
+    enum Page { Main, Missions, Party, Equipment, SkillTree, Family, Market, Inventory, Settings, Stats, Profile, Leaderboards, Results }
 
     // Family Spin UI state
     private bool familySpinning;
@@ -21,6 +21,28 @@ public sealed class AOTGameRuntime : MonoBehaviour
     private float familyCollectionScrollY;
     private AOTFamilyId familySpinPrevSelected = AOTFamilyId.None;
     private int familySpinPrevOwnedCount;
+
+    // Market & Inventory UI state
+    private AOTCosmeticItem marketLastItem;
+    private bool marketLastWasDuplicate;
+    private int marketLastRefund;
+    private string marketFeedback = string.Empty;
+    private float marketFeedbackUntil;
+    private string selectedInventoryItemId = "gas_white";
+    private bool selectedInventoryIsCrate;
+    private AOTCrateType selectedInventoryCrateType;
+    private bool showCrateBuyPrompt;
+    private AOTCrateType pendingOpenCrateType;
+    private bool crateAnimating;
+    private bool crateResultVisible;
+    private float crateAnimStartTime;
+    private const float CrateAnimDuration = 3.2f;
+    private const int CrateStripCount = 34;
+    private const int CrateWinnerIndex = 27;
+    private readonly List<AOTCosmeticItem> crateStrip = new List<AOTCosmeticItem>(CrateStripCount);
+    private AOTCrateType activeCrateAnimType;
+    private bool showCrateContents;
+    private AOTCrateType inspectCrateType;
     static AOTGameRuntime instance;
     public static bool IsRunning => instance != null;
     public static bool IsMenuOpen => instance != null && instance.menuScene;
@@ -45,6 +67,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
     bool missionSuccess;
     int missionReward;
     bool waitingForKey;
+    int rebindArmedFrame = -1;
     bool showQuitConfirm;
     bool fullscreen;
     int resolutionIndex;
@@ -352,17 +375,31 @@ public sealed class AOTGameRuntime : MonoBehaviour
         musicSource.Play();
     }
 
+    const float MinTitanSpawnSpacing = 22f;
+
     void ConfigureTitans(string sceneName)
     {
         if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
         TitanHealth[] placed = FindObjectsByType<TitanHealth>();
         int targetCount = AOTProgression.MissionTitanTarget;
+        var usedSpawns = new List<Vector3>(targetCount);
         int active = 0;
         for (int i = 0; i < placed.Length; i++)
         {
             TitanHealth titan = placed[i];
             if (titan == null) continue;
             if (active >= targetCount) { titan.gameObject.SetActive(false); continue; }
+
+            Vector3 position = GetTitanSpawnPoint(active, targetCount, usedSpawns);
+            usedSpawns.Add(position);
+            CharacterController cc = titan.GetComponent<CharacterController>();
+            bool ccWasEnabled = cc != null && cc.enabled;
+            if (ccWasEnabled) cc.enabled = false;
+            titan.transform.SetPositionAndRotation(
+                position,
+                Quaternion.LookRotation(new Vector3(-position.x, 0f, -position.z).normalized) * Quaternion.Euler(0f, Random.Range(-35f, 35f), 0f));
+            if (ccWasEnabled) cc.enabled = true;
+
             active++;
             titan.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
             if (AOTMultiplayer.IsConnected)
@@ -383,8 +420,10 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (prefab == null) { AOTOptionalObjectives.SyncTotalTitansOnMap(active); return; }
         for (int i = active; i < targetCount; i++)
         {
-            Vector3 position = GetTitanSpawnPoint(i, targetCount);
-            Quaternion rotation = Quaternion.LookRotation(new Vector3(-position.x, 0f, -position.z).normalized);
+            Vector3 position = GetTitanSpawnPoint(i, targetCount, usedSpawns);
+            usedSpawns.Add(position);
+            Quaternion rotation = Quaternion.LookRotation(new Vector3(-position.x, 0f, -position.z).normalized)
+                * Quaternion.Euler(0f, Random.Range(-35f, 35f), 0f);
             GameObject spawned = Instantiate(prefab, position, rotation);
             spawned.name = "Mission Titan " + (i + 1);
             TitanHealth health = spawned.GetComponent<TitanHealth>();
@@ -400,40 +439,118 @@ public sealed class AOTGameRuntime : MonoBehaviour
         AOTOptionalObjectives.SyncTotalTitansOnMap(targetCount);
     }
 
-    Vector3 GetTitanSpawnPoint(int index, int count)
+    static bool IsClearOfOtherTitans(Vector3 candidate, List<Vector3> usedSpawns, float minSpacing)
     {
-        float baseAngle = index * 2.39996323f;
-        float baseRadius = Mathf.Lerp(78f, 220f, (index + 0.5f) / Mathf.Max(1f, count));
-
-        // Try nearby points in a deterministic spiral. Roof/body colliders are
-        // rejected so Titans are never placed on top of residential houses.
-        for (int attempt = 0; attempt < 32; attempt++)
+        float minSqr = minSpacing * minSpacing;
+        for (int i = 0; i < usedSpawns.Count; i++)
         {
-            float radiusOffset = attempt == 0 ? 0f :
-                ((attempt + 1) / 2) * (attempt % 2 == 1 ? 4f : -4f);
-            float angle = baseAngle + attempt * 0.37f;
-            float radius = Mathf.Clamp(baseRadius + radiusOffset, 72f, 220f);
-            Vector3 candidate = new Vector3(Mathf.Sin(angle) * radius, 0f, Mathf.Cos(angle) * radius);
-            if (TryGetTitanSpawnGround(candidate, out Vector3 grounded))
-                return grounded;
+            Vector3 diff = candidate - usedSpawns[i];
+            diff.y = 0f;
+            if (diff.sqrMagnitude < minSqr)
+                return false;
+        }
+        return true;
+    }
+
+    Vector3 GetTitanSpawnPoint(int index, int count, List<Vector3> usedSpawns)
+    {
+        // Guarantee Titans on the East side across the river (x > 143 inside the district wall).
+        int eastSideQuota = count >= 6 ? 2 : (count >= 2 ? 1 : 0);
+        if (index < eastSideQuota)
+        {
+            float[] eastSpacings = { MinTitanSpawnSpacing, 12f, 6f };
+            for (int tier = 0; tier < eastSpacings.Length; tier++)
+            {
+                float minSpacing = eastSpacings[tier];
+                for (int attempt = 0; attempt < 64; attempt++)
+                {
+                    Vector3 candidate = new Vector3(Random.Range(146f, 196f), 0f, Random.Range(-125f, 125f));
+                    if (TryGetTitanSpawnGround(candidate, out Vector3 grounded) &&
+                        IsClearOfOtherTitans(grounded, usedSpawns, minSpacing))
+                    {
+                        return grounded;
+                    }
+                }
+            }
         }
 
-        // Outer ring is clear of both residential belts and the inside face of
-        // the district wall; scan it before using the final safe fallback.
+        // Guarantee at least 1 Titan in every region/sector of Shiganshina.
+        const int sectorCount = 6;
+        if (index < sectorCount)
+        {
+            float sectorSpan = (Mathf.PI * 2f) / sectorCount;
+            float sectorStart = index * sectorSpan;
+            float[] sectorRadii = { 110f, 175f };
+            float[] sectorSpacings = { MinTitanSpawnSpacing, 12f };
+            for (int tier = 0; tier < sectorSpacings.Length; tier++)
+            {
+                float minSpacing = sectorSpacings[tier];
+                for (int attempt = 0; attempt < 48; attempt++)
+                {
+                    float angle = sectorStart + Random.Range(0.05f, 0.95f) * sectorSpan;
+                    float radius = Random.Range(68f, Mathf.Min(215f, sectorRadii[tier] + 45f));
+                    Vector3 candidate = new Vector3(Mathf.Sin(angle) * radius, 0f, Mathf.Cos(angle) * radius);
+                    if (TryGetTitanSpawnGround(candidate, out Vector3 grounded) &&
+                        IsClearOfOtherTitans(grounded, usedSpawns, minSpacing))
+                    {
+                        return grounded;
+                    }
+                }
+            }
+        }
+
+        float[] spacingTiers = { MinTitanSpawnSpacing, 14f, 8f };
+        for (int tier = 0; tier < spacingTiers.Length; tier++)
+        {
+            float minSpacing = spacingTiers[tier];
+            int attempts = tier == 0 ? 64 : 40;
+            for (int attempt = 0; attempt < attempts; attempt++)
+            {
+                float angle = Random.Range(0f, Mathf.PI * 2f);
+                float radius = Random.Range(72f, 220f);
+                Vector3 candidate = new Vector3(Mathf.Sin(angle) * radius, 0f, Mathf.Cos(angle) * radius);
+                if (TryGetTitanSpawnGround(candidate, out Vector3 grounded) &&
+                    IsClearOfOtherTitans(grounded, usedSpawns, minSpacing))
+                {
+                    return grounded;
+                }
+            }
+        }
+
+        // Outer ring scan with spacing check before final safe fallback.
+        float startAngle = Random.Range(0f, Mathf.PI * 2f);
         for (int attempt = 0; attempt < 72; attempt++)
         {
-            float angle = baseAngle + attempt * (Mathf.PI * 2f / 72f);
+            float angle = startAngle + attempt * (Mathf.PI * 2f / 72f);
             Vector3 candidate = new Vector3(Mathf.Sin(angle) * 220f, 0f, Mathf.Cos(angle) * 220f);
-            if (TryGetTitanSpawnGround(candidate, out Vector3 grounded))
+            if (TryGetTitanSpawnGround(candidate, out Vector3 grounded) &&
+                IsClearOfOtherTitans(grounded, usedSpawns, 12f))
+            {
                 return grounded;
+            }
         }
 
-        return new Vector3(Mathf.Sin(baseAngle) * 220f, 0.15f, Mathf.Cos(baseAngle) * 220f);
+        return new Vector3(Mathf.Sin(startAngle) * 220f, 0.15f, Mathf.Cos(startAngle) * 220f);
+    }
+
+    static bool IsInsideEastCanalZone(Vector3 point)
+    {
+        return Mathf.Abs(point.x - 125f) <= 18f && point.z >= -202f && point.z <= 222f;
+    }
+
+    static bool IsInsideDistrictWall(Vector3 point)
+    {
+        // Keep spawns strictly inside Shiganshina's inner wall perimeter.
+        float horizSqr = point.x * point.x + point.z * point.z;
+        return horizSqr <= 200f * 200f && point.z <= 205f && point.z >= -205f;
     }
 
     static bool TryGetTitanSpawnGround(Vector3 candidate, out Vector3 grounded)
     {
         grounded = default;
+        if (!IsInsideDistrictWall(candidate) || IsInsideEastCanalZone(candidate))
+            return false;
+
         Vector3 rayOrigin = new Vector3(candidate.x, 180f, candidate.z);
         RaycastHit[] hits = Physics.RaycastAll(rayOrigin, Vector3.down, 260f,
             Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
@@ -445,15 +562,15 @@ public sealed class AOTGameRuntime : MonoBehaviour
         foreach (RaycastHit hit in hits)
         {
             if (hit.collider == null) continue;
-            if (IsResidentialHouse(hit.collider.transform)) return false;
+            if (IsBlockedSpawnObstacle(hit.collider.transform)) return false;
 
             if (IsTitanSpawnGroundCollider(hit))
             {
                 grounded = hit.point + Vector3.up * 0.15f;
-                return IsSpawnClearOfHouses(grounded);
+                return IsInsideDistrictWall(grounded) && !IsInsideEastCanalZone(grounded) && IsSpawnClearOfObstacles(grounded);
             }
 
-            if (!hasFallback && hit.normal.y >= 0.7f)
+            if (!hasFallback && hit.normal.y >= 0.7f && hit.point.y <= 1.2f)
             {
                 fallback = hit;
                 hasFallback = true;
@@ -462,48 +579,63 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
         if (!hasFallback) return false;
         grounded = fallback.point + Vector3.up * 0.15f;
-        return IsSpawnClearOfHouses(grounded);
+        return IsInsideDistrictWall(grounded) && !IsInsideEastCanalZone(grounded) && IsSpawnClearOfObstacles(grounded);
     }
 
     static bool IsTitanSpawnGroundCollider(RaycastHit hit)
     {
         if (hit.collider is TerrainCollider) return true;
         string objectName = hit.collider.gameObject.name;
-        if (objectName == "Surrounding Hills") return true;
+        // Never allow spawning on Surrounding Hills outside the district walls.
+        if (objectName == "Surrounding Hills") return false;
         return hit.normal.y >= 0.7f &&
+            hit.point.y <= 1.2f &&
             (objectName.IndexOf("Ground", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
              objectName.IndexOf("Terrain", System.StringComparison.OrdinalIgnoreCase) >= 0);
     }
 
     static readonly Collider[] spawnOverlapBuffer = new Collider[64];
 
-    static bool IsSpawnClearOfHouses(Vector3 point)
+    static bool IsSpawnClearOfObstacles(Vector3 point)
     {
-        Vector3 center = point + Vector3.up * 1.5f;
-        int hitCount = Physics.OverlapSphereNonAlloc(center, 1.5f, spawnOverlapBuffer,
+        Vector3 center = point + Vector3.up * 2.8f;
+        const float clearRadius = 5.5f;
+        int hitCount = Physics.OverlapSphereNonAlloc(center, clearRadius, spawnOverlapBuffer,
             Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
         if (hitCount == spawnOverlapBuffer.Length)
         {
-            // Fallback when buffer saturates so no nearby house collider is silently missed.
-            Collider[] nearby = Physics.OverlapSphere(center, 1.5f,
+            Collider[] nearby = Physics.OverlapSphere(center, clearRadius,
                 Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < nearby.Length; i++)
-                if (nearby[i] != null && IsResidentialHouse(nearby[i].transform)) return false;
+                if (nearby[i] != null && IsBlockedSpawnObstacle(nearby[i].transform)) return false;
             return true;
         }
         for (int i = 0; i < hitCount; i++)
-            if (spawnOverlapBuffer[i] != null && IsResidentialHouse(spawnOverlapBuffer[i].transform)) return false;
+            if (spawnOverlapBuffer[i] != null && IsBlockedSpawnObstacle(spawnOverlapBuffer[i].transform)) return false;
         return true;
     }
 
-    static bool IsResidentialHouse(Transform candidate)
+    static bool IsBlockedSpawnObstacle(Transform candidate)
     {
         for (Transform current = candidate; current != null; current = current.parent)
         {
             string objectName = current.name;
             if (objectName.StartsWith("Shiganshina House ", System.StringComparison.Ordinal) ||
-                objectName.StartsWith("Existing House Model | Outer Ward ", System.StringComparison.Ordinal))
+                objectName.StartsWith("Existing House Model | Outer Ward ", System.StringComparison.Ordinal) ||
+                objectName.Equals("Shiganshina_Medieval_Houses", System.StringComparison.OrdinalIgnoreCase) ||
+                objectName.IndexOf("House", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("WatchTower", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("Watch Tower", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("Commandery", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("HQ", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("Landmark", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("Canal", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("Savak", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("Wall", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objectName.IndexOf("Gate", System.StringComparison.OrdinalIgnoreCase) >= 0)
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -619,6 +751,8 @@ public sealed class AOTGameRuntime : MonoBehaviour
             case Page.Equipment: DrawEquipment(scale); break;
             case Page.SkillTree: DrawSkillTree(scale); break;
             case Page.Family: DrawFamilyPage(scale); break;
+            case Page.Market: DrawMarket(scale); break;
+            case Page.Inventory: DrawInventory(scale); break;
             case Page.Settings: DrawSettings(scale); break;
             case Page.Stats: DrawStats(scale); break;
             case Page.Profile: DrawProfile(scale); break;
@@ -674,12 +808,14 @@ public sealed class AOTGameRuntime : MonoBehaviour
             : "FAMILY";
         if (MenuButton(familyLabel, new Rect(x, y + 176f * scale, 350f * scale, 46f * scale), AOTFamilySystem.AvailableSpins > 0, scale))
             page = Page.Family;
-        if (MenuButton("STATS", new Rect(x, y + 230f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Stats;
-        if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 230f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Profile;
-        if (MenuButton("SETTINGS", new Rect(x, y + 284f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Settings;
-        if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 338f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Party;
-        if (MenuButton("OYUNDAN ÇIK", new Rect(x, y + 392f * scale, 350f * scale, 46f * scale), false, scale)) showQuitConfirm = true;
-        GUI.Label(new Rect(x - 100f * scale, y + 448f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
+        if (MenuButton("MARKET", new Rect(x, y + 230f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Market;
+        if (MenuButton("INVENTORY", new Rect(x + 182f * scale, y + 230f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Inventory;
+        if (MenuButton("STATS", new Rect(x, y + 284f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Stats;
+        if (MenuButton("PROFILE", new Rect(x + 182f * scale, y + 284f * scale, 168f * scale, 46f * scale), false, scale)) page = Page.Profile;
+        if (MenuButton("SETTINGS", new Rect(x, y + 338f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Settings;
+        if (MenuButton("FRIEND PARTY  /  CO-OP", new Rect(x, y + 392f * scale, 350f * scale, 46f * scale), false, scale)) page = Page.Party;
+        if (MenuButton("OYUNDAN ÇIK", new Rect(x, y + 446f * scale, 350f * scale, 46f * scale), false, scale)) showQuitConfirm = true;
+        GUI.Label(new Rect(x - 100f * scale, y + 502f * scale, 550f * scale, 28f * scale), "One district. One purpose. Humanity moves forward.", mutedStyle);
         DrawOnlineProfile(scale);
 
         GUI.enabled = prevEnabled;
@@ -850,6 +986,704 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
     }
 
+    void StartCrateOpenAnimation(AOTCrateType crateType)
+    {
+        if (!AOTCosmetics.TryOpenOwnedCrate(crateType, out AOTCosmeticItem rolled, out bool wasDup, out int refund))
+        {
+            marketFeedback = "Açılacak kasa yok.";
+            marketFeedbackUntil = Time.unscaledTime + 3f;
+            return;
+        }
+
+        activeCrateAnimType = crateType;
+        marketLastItem = rolled;
+        marketLastWasDuplicate = wasDup;
+        marketLastRefund = refund;
+        selectedInventoryIsCrate = false;
+        selectedInventoryItemId = rolled.id;
+
+        List<AOTCosmeticItem> pool = AOTCosmetics.GetCratePool(crateType);
+        crateStrip.Clear();
+        for (int i = 0; i < CrateStripCount; i++)
+        {
+            if (i == CrateWinnerIndex)
+                crateStrip.Add(rolled);
+            else if (pool.Count > 0)
+                crateStrip.Add(pool[Random.Range(0, pool.Count)]);
+            else
+                crateStrip.Add(rolled);
+        }
+
+        showCrateBuyPrompt = false;
+        crateAnimating = true;
+        crateResultVisible = false;
+        crateAnimStartTime = Time.unscaledTime;
+    }
+
+    void DrawCrateBuyPromptDialog(float scale)
+    {
+        AOTCrateDefinition crate = AOTCosmetics.GetCrate(pendingOpenCrateType);
+        Color prevColor = GUI.color;
+        GUI.color = new Color(0f, 0f, 0f, 0.72f);
+        GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+        GUI.color = prevColor;
+
+        float w = 480f * scale;
+        float h = 210f * scale;
+        float x = (Screen.width - w) * 0.5f;
+        float y = (Screen.height - h) * 0.5f;
+        DrawCard(new Rect(x, y, w, h));
+
+        GUI.color = crate.accentColor;
+        GUI.DrawTexture(new Rect(x, y, w, 4f * scale), Texture2D.whiteTexture);
+        GUI.color = prevColor;
+
+        GUI.Label(new Rect(x + 24f * scale, y + 26f * scale, w - 48f * scale, 34f * scale),
+            "KASA ENVANTERE EKLENDİ", headingStyle);
+        GUI.Label(new Rect(x + 24f * scale, y + 66f * scale, w - 48f * scale, 50f * scale),
+            crate.displayName + " satın alındı. Şimdi açmak ister misin?", bodyStyle);
+
+        float btnW = 190f * scale;
+        float btnH = 46f * scale;
+        float btnY = y + h - btnH - 26f * scale;
+        float gap = 24f * scale;
+        float startX = x + (w - (btnW * 2f + gap)) * 0.5f;
+
+        if (MenuButton("ŞİMDİ AÇ", new Rect(startX, btnY, btnW, btnH), true, scale))
+        {
+            StartCrateOpenAnimation(pendingOpenCrateType);
+        }
+        if (MenuButton("SONRA AÇ", new Rect(startX + btnW + gap, btnY, btnW, btnH), false, scale))
+        {
+            showCrateBuyPrompt = false;
+            marketFeedback = crate.displayName + " envantere eklendi.";
+            marketFeedbackUntil = Time.unscaledTime + 4f;
+        }
+    }
+
+    void DrawCrateAnimationOverlay(float scale)
+    {
+        Color prevColor = GUI.color;
+        GUI.color = new Color(0f, 0f, 0f, 0.80f);
+        GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+        GUI.color = prevColor;
+
+        float elapsed = Time.unscaledTime - crateAnimStartTime;
+        float t = Mathf.Clamp01(elapsed / CrateAnimDuration);
+        if (crateAnimating && t >= 1f)
+        {
+            crateAnimating = false;
+            crateResultVisible = true;
+        }
+
+        float eased = 1f - Mathf.Pow(1f - t, 3f);
+        AOTCrateDefinition crate = AOTCosmetics.GetCrate(activeCrateAnimType);
+
+        float panelW = Mathf.Min(Screen.width * 0.82f, 860f * scale);
+        float panelH = crateResultVisible ? 380f * scale : 240f * scale;
+        float px = (Screen.width - panelW) * 0.5f;
+        float py = (Screen.height - panelH) * 0.5f;
+        DrawCard(new Rect(px, py, panelW, panelH));
+
+        GUI.Label(new Rect(px + 24f * scale, py + 18f * scale, panelW - 48f * scale, 34f * scale),
+            crate.displayName + (crateAnimating ? "  /  AÇILIYOR..." : "  /  AÇILDI!"), headingStyle);
+
+        // Roulette strip
+        float stripX = px + 24f * scale;
+        float stripY = py + 62f * scale;
+        float stripW = panelW - 48f * scale;
+        float stripH = 128f * scale;
+        GUI.color = new Color(0.05f, 0.06f, 0.08f, 0.96f);
+        GUI.DrawTexture(new Rect(stripX, stripY, stripW, stripH), Texture2D.whiteTexture);
+        GUI.color = prevColor;
+
+        float cardW = 120f * scale;
+        float cardH = 104f * scale;
+        float cardGap = 10f * scale;
+        float stride = cardW + cardGap;
+        float startOffset = 2f * stride;
+        float targetOffset = CrateWinnerIndex * stride;
+        float currentOffset = Mathf.Lerp(startOffset, targetOffset, eased);
+        float centerX = stripW * 0.5f;
+
+        GUI.BeginGroup(new Rect(stripX, stripY, stripW, stripH));
+        for (int i = 0; i < crateStrip.Count; i++)
+        {
+            AOTCosmeticItem item = crateStrip[i];
+            if (item == null) continue;
+            float cx = centerX - currentOffset + i * stride - cardW * 0.5f;
+            if (cx + cardW < -10f || cx > stripW + 10f) continue;
+
+            float cy = (stripH - cardH) * 0.5f;
+            Color rarityCol = AOTCosmetics.GetRarityColor(item.rarity);
+            DrawCosmeticSwatch(new Rect(cx, cy, cardW, cardH), item, rarityCol);
+
+            GUI.color = new Color(0f, 0f, 0f, 0.72f);
+            GUI.DrawTexture(new Rect(cx + 3f, cy + cardH - 22f * scale, cardW - 6f, 19f * scale), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+            GUIStyle lbl = new GUIStyle(bodyStyle)
+            {
+                fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * scale)),
+                alignment = TextAnchor.MiddleCenter
+            };
+            GUI.Label(new Rect(cx + 4f, cy + cardH - 22f * scale, cardW - 8f, 19f * scale), item.displayName, lbl);
+        }
+        GUI.EndGroup();
+
+        // Center gold selector needle
+        GUI.color = new Color(1f, 0.86f, 0.30f, 1f);
+        GUI.DrawTexture(new Rect(stripX + stripW * 0.5f - 2f, stripY - 4f, 4f, stripH + 8f), Texture2D.whiteTexture);
+        GUI.color = prevColor;
+
+        if (crateResultVisible && marketLastItem != null)
+        {
+            Color rarityCol = AOTCosmetics.GetRarityColor(marketLastItem.rarity);
+            float resY = stripY + stripH + 20f * scale;
+            float sw = 96f * scale;
+            DrawCosmeticSwatch(new Rect(px + 28f * scale, resY, sw, sw), marketLastItem, rarityCol);
+
+            GUI.Label(new Rect(px + 144f * scale, resY + 4f * scale, panelW - 360f * scale, 34f * scale),
+                marketLastItem.displayName, headingStyle);
+            GUI.color = rarityCol;
+            GUI.Label(new Rect(px + 144f * scale, resY + 38f * scale, panelW - 360f * scale, 26f * scale),
+                AOTCosmetics.GetRarityName(marketLastItem.rarity) + "  •  " +
+                AOTCosmetics.GetCategoryName(marketLastItem.category) +
+                (marketLastWasDuplicate ? "  •  ZATEN VAR (+" + marketLastRefund + " CR)" : "  •  YENİ!"), bodyStyle);
+            GUI.color = prevColor;
+            GUI.Label(new Rect(px + 144f * scale, resY + 66f * scale, panelW - 360f * scale, 36f * scale),
+                marketLastItem.description, mutedStyle);
+
+            bool eq = AOTCosmetics.IsEquipped(marketLastItem.id);
+            if (MenuButton(eq ? "KUŞANILDI" : "KUŞAN",
+                new Rect(px + panelW - 200f * scale, resY + 2f * scale, 172f * scale, 42f * scale), !eq, scale, !eq))
+            {
+                AOTCosmetics.Equip(marketLastItem.id);
+            }
+            if (MenuButton("TAMAM",
+                new Rect(px + panelW - 200f * scale, resY + 52f * scale, 172f * scale, 42f * scale), false, scale))
+            {
+                crateResultVisible = false;
+            }
+        }
+    }
+
+    void DrawMarket(float scale)
+    {
+        bool prevEnabled = GUI.enabled;
+        if (showCrateBuyPrompt || showCrateContents || crateAnimating || crateResultVisible) GUI.enabled = false;
+
+        float x = Screen.width * 0.13f;
+        float y = Screen.height * 0.27f;
+        float totalW = Screen.width * 0.74f;
+        float gap = 24f * scale;
+        float cardW = (totalW - gap) * 0.5f;
+        float cardH = 264f * scale;
+
+        GUI.Label(new Rect(x, y - 42f * scale, 500f * scale, 36f * scale), "MARKET  /  KASALAR", headingStyle);
+
+        for (int i = 0; i < AOTCosmetics.AllCrates.Length; i++)
+        {
+            AOTCrateDefinition crate = AOTCosmetics.AllCrates[i];
+            float cx = x + i * (cardW + gap);
+            DrawCard(new Rect(cx, y, cardW, cardH));
+
+            Color prevColor = GUI.color;
+            GUI.color = crate.accentColor;
+            GUI.DrawTexture(new Rect(cx, y, cardW, 4f * scale), Texture2D.whiteTexture);
+            GUI.color = prevColor;
+
+            int ownedCount = AOTCosmetics.GetCrateCount(crate.type);
+            GUI.Label(new Rect(cx + 22f * scale, y + 18f * scale, cardW - 44f * scale, 36f * scale),
+                crate.displayName + (ownedCount > 0 ? "  (x" + ownedCount + ")" : ""), headingStyle);
+            GUI.Label(new Rect(cx + 22f * scale, y + 58f * scale, cardW - 44f * scale, 44f * scale),
+                crate.description, bodyStyle);
+            GUI.Label(new Rect(cx + 22f * scale, y + 108f * scale, cardW - 44f * scale, 30f * scale),
+                "Olasılıklar:  Nadir %60  •  Epik %28  •  Efsanevi %12", mutedStyle);
+            GUI.Label(new Rect(cx + 22f * scale, y + 144f * scale, cardW - 44f * scale, 32f * scale),
+                "FİYAT  /  ◆ " + crate.price + " CR", headingStyle);
+
+            bool canAfford = AOTProgression.Currency >= crate.price;
+            float btnAreaW = cardW - 44f * scale;
+            float infoBtnW = 128f * scale;
+            float buyBtnW = btnAreaW - infoBtnW - 12f * scale;
+            if (MenuButton(canAfford ? "SATIN AL  (" + crate.price + " CR)" : "YETERSİZ KREDİ",
+                new Rect(cx + 22f * scale, y + 190f * scale, buyBtnW, 48f * scale), canAfford, scale, canAfford))
+            {
+                if (AOTCosmetics.TryBuyCrate(crate.type))
+                {
+                    pendingOpenCrateType = crate.type;
+                    showCrateBuyPrompt = true;
+                }
+                else
+                {
+                    marketFeedback = "Yetersiz kredi.";
+                    marketFeedbackUntil = Time.unscaledTime + 3f;
+                }
+            }
+            if (MenuButton("İÇERİK",
+                new Rect(cx + 22f * scale + buyBtnW + 12f * scale, y + 190f * scale, infoBtnW, 48f * scale), false, scale))
+            {
+                inspectCrateType = crate.type;
+                showCrateContents = true;
+            }
+        }
+
+        float ry = y + cardH + 22f * scale;
+        if (Time.unscaledTime < marketFeedbackUntil && !string.IsNullOrEmpty(marketFeedback))
+            GUI.Label(new Rect(x, ry, totalW, 34f * scale), marketFeedback, headingStyle);
+
+        if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+        if (MenuButton("INVENTORY" + (AOTCosmetics.GetTotalCrateCount() > 0 ? "  (" + AOTCosmetics.GetTotalCrateCount() + ")" : ""),
+            new Rect(x + 186f * scale, Screen.height * 0.82f, 220f * scale, 44f * scale), false, scale)) page = Page.Inventory;
+
+        GUI.enabled = prevEnabled;
+        if (showCrateContents) DrawCrateContentsDialog(scale);
+        else if (showCrateBuyPrompt) DrawCrateBuyPromptDialog(scale);
+        else if (crateAnimating || crateResultVisible) DrawCrateAnimationOverlay(scale);
+    }
+
+    void DrawCrateContentsDialog(float scale)
+    {
+        AOTCrateDefinition crate = AOTCosmetics.GetCrate(inspectCrateType);
+        List<AOTCosmeticItem> pool = AOTCosmetics.GetCratePool(inspectCrateType);
+
+        Color prev = GUI.color;
+        GUI.color = new Color(0f, 0f, 0f, 0.78f);
+        GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+        GUI.color = prev;
+
+        float w = Mathf.Min(Screen.width * 0.80f, 780f * scale);
+        float h = 390f * scale;
+        float x = (Screen.width - w) * 0.5f;
+        float y = (Screen.height - h) * 0.5f;
+        DrawCard(new Rect(x, y, w, h));
+
+        GUI.color = crate.accentColor;
+        GUI.DrawTexture(new Rect(x, y, w, 4f * scale), Texture2D.whiteTexture);
+        GUI.color = prev;
+
+        GUI.Label(new Rect(x + 24f * scale, y + 18f * scale, w - 48f * scale, 34f * scale),
+            crate.displayName + "  /  İÇERİK", headingStyle);
+        GUI.Label(new Rect(x + 24f * scale, y + 52f * scale, w - 48f * scale, 26f * scale),
+            "Nadir %60  •  Epik %28  •  Efsanevi %12  (Zaten sahip olunan eşyada kredi iadesi verilir)", mutedStyle);
+
+        float padX = 24f * scale;
+        float cardGap = 14f * scale;
+        int cols = Mathf.Max(1, pool.Count);
+        float itemW = (w - padX * 2f - cardGap * (cols - 1)) / cols;
+        float itemY = y + 92f * scale;
+        float itemH = 212f * scale;
+
+        for (int i = 0; i < pool.Count; i++)
+        {
+            AOTCosmeticItem item = pool[i];
+            float ix = x + padX + i * (itemW + cardGap);
+            Color rarityCol = AOTCosmetics.GetRarityColor(item.rarity);
+            bool owned = AOTCosmetics.IsOwned(item.id);
+
+            DrawCard(new Rect(ix, itemY, itemW, itemH));
+            GUI.color = rarityCol;
+            GUI.DrawTexture(new Rect(ix, itemY, itemW, 3f * scale), Texture2D.whiteTexture);
+            GUI.color = prev;
+
+            float sw = Mathf.Min(itemW - 24f * scale, 100f * scale);
+            DrawCosmeticSwatch(new Rect(ix + (itemW - sw) * 0.5f, itemY + 14f * scale, sw, sw), item, rarityCol);
+
+            GUIStyle centerName = new GUIStyle(bodyStyle)
+            {
+                fontSize = Mathf.Max(11, Mathf.RoundToInt(13f * scale)),
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter
+            };
+            GUI.Label(new Rect(ix + 6f * scale, itemY + 122f * scale, itemW - 12f * scale, 26f * scale), item.displayName, centerName);
+
+            GUIStyle rarityStyle = new GUIStyle(mutedStyle)
+            {
+                fontSize = Mathf.Max(10, Mathf.RoundToInt(11f * scale)),
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter
+            };
+            GUI.color = rarityCol;
+            GUI.Label(new Rect(ix + 6f * scale, itemY + 148f * scale, itemW - 12f * scale, 22f * scale),
+                AOTCosmetics.GetRarityName(item.rarity), rarityStyle);
+            GUI.color = owned ? new Color(0.36f, 0.90f, 0.48f, 1f) : new Color(0.75f, 0.78f, 0.84f, 0.9f);
+            GUI.Label(new Rect(ix + 6f * scale, itemY + 174f * scale, itemW - 12f * scale, 22f * scale),
+                owned ? "SAHİPSİN ✓" : "ÇIKMADI", rarityStyle);
+            GUI.color = prev;
+        }
+
+        if (MenuButton("KAPAT", new Rect(x + (w - 180f * scale) * 0.5f, y + h - 62f * scale, 180f * scale, 42f * scale), true, scale))
+            showCrateContents = false;
+    }
+
+    void DrawInventory(float scale)
+    {
+        bool prevEnabled = GUI.enabled;
+        if (showCrateContents || crateAnimating || crateResultVisible) GUI.enabled = false;
+
+        float x = Screen.width * 0.13f;
+        float y = Screen.height * 0.27f;
+        float totalW = Screen.width * 0.74f;
+        float panelH = Screen.height * 0.51f;
+        float gap = 22f * scale;
+        float leftW = totalW * 0.58f;
+        float rightW = totalW - leftW - gap;
+        float rx = x + leftW + gap;
+
+        GUI.Label(new Rect(x, y - 42f * scale, 500f * scale, 36f * scale), "INVENTORY  /  ENVANTER", headingStyle);
+
+        // Left side: square grid with owned crates first, then cosmetic items in acquisition order
+        DrawCard(new Rect(x, y, leftW, panelH));
+
+        var ownedCrates = new List<AOTCrateDefinition>();
+        for (int i = 0; i < AOTCosmetics.AllCrates.Length; i++)
+        {
+            if (AOTCosmetics.GetCrateCount(AOTCosmetics.AllCrates[i].type) > 0)
+                ownedCrates.Add(AOTCosmetics.AllCrates[i]);
+        }
+
+        List<AOTCosmeticItem> owned = AOTCosmetics.GetOwnedItems();
+        int entryCount = ownedCrates.Count + owned.Count;
+
+        if (selectedInventoryIsCrate)
+        {
+            if (AOTCosmetics.GetCrateCount(selectedInventoryCrateType) <= 0)
+                selectedInventoryIsCrate = false;
+        }
+        if (!selectedInventoryIsCrate && (string.IsNullOrEmpty(selectedInventoryItemId) || !AOTCosmetics.IsOwned(selectedInventoryItemId)))
+        {
+            if (ownedCrates.Count > 0)
+            {
+                selectedInventoryIsCrate = true;
+                selectedInventoryCrateType = ownedCrates[0].type;
+            }
+            else if (owned.Count > 0)
+            {
+                selectedInventoryItemId = owned[0].id;
+            }
+        }
+
+        const int cols = 4;
+        float pad = 18f * scale;
+        float slotGap = 14f * scale;
+        float slotSize = Mathf.Floor((leftW - pad * 2f - slotGap * (cols - 1)) / cols);
+        float maxSlotsVisible = Mathf.Max(cols, Mathf.Floor((panelH - pad * 2f) / (slotSize + slotGap)) * cols);
+        int totalSlots = Mathf.Max((int)maxSlotsVisible, ((entryCount + cols - 1) / cols) * cols);
+
+        for (int i = 0; i < totalSlots; i++)
+        {
+            int col = i % cols;
+            int row = i / cols;
+            float sx = x + pad + col * (slotSize + slotGap);
+            float sy = y + pad + row * (slotSize + slotGap);
+            if (sy + slotSize > y + panelH - pad + 2f)
+                break;
+
+            Rect slotRect = new Rect(sx, sy, slotSize, slotSize);
+            if (i < ownedCrates.Count)
+            {
+                AOTCrateDefinition crate = ownedCrates[i];
+                int count = AOTCosmetics.GetCrateCount(crate.type);
+                bool selected = selectedInventoryIsCrate && selectedInventoryCrateType == crate.type;
+                Color border = selected ? new Color(1f, 0.88f, 0.42f, 1f) : crate.accentColor;
+
+                Color prev = GUI.color;
+                GUI.color = border;
+                GUI.DrawTexture(slotRect, Texture2D.whiteTexture);
+                GUI.color = new Color(0.09f, 0.10f, 0.13f, 1f);
+                GUI.DrawTexture(new Rect(sx + 2.5f, sy + 2.5f, slotSize - 5f, slotSize - 5f), Texture2D.whiteTexture);
+                GUI.color = new Color(crate.accentColor.r, crate.accentColor.g, crate.accentColor.b, 0.14f);
+                GUI.DrawTexture(new Rect(sx + 4f, sy + 18f * scale, slotSize - 8f, slotSize - 42f * scale), Texture2D.whiteTexture);
+                float iconSize = slotSize * 0.58f;
+                DrawCrateIcon(new Rect(sx + (slotSize - iconSize) * 0.5f, sy + (slotSize - iconSize) * 0.44f, iconSize, iconSize * 0.80f), crate.accentColor);
+                GUI.color = Color.white;
+
+                GUIStyle badgeStyle = new GUIStyle(mutedStyle)
+                {
+                    fontSize = Mathf.Max(9, Mathf.RoundToInt(10f * scale)),
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.UpperLeft
+                };
+                GUI.Label(new Rect(sx + 6f * scale, sy + 5f * scale, 48f * scale, 16f * scale), "KASA", badgeStyle);
+
+                GUIStyle countStyle = new GUIStyle(bodyStyle)
+                {
+                    fontSize = Mathf.Max(10, Mathf.RoundToInt(12f * scale)),
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.UpperRight
+                };
+                GUI.Label(new Rect(sx + slotSize - 38f * scale, sy + 5f * scale, 32f * scale, 18f * scale), "x" + count, countStyle);
+
+                GUI.color = new Color(0f, 0f, 0f, 0.72f);
+                GUI.DrawTexture(new Rect(sx + 3f * scale, sy + slotSize - 24f * scale, slotSize - 6f * scale, 21f * scale), Texture2D.whiteTexture);
+                GUI.color = prev;
+                GUIStyle nameStyle = new GUIStyle(bodyStyle)
+                {
+                    fontSize = Mathf.Max(9, Mathf.RoundToInt(10f * scale)),
+                    alignment = TextAnchor.MiddleCenter
+                };
+                GUI.Label(new Rect(sx + 4f * scale, sy + slotSize - 24f * scale, slotSize - 8f * scale, 21f * scale),
+                    crate.category == AOTCosmeticCategory.GasTrail ? "Gaz Kasası" : "Kılıç Kasası", nameStyle);
+
+                if (GUI.Button(slotRect, GUIContent.none, GUIStyle.none))
+                {
+                    selectedInventoryIsCrate = true;
+                    selectedInventoryCrateType = crate.type;
+                }
+            }
+            else if (i - ownedCrates.Count < owned.Count)
+            {
+                AOTCosmeticItem item = owned[i - ownedCrates.Count];
+                bool selected = !selectedInventoryIsCrate && item.id == selectedInventoryItemId;
+                bool equipped = AOTCosmetics.IsEquipped(item.id);
+                Color rarityCol = AOTCosmetics.GetRarityColor(item.rarity);
+
+                DrawCosmeticSwatch(slotRect, item, selected ? new Color(1f, 0.88f, 0.42f, 1f) : rarityCol);
+
+                GUIStyle badgeStyle = new GUIStyle(mutedStyle)
+                {
+                    fontSize = Mathf.Max(9, Mathf.RoundToInt(10f * scale)),
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.UpperLeft
+                };
+                Color prev = GUI.color;
+                GUI.color = new Color(0f, 0f, 0f, 0.65f);
+                GUI.DrawTexture(new Rect(sx + 4f * scale, sy + 4f * scale, 40f * scale, 16f * scale), Texture2D.whiteTexture);
+                GUI.color = Color.white;
+                GUI.Label(new Rect(sx + 7f * scale, sy + 4f * scale, 38f * scale, 16f * scale),
+                    item.category == AOTCosmeticCategory.GasTrail ? "GAZ" : "KILIÇ", badgeStyle);
+
+                if (equipped)
+                {
+                    GUI.color = new Color(0.24f, 0.72f, 0.36f, 0.92f);
+                    GUI.DrawTexture(new Rect(sx + slotSize - 22f * scale, sy + 4f * scale, 18f * scale, 18f * scale), Texture2D.whiteTexture);
+                    GUI.color = Color.white;
+                    GUIStyle checkStyle = new GUIStyle(bodyStyle)
+                    {
+                        fontSize = Mathf.Max(10, Mathf.RoundToInt(11f * scale)),
+                        fontStyle = FontStyle.Bold,
+                        alignment = TextAnchor.MiddleCenter
+                    };
+                    GUI.Label(new Rect(sx + slotSize - 22f * scale, sy + 4f * scale, 18f * scale, 18f * scale), "✓", checkStyle);
+                }
+
+                GUI.color = new Color(0f, 0f, 0f, 0.72f);
+                GUI.DrawTexture(new Rect(sx + 3f * scale, sy + slotSize - 22f * scale, slotSize - 6f * scale, 19f * scale), Texture2D.whiteTexture);
+                GUI.color = prev;
+                GUIStyle nameStyle = new GUIStyle(bodyStyle)
+                {
+                    fontSize = Mathf.Max(9, Mathf.RoundToInt(11f * scale)),
+                    alignment = TextAnchor.MiddleCenter
+                };
+                GUI.Label(new Rect(sx + 4f * scale, sy + slotSize - 22f * scale, slotSize - 8f * scale, 19f * scale),
+                    item.displayName, nameStyle);
+
+                if (GUI.Button(slotRect, GUIContent.none, GUIStyle.none))
+                {
+                    selectedInventoryIsCrate = false;
+                    selectedInventoryItemId = item.id;
+                }
+            }
+            else
+            {
+                Color prev = GUI.color;
+                GUI.color = new Color(0.08f, 0.09f, 0.11f, 0.55f);
+                GUI.DrawTexture(slotRect, Texture2D.whiteTexture);
+                GUI.color = new Color(1f, 1f, 1f, 0.08f);
+                GUI.DrawTexture(new Rect(sx, sy, slotSize, 1f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(sx, sy + slotSize - 1f, slotSize, 1f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(sx, sy, 1f, slotSize), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(sx + slotSize - 1f, sy, 1f, slotSize), Texture2D.whiteTexture);
+                GUI.color = prev;
+            }
+        }
+
+        // Right side: selected crate or cosmetic details
+        DrawCard(new Rect(rx, y, rightW, panelH));
+        if (selectedInventoryIsCrate)
+        {
+            AOTCrateDefinition selCrate = AOTCosmetics.GetCrate(selectedInventoryCrateType);
+            int selCount = AOTCosmetics.GetCrateCount(selectedInventoryCrateType);
+            Color prev = GUI.color;
+            GUI.color = selCrate.accentColor;
+            GUI.DrawTexture(new Rect(rx, y, rightW, 4f * scale), Texture2D.whiteTexture);
+            GUI.color = prev;
+
+            GUI.Label(new Rect(rx + 22f * scale, y + 18f * scale, rightW - 44f * scale, 34f * scale),
+                selCrate.displayName, headingStyle);
+
+            float previewBoxW = rightW - 44f * scale;
+            float previewBoxH = 122f * scale;
+            float previewBoxX = rx + 22f * scale;
+            float previewBoxY = y + 58f * scale;
+            GUI.color = new Color(0.06f, 0.07f, 0.09f, 0.92f);
+            GUI.DrawTexture(new Rect(previewBoxX, previewBoxY, previewBoxW, previewBoxH), Texture2D.whiteTexture);
+            GUI.color = new Color(selCrate.accentColor.r, selCrate.accentColor.g, selCrate.accentColor.b, 0.16f);
+            GUI.DrawTexture(new Rect(previewBoxX + 3f, previewBoxY + 3f, previewBoxW - 6f, previewBoxH - 6f), Texture2D.whiteTexture);
+            float bigIconW = 108f * scale;
+            float bigIconH = 82f * scale;
+            DrawCrateIcon(new Rect(previewBoxX + (previewBoxW - bigIconW) * 0.5f, previewBoxY + (previewBoxH - bigIconH) * 0.5f, bigIconW, bigIconH), selCrate.accentColor);
+            GUI.color = prev;
+
+            GUI.Label(new Rect(rx + 22f * scale, y + 188f * scale, rightW - 44f * scale, 26f * scale),
+                "ADET  /  x" + selCount, bodyStyle);
+            GUI.Label(new Rect(rx + 22f * scale, y + 216f * scale, rightW - 44f * scale, 52f * scale),
+                selCrate.description, mutedStyle);
+            GUI.Label(new Rect(rx + 22f * scale, y + 272f * scale, rightW - 44f * scale, 28f * scale),
+                "Nadir %60  •  Epik %28  •  Efsanevi %12", bodyStyle);
+
+            float invBtnAreaW = rightW - 44f * scale;
+            float invInfoW = 112f * scale;
+            float invOpenW = invBtnAreaW - invInfoW - 10f * scale;
+            if (MenuButton("KASAYI AÇ",
+                new Rect(rx + 22f * scale, y + panelH - 72f * scale, invOpenW, 48f * scale), true, scale, selCount > 0))
+            {
+                StartCrateOpenAnimation(selCrate.type);
+            }
+            if (MenuButton("İÇERİK",
+                new Rect(rx + 22f * scale + invOpenW + 10f * scale, y + panelH - 72f * scale, invInfoW, 48f * scale), false, scale))
+            {
+                inspectCrateType = selCrate.type;
+                showCrateContents = true;
+            }
+        }
+        else
+        {
+            AOTCosmeticItem selectedItem = AOTCosmetics.GetById(selectedInventoryItemId);
+            if (selectedItem != null)
+            {
+                Color rarityCol = AOTCosmetics.GetRarityColor(selectedItem.rarity);
+                float previewW = rightW - 44f * scale;
+                float previewH = 128f * scale;
+                DrawCosmeticSwatch(new Rect(rx + 22f * scale, y + 22f * scale, previewW, previewH), selectedItem, rarityCol);
+
+                GUI.Label(new Rect(rx + 22f * scale, y + 166f * scale, rightW - 44f * scale, 36f * scale),
+                    selectedItem.displayName, headingStyle);
+
+                Color prevCol = GUI.color;
+                GUI.color = rarityCol;
+                GUI.Label(new Rect(rx + 22f * scale, y + 202f * scale, rightW - 44f * scale, 26f * scale),
+                    AOTCosmetics.GetRarityName(selectedItem.rarity) + "  •  " + AOTCosmetics.GetCategoryName(selectedItem.category), bodyStyle);
+                GUI.color = prevCol;
+
+                GUI.Label(new Rect(rx + 22f * scale, y + 236f * scale, rightW - 44f * scale, 70f * scale),
+                    selectedItem.description, mutedStyle);
+
+                bool isEq = AOTCosmetics.IsEquipped(selectedItem.id);
+                if (MenuButton(isEq ? "KUŞANILDI" : "KUŞAN",
+                    new Rect(rx + 22f * scale, y + panelH - 72f * scale, rightW - 44f * scale, 48f * scale), !isEq, scale, !isEq))
+                {
+                    AOTCosmetics.Equip(selectedItem.id);
+                }
+            }
+        }
+
+        if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+        if (MenuButton("MARKET", new Rect(x + 186f * scale, Screen.height * 0.82f, 180f * scale, 44f * scale), false, scale)) page = Page.Market;
+
+        GUI.enabled = prevEnabled;
+        if (showCrateContents) DrawCrateContentsDialog(scale);
+        else if (crateAnimating || crateResultVisible) DrawCrateAnimationOverlay(scale);
+    }
+
+    void DrawCrateIcon(Rect rect, Color accentColor)
+    {
+        Color prev = GUI.color;
+        float x = rect.x;
+        float y = rect.y;
+        float w = rect.width;
+        float h = rect.height;
+
+        // Soft drop shadow
+        GUI.color = new Color(0f, 0f, 0f, 0.45f);
+        GUI.DrawTexture(new Rect(x + w * 0.06f, y + h * 0.90f, w * 0.88f, h * 0.12f), Texture2D.whiteTexture);
+
+        // Main lower crate body
+        float lidH = h * 0.30f;
+        float bodyY = y + lidH - h * 0.02f;
+        float bodyH = h - lidH;
+        float bodyX = x + w * 0.04f;
+        float bodyW = w * 0.92f;
+
+        // Outer metallic trim of body
+        GUI.color = new Color(0.28f, 0.31f, 0.37f, 1f);
+        GUI.DrawTexture(new Rect(bodyX, bodyY, bodyW, bodyH), Texture2D.whiteTexture);
+        // Recessed wooden/dark steel panel
+        GUI.color = new Color(0.14f, 0.16f, 0.20f, 1f);
+        float pad = Mathf.Max(2f, w * 0.06f);
+        GUI.DrawTexture(new Rect(bodyX + pad, bodyY + pad * 0.7f, bodyW - pad * 2f, bodyH - pad * 1.4f), Texture2D.whiteTexture);
+        // Horizontal slat lines for crate feel
+        GUI.color = new Color(0.08f, 0.09f, 0.12f, 0.9f);
+        GUI.DrawTexture(new Rect(bodyX + pad, bodyY + bodyH * 0.38f, bodyW - pad * 2f, Mathf.Max(1.5f, h * 0.028f)), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(bodyX + pad, bodyY + bodyH * 0.68f, bodyW - pad * 2f, Mathf.Max(1.5f, h * 0.028f)), Texture2D.whiteTexture);
+
+        // Crate lid (slightly wider overhang)
+        GUI.color = new Color(0.36f, 0.40f, 0.47f, 1f);
+        GUI.DrawTexture(new Rect(x, y, w, lidH), Texture2D.whiteTexture);
+        // Top bevel highlight
+        GUI.color = new Color(0.58f, 0.63f, 0.72f, 0.55f);
+        GUI.DrawTexture(new Rect(x + 2f, y + 2f, w - 4f, Mathf.Max(2f, lidH * 0.24f)), Texture2D.whiteTexture);
+        // Lid bottom seam shadow
+        GUI.color = new Color(0.05f, 0.06f, 0.08f, 0.92f);
+        GUI.DrawTexture(new Rect(x, y + lidH - Mathf.Max(2f, h * 0.04f), w, Mathf.Max(2f, h * 0.04f)), Texture2D.whiteTexture);
+
+        // Glowing accent stripe across lid & body sides
+        float strapW = Mathf.Max(4f, w * 0.11f);
+        float leftStrapX = x + w * 0.18f;
+        float rightStrapX = x + w * 0.82f - strapW;
+        GUI.color = Color.Lerp(accentColor, Color.white, 0.10f);
+        GUI.DrawTexture(new Rect(leftStrapX, y + 1f, strapW, h - 2f), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rightStrapX, y + 1f, strapW, h - 2f), Texture2D.whiteTexture);
+        // Accent trim bar along upper lid
+        GUI.color = new Color(accentColor.r, accentColor.g, accentColor.b, 0.85f);
+        GUI.DrawTexture(new Rect(x + w * 0.08f, y + lidH * 0.36f, w * 0.84f, Mathf.Max(2f, h * 0.055f)), Texture2D.whiteTexture);
+
+        // Corner rivets
+        float rSize = Mathf.Max(2f, w * 0.045f);
+        GUI.color = new Color(0.86f, 0.89f, 0.94f, 0.85f);
+        GUI.DrawTexture(new Rect(bodyX + rSize * 0.6f, bodyY + bodyH - rSize * 1.6f, rSize, rSize), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(bodyX + bodyW - rSize * 1.6f, bodyY + bodyH - rSize * 1.6f, rSize, rSize), Texture2D.whiteTexture);
+
+        // Central metallic clasp / lock plate
+        float claspW = w * 0.24f;
+        float claspH = h * 0.28f;
+        float claspX = x + (w - claspW) * 0.5f;
+        float claspY = y + lidH - claspH * 0.38f;
+        GUI.color = new Color(0.84f, 0.72f, 0.34f, 1f);
+        GUI.DrawTexture(new Rect(claspX, claspY, claspW, claspH), Texture2D.whiteTexture);
+        GUI.color = new Color(0.14f, 0.13f, 0.10f, 1f);
+        GUI.DrawTexture(new Rect(claspX + 2f, claspY + 2f, claspW - 4f, claspH - 4f), Texture2D.whiteTexture);
+        // Glowing keyhole/core dot matching crate color
+        float coreS = Mathf.Max(3f, claspW * 0.38f);
+        GUI.color = accentColor;
+        GUI.DrawTexture(new Rect(claspX + (claspW - coreS) * 0.5f, claspY + (claspH - coreS) * 0.5f, coreS, coreS), Texture2D.whiteTexture);
+
+        GUI.color = prev;
+    }
+
+    void DrawCosmeticSwatch(Rect rect, AOTCosmeticItem item, Color borderColor)
+    {
+        Color prev = GUI.color;
+        GUI.color = borderColor;
+        GUI.DrawTexture(rect, Texture2D.whiteTexture);
+
+        Rect inner = new Rect(rect.x + 2.5f, rect.y + 2.5f, rect.width - 5f, rect.height - 5f);
+        GUI.color = new Color(0.08f, 0.09f, 0.11f, 1f);
+        GUI.DrawTexture(inner, Texture2D.whiteTexture);
+
+        float halfW = inner.width * 0.5f;
+        Color leftCol = new Color(item.primaryColor.r, item.primaryColor.g, item.primaryColor.b, 1f);
+        Color rightCol = new Color(item.secondaryColor.r, item.secondaryColor.g, item.secondaryColor.b, 1f);
+        if (item.secondaryColor.a <= 0.01f)
+            rightCol = Color.Lerp(leftCol, new Color(0.08f, 0.09f, 0.11f, 1f), 0.35f);
+
+        GUI.color = leftCol;
+        GUI.DrawTexture(new Rect(inner.x, inner.y, halfW, inner.height), Texture2D.whiteTexture);
+        GUI.color = rightCol;
+        GUI.DrawTexture(new Rect(inner.x + halfW, inner.y, halfW, inner.height), Texture2D.whiteTexture);
+        GUI.color = prev;
+    }
+
     void DrawMissions(float scale)
     {
         float x = Screen.width * 0.13f;
@@ -871,7 +1705,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         DrawCard(new Rect(rx, y, Screen.width * 0.27f, Screen.height * 0.44f));
         GUI.Label(new Rect(rx + 24f * scale, y + 20f * scale, 430f * scale, 44f * scale), "SHIGANSHINA DISTRICT", headingStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 70f * scale, 430f * scale, 36f * scale), "CLASS  /  " + RankLabels[(int)selectedRank], bodyStyle);
-        GUI.Label(new Rect(rx + 24f * scale, y + 111f * scale, 430f * scale, 36f * scale), "TITANS  /  " + AOTProgression.GetTitanCount(selectedRank), bodyStyle);
+        GUI.Label(new Rect(rx + 24f * scale, y + 111f * scale, 430f * scale, 36f * scale), "TITANS  /  " + AOTProgression.GetTitanCountRangeLabel(selectedRank), bodyStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 152f * scale, 430f * scale, 36f * scale),
             "ÖDÜL / TİTAN  /  " + AOTSkillSystem.GetXpPerTitan(selectedRank) + " XP • " + AOTSkillSystem.GetCreditsPerTitan(selectedRank) + " CR", bodyStyle);
         GUI.Label(new Rect(rx + 24f * scale, y + 193f * scale, 430f * scale, 36f * scale), "RESUPPLY  /  " + AOTProgression.GetSupplyCount(selectedRank), bodyStyle);
@@ -1550,25 +2384,10 @@ public sealed class AOTGameRuntime : MonoBehaviour
             Rect rect = new Rect(x + column * 310f * scale, y + (255f + row * 42f) * scale, 285f * scale, 34f * scale);
             string label = waitingForKey && waitingAction == RebindActions[i]
                 ? RebindLabels[i] + "  /  PRESS KEY" : RebindLabels[i] + "  /  " + TitanKeybinds.Get(RebindActions[i]);
-            if (MenuButton(label, rect, false, scale)) { waitingForKey = true; waitingAction = RebindActions[i]; }
-        }
-        string[] qualityNames = QualitySettings.names;
-        if (qualityNames.Length == 0) qualityNames = new[] { "DEFAULT" };
-        if (MenuButton("GRAPHICS  /  " + qualityNames[qualityIndex % qualityNames.Length],
-            new Rect(x + 650f * scale, y + 255f * scale, 240f * scale, 42f * scale), false, scale))
-        {
-            if (performanceModeApplied)
-                ApplyPerformanceMode(false);
-            qualityIndex = (qualityIndex + 1) % qualityNames.Length;
-            QualitySettings.SetQualityLevel(qualityIndex, true);
-            PlayerPrefs.SetInt("AOT_QualityLevel", qualityIndex);
-            PlayerPrefs.Save();
-            CapturePerformanceBaseline(true);
-            if (performanceMode)
-                ApplyPerformanceMode(true);
+            if (MenuButton(label, rect, false, scale)) { waitingForKey = true; waitingAction = RebindActions[i]; rebindArmedFrame = Time.frameCount; }
         }
         if (MenuButton("DISPLAY  /  " + (fullscreen ? "FULLSCREEN" : "WINDOWED"),
-            new Rect(x + 650f * scale, y + 307f * scale, 240f * scale, 42f * scale), false, scale))
+            new Rect(x + 650f * scale, y + 255f * scale, 240f * scale, 42f * scale), false, scale))
         {
             fullscreen = !fullscreen;
             Screen.fullScreen = fullscreen;
@@ -1576,7 +2395,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             PlayerPrefs.Save();
         }
         if (MenuButton("RESOLUTION  /  " + Screen.width + " × " + Screen.height,
-            new Rect(x + 650f * scale, y + 359f * scale, 240f * scale, 42f * scale), false, scale))
+            new Rect(x + 650f * scale, y + 307f * scale, 240f * scale, 42f * scale), false, scale))
         {
             Resolution[] resolutions = Screen.resolutions;
             if (resolutions.Length > 0)
@@ -1590,12 +2409,21 @@ public sealed class AOTGameRuntime : MonoBehaviour
             }
         }
         if (MenuButton("PERFORMANCE MODE  /  " + (performanceMode ? "ON" : "OFF"),
-            new Rect(x + 650f * scale, y + 411f * scale, 240f * scale, 42f * scale), performanceMode, scale))
+            new Rect(x + 650f * scale, y + 359f * scale, 240f * scale, 42f * scale), performanceMode, scale))
         {
             performanceMode = !performanceMode;
             PlayerPrefs.SetInt(PerformanceModePrefKey, performanceMode ? 1 : 0);
             PlayerPrefs.Save();
             ApplyPerformanceMode(performanceMode);
+        }
+        if (AOTSkillSystem.HasAutoNapeLock)
+        {
+            bool autoNapeEnabled = AOTSkillSystem.IsAutoNapeLockEnabled;
+            if (MenuButton("AUTO NAPE LOCK  /  " + (autoNapeEnabled ? "ON" : "OFF"),
+                new Rect(x + 650f * scale, y + 411f * scale, 240f * scale, 42f * scale), autoNapeEnabled, scale))
+            {
+                AOTSkillSystem.IsAutoNapeLockEnabled = !autoNapeEnabled;
+            }
         }
         if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
     }
@@ -1959,6 +2787,27 @@ public sealed class AOTGameRuntime : MonoBehaviour
         smallHudStyle.normal.textColor = new Color(0.92f, 0.86f, 0.68f, 0.90f);
         GUI.Label(new Rect(cx - 70f * scale, topY - 22f * scale, 140f * scale, 18f * scale),
             "CAN  " + player.currentHealth, smallHudStyle);
+
+        // Yeager Family exclusive Shifter gauge (strictly hidden for all other families)
+        AOTAttackTitanShifter shifter = player.GetComponent<AOTAttackTitanShifter>();
+        if (shifter != null && shifter.IsYeagerPlayer)
+        {
+            float shRatio = Mathf.Clamp01(shifter.ShifterPercent / 100f);
+            float shW = clusterW * 0.62f;
+            float shH = 10f * scale;
+            float shX = cx - shW * 0.5f;
+            float shY = topY - 40f * scale;
+            Color shFill = shifter.IsTitanForm
+                ? new Color(0.92f, 0.54f, 0.16f, 0.96f)
+                : (shRatio >= 0.999f ? new Color(0.24f, 0.92f, 0.52f, 0.98f) : new Color(0.18f, 0.62f, 0.38f, 0.94f));
+            DrawGoldFramedBar(new Rect(shX, shY, shW, shH), shRatio,
+                shFill, new Color(0.75f, 1.0f, 0.85f, 0.40f), darkTrack, goldTrim, scale);
+            smallHudStyle.normal.textColor = shRatio >= 0.999f ? new Color(0.55f, 1.0f, 0.72f, 0.98f) : new Color(0.84f, 0.94f, 0.88f, 0.92f);
+            string shText = shifter.IsTitanForm
+                ? $"ATTACK TITAN  %{Mathf.CeilToInt(shifter.ShifterPercent)}"
+                : (shRatio >= 0.999f ? $"SHIFTER  %100  [{AOTAttackTitanShifter.TransformHotkey}]" : $"SHIFTER  %{Mathf.FloorToInt(shifter.ShifterPercent)}");
+            GUI.Label(new Rect(shX, shY - 17f * scale, shW, 16f * scale), shText, smallHudStyle);
+        }
 
         if (AOTSupplyStation.IsAnyInRange(player.transform))
         {
@@ -2665,20 +3514,36 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
     void CaptureRebind()
     {
-        Event e = Event.current;
-        if (e == null) return;
-        if (e.type == EventType.KeyDown && e.keyCode != KeyCode.None)
+        if (Time.frameCount <= rebindArmedFrame)
+            return;
+
+        if (Input.GetKeyDown(KeyCode.Escape))
         {
-            if (e.keyCode == KeyCode.Escape) waitingForKey = false;
-            else { TitanKeybinds.Set(waitingAction, e.keyCode); waitingForKey = false; }
-            e.Use();
-        }
-        else if (e.type == EventType.MouseDown &&
-            (waitingAction == TitanKeybinds.Action.Attack || waitingAction == TitanKeybinds.Action.LeftHook || waitingAction == TitanKeybinds.Action.RightHook))
-        {
-            TitanKeybinds.Set(waitingAction, (KeyCode)((int)KeyCode.Mouse0 + e.button));
             waitingForKey = false;
-            e.Use();
+            return;
+        }
+
+        foreach (KeyCode key in System.Enum.GetValues(typeof(KeyCode)))
+        {
+            if (key == KeyCode.None || key == KeyCode.Escape || (key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6))
+                continue;
+            if (!Input.GetKeyDown(key)) continue;
+            TitanKeybinds.Set(waitingAction, key);
+            waitingForKey = false;
+            return;
+        }
+
+        bool isAttack = waitingAction == TitanKeybinds.Action.Attack;
+        bool isHook = waitingAction == TitanKeybinds.Action.LeftHook || waitingAction == TitanKeybinds.Action.RightHook;
+        if (isAttack || isHook)
+        {
+            for (int i = 0; i <= 6; i++)
+            {
+                if (!Input.GetMouseButtonDown(i)) continue;
+                TitanKeybinds.Set(waitingAction, (KeyCode)((int)KeyCode.Mouse0 + i));
+                waitingForKey = false;
+                return;
+            }
         }
     }
 

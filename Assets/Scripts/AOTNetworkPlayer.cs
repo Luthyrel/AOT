@@ -90,6 +90,17 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     bool serverSmithUsed;
     public readonly NetworkVariable<double> LastGasExpiresAt = new(0.0);
 
+    // Yeager Attack Titan Shifter synced state (server-authoritative)
+    public readonly NetworkVariable<bool> IsTitanShifted = new(false);
+    public readonly NetworkVariable<float> ShifterCharge = new(0f);
+    public readonly NetworkVariable<bool> TitanHardeningActive = new(false);
+    public readonly NetworkVariable<int> TitanActionCounter = new(0);
+    public readonly NetworkVariable<byte> TitanActionType = new(0);
+    float serverRoarReadyAt;
+    float serverKickReadyAt;
+    float serverHardeningReadyAt;
+    float serverPunchReadyAt;
+
     bool spectating;
     bool spectatorNoTargets;
     ulong spectateTargetClientId = NoReviver;
@@ -214,7 +225,10 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     void Update()
     {
         if (IsServer)
+        {
             UpdateServerDownedAndRevive();
+            UpdateServerTitanShifter();
+        }
         if (IsServer && AOTProgression.MissionActive && Time.unscaledTime >= nextMissionTimerSync)
         {
             nextMissionTimerSync = Time.unscaledTime + 0.5f;
@@ -1372,6 +1386,287 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         Time.timeScale = 1f;
         StartMissionClientRpc(missionRank, objectivesMask);
         NetworkManager.SceneManager.LoadScene("ShiganshinaDistrict", UnityEngine.SceneManagement.LoadSceneMode.Single);
+    }
+
+    // -------------------------------------------------------------------------
+    // Yeager Attack Titan Shifter — Server-Authoritative Multiplayer Sync
+    // -------------------------------------------------------------------------
+
+    void UpdateServerTitanShifter()
+    {
+        if (!IsServer) return;
+
+        if (!AOTProgression.MissionActive || Dead.Value || Downed.Value)
+        {
+            if (IsTitanShifted.Value)
+                RevertTitanOnServer();
+            return;
+        }
+
+        if (!IsTitanShifted.Value)
+            return;
+
+        float dt = Time.deltaTime;
+
+        AOTAttackTitanShifter shifter = GetComponent<AOTAttackTitanShifter>();
+        float drain = shifter != null ? shifter.shifterDrainPerSecond : 1.15f;
+        if (TitanHardeningActive.Value)
+            drain += shifter != null ? shifter.hardeningExtraDrainPerSecond : 3.25f;
+        ShifterCharge.Value = Mathf.Max(0f, ShifterCharge.Value - drain * dt);
+        if (ShifterCharge.Value <= 0f)
+            RevertTitanOnServer();
+    }
+
+    public void NotifyHumanDamageForShifter(float damage)
+    {
+        if (!IsOwner || !IsSpawned || damage <= 0f) return;
+        if (IsServer) AddShifterChargeOnServer(damage);
+        else NotifyHumanDamageForShifterServerRpc(damage);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void NotifyHumanDamageForShifterServerRpc(float damage)
+    {
+        AddShifterChargeOnServer(damage);
+    }
+
+    void AddShifterChargeOnServer(float damage)
+    {
+        if (!IsServer || SelectedFamily.Value != (int)AOTFamilyId.Yeager || IsTitanShifted.Value) return;
+        if (damage <= 0f || Dead.Value || Downed.Value) return;
+        AOTAttackTitanShifter shifter = GetComponent<AOTAttackTitanShifter>();
+        float req = shifter != null ? Mathf.Max(1f, shifter.damagePerFullCharge) : 36f;
+        float gain = (Mathf.Clamp(damage, 0f, 5000f) / req) * 100f;
+        ShifterCharge.Value = Mathf.Clamp(ShifterCharge.Value + gain, 0f, 100f);
+    }
+
+    public void RequestTitanTransform()
+    {
+        if (!IsOwner || !IsSpawned) return;
+        if (IsServer) TransformToTitanOnServer();
+        else RequestTitanTransformServerRpc();
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void RequestTitanTransformServerRpc()
+    {
+        TransformToTitanOnServer();
+    }
+
+    void TransformToTitanOnServer()
+    {
+        if (!IsServer || IsTitanShifted.Value || Dead.Value || Downed.Value) return;
+        if (SelectedFamily.Value != (int)AOTFamilyId.Yeager) return;
+        if (ShifterCharge.Value < 99.9f) return;
+
+        IsTitanShifted.Value = true;
+        ShifterCharge.Value = 100f;
+        TitanHardeningActive.Value = false;
+        TitanActionType.Value = 6; // dedicated transformation VFX (not roar sphere)
+        TitanActionCounter.Value++;
+
+        if (controller != null)
+        {
+            controller.currentHealth = controller.maxHealth;
+            Health.Value = controller.maxHealth;
+        }
+    }
+
+    public void RequestTitanRevert()
+    {
+        if (!IsOwner || !IsSpawned) return;
+        if (IsServer) RevertTitanOnServer();
+        else RequestTitanRevertServerRpc();
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void RequestTitanRevertServerRpc()
+    {
+        RevertTitanOnServer();
+    }
+
+    void RevertTitanOnServer()
+    {
+        if (!IsServer || !IsTitanShifted.Value) return;
+        IsTitanShifted.Value = false;
+        TitanHardeningActive.Value = false;
+
+        if (controller != null)
+        {
+            controller.currentHealth = controller.maxHealth;
+            Health.Value = controller.maxHealth;
+        }
+    }
+
+    public void RequestTitanSkill(byte skillCode)
+    {
+        if (!IsOwner || !IsSpawned || !IsTitanShifted.Value) return;
+        if (IsServer) ExecuteTitanSkillOnServer(skillCode);
+        else RequestTitanSkillServerRpc(skillCode);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void RequestTitanSkillServerRpc(byte skillCode)
+    {
+        ExecuteTitanSkillOnServer(skillCode);
+    }
+
+    void ExecuteTitanSkillOnServer(byte skillCode)
+    {
+        if (!IsServer || !IsTitanShifted.Value || Dead.Value || Downed.Value) return;
+        AOTAttackTitanShifter shifter = GetComponent<AOTAttackTitanShifter>();
+        float now = Time.time;
+
+        // 1 = Roar, 2 = Kick, 3 = Hardening, 10 = PunchL, 11 = PunchR
+        if (skillCode == 1)
+        {
+            float cd = shifter != null ? shifter.roarCooldown : 12f;
+            if (now < serverRoarReadyAt) return;
+            serverRoarReadyAt = now + Mathf.Max(0.5f, cd - 0.3f);
+
+            float radius = shifter != null ? shifter.roarRadius : 28f;
+            float gainPerHit = shifter != null ? shifter.roarShifterGainPerHit : 1.5f;
+            StartCoroutine(ServerRoarPulseCoroutine(radius, gainPerHit));
+
+            TitanActionType.Value = 1;
+            TitanActionCounter.Value++;
+        }
+        else if (skillCode == 2)
+        {
+            float cd = shifter != null ? shifter.kickCooldown : 7f;
+            if (now < serverKickReadyAt) return;
+            serverKickReadyAt = now + Mathf.Max(0.5f, cd - 0.3f);
+
+            float range = shifter != null ? shifter.kickRange : 13.5f;
+            float radius = shifter != null ? shifter.kickRadius : 6.0f;
+            float baseDmg = shifter != null ? shifter.kickDamage : 55f;
+            float kickDmg = TitanHardeningActive.Value ? 99999f : baseDmg;
+            Vector3 hitCenter = transform.position + transform.forward * (range * 0.55f);
+            ApplyServerTitanAreaDamage(hitCenter, radius, kickDmg);
+
+            TitanActionType.Value = 2;
+            TitanActionCounter.Value++;
+        }
+        else if (skillCode == 3)
+        {
+            if (now < serverHardeningReadyAt) return;
+            serverHardeningReadyAt = now + 0.4f;
+            bool nextState = !TitanHardeningActive.Value;
+            TitanHardeningActive.Value = nextState;
+        }
+        else if (skillCode == 10 || skillCode == 11)
+        {
+            float cd = shifter != null ? shifter.punchCooldown : 0.85f;
+            if (now < serverPunchReadyAt) return;
+            serverPunchReadyAt = now + Mathf.Max(0.2f, cd - 0.1f);
+
+            float range = shifter != null ? shifter.punchRange : 11.5f;
+            float radius = shifter != null ? shifter.punchRadius : 5.0f;
+            Vector3 hitCenter = transform.position + transform.forward * (range * 0.55f);
+            bool hardened = TitanHardeningActive.Value;
+            float rSqr = radius * radius;
+            var titans = TitanHealth.ActiveTitans;
+            for (int i = titans.Count - 1; i >= 0; i--)
+            {
+                TitanHealth t = titans[i];
+                if (t == null || t.IsDead) continue;
+                Vector3 diff = t.transform.position - hitCenter;
+                diff.y = 0f;
+                if (diff.sqrMagnitude > rSqr) continue;
+                float dmg = Mathf.Max(1f, Mathf.Max(2f, t.maxHealth) * (hardened ? 1.15f : 0.51f));
+                Vector3 knockDir = transform.forward;
+                knockDir.y = 0f;
+                if (knockDir.sqrMagnitude > 0.001f) knockDir.Normalize();
+                AOTNetworkTitan netTitan = t.GetComponent<AOTNetworkTitan>();
+                if (netTitan != null && netTitan.IsSpawned)
+                    netTitan.ApplyReflectedDamageOnServer(dmg);
+                else
+                    t.TakeDamage(dmg, t.NapeWorldPosition, -knockDir, false);
+                if (!t.IsDead)
+                {
+                    CharacterController tcc = t.GetComponent<CharacterController>();
+                    Vector3 push = knockDir * 9.5f;
+                    if (tcc != null && tcc.enabled) tcc.Move(push);
+                    else t.transform.position += push;
+                }
+            }
+
+            TitanActionType.Value = skillCode == 10 ? (byte)3 : (byte)4;
+            TitanActionCounter.Value++;
+        }
+        else if (skillCode == 12)
+        {
+            TitanActionType.Value = 5; // jump takeoff sync
+            TitanActionCounter.Value++;
+        }
+    }
+
+    int ApplyServerTitanAreaDamage(Vector3 center, float radius, float damage)
+    {
+        int hits = 0;
+        float rSqr = radius * radius;
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = titans.Count - 1; i >= 0; i--)
+        {
+            TitanHealth t = titans[i];
+            if (t == null || t.IsDead) continue;
+            Vector3 diff = t.transform.position - center;
+            diff.y = 0f;
+            if (diff.sqrMagnitude > rSqr) continue;
+
+            AOTNetworkTitan netTitan = t.GetComponent<AOTNetworkTitan>();
+            if (netTitan != null && netTitan.IsSpawned)
+                netTitan.ApplyReflectedDamageOnServer(damage);
+            else
+                t.TakeDamage(damage, t.NapeWorldPosition, -transform.forward, false);
+            hits++;
+        }
+        return hits;
+    }
+
+    System.Collections.IEnumerator ServerRoarPulseCoroutine(float radius, float gainPerHit)
+    {
+        // 4 gentle pulses over ~1.4s — never 1-shots Titans, nudges them back gently
+        const int pulseCount = 4;
+        const float pulseInterval = 0.35f;
+        float rSqr = radius * radius;
+        Vector3 origin = transform.position;
+        for (int p = 0; p < pulseCount; p++)
+        {
+            if (!IsServer || !IsTitanShifted.Value) yield break;
+            int hits = 0;
+            var titans = TitanHealth.ActiveTitans;
+            for (int i = titans.Count - 1; i >= 0; i--)
+            {
+                TitanHealth t = titans[i];
+                if (t == null || t.IsDead) continue;
+                Vector3 diff = t.transform.position - origin;
+                diff.y = 0f;
+                if (diff.sqrMagnitude > rSqr) continue;
+
+                float dmg = Mathf.Max(1f, Mathf.Max(2f, t.maxHealth) * 0.14f);
+                Vector3 pushDir = diff.sqrMagnitude > 0.001f ? diff.normalized : transform.forward;
+                AOTNetworkTitan netTitan = t.GetComponent<AOTNetworkTitan>();
+                if (netTitan != null && netTitan.IsSpawned)
+                    netTitan.ApplyReflectedDamageOnServer(dmg);
+                else
+                    t.TakeDamage(dmg, t.NapeWorldPosition, -pushDir, false);
+
+                if (!t.IsDead)
+                {
+                    CharacterController tcc = t.GetComponent<CharacterController>();
+                    Vector3 nudge = pushDir * 3.2f;
+                    if (tcc != null && tcc.enabled) tcc.Move(nudge);
+                    else t.transform.position += nudge;
+                }
+                hits++;
+            }
+            if (hits > 0 && gainPerHit > 0f)
+                ShifterCharge.Value = Mathf.Clamp(ShifterCharge.Value + hits * (gainPerHit * 0.35f), 0f, 100f);
+
+            if (p < pulseCount - 1)
+                yield return new WaitForSeconds(pulseInterval);
+        }
     }
 
     static string GetLocalNickname()

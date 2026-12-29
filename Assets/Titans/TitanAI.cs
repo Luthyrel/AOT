@@ -1,9 +1,27 @@
-
 using UnityEngine;
+using Unity.Netcode;
 
 [RequireComponent(typeof(CharacterController))]
 public class TitanAI : MonoBehaviour
 {
+    public enum TitanAttackType : byte
+    {
+        None = 0,
+        MouthGrab = 1,
+        ArmGrab = 2,
+        FootStomp = 3,
+        Punch = 4
+    }
+
+    public enum TitanAttackPhase : byte
+    {
+        None = 0,
+        Telegraph = 1,
+        Active = 2,
+        Holding = 3,
+        Recovery = 4
+    }
+
     [Header("Detection")]
     public float detectionRange = 40f;
 
@@ -13,20 +31,57 @@ public class TitanAI : MonoBehaviour
     public float turnSpeed = 35f;
     public float gravity = -20f;
 
-    [Header("Attack")]
-    public float attackCooldown = 2f;
-    [Tooltip("Base punch strength. Damage is reduced in distance bands inside the existing attack range.")]
+    [Header("Attack Damage & Recovery")]
     public int damage = 25;
-    public float attackRange = 3.5f;
-    public float attackAngle = 65f;
+    public float globalAttackRecovery = 1.1f;
 
-    [Header("Punch Timing")]
-    public float leftPunchHitDelay = 0.7f;
-    public float rightPunchHitDelay = 0.7f;
-    public float attackFailsafeTime = 3f;
+    [Header("1. Mouth Grab")]
+    public float mouthGrabRange = 3.2f;
+    public float mouthGrabDwellTime = 0.65f;
+    public float mouthGrabCooldown = 7f;
+    public float mouthGrabTelegraphDuration = 0.55f;
+    public float mouthGrabActiveDuration = 0.25f;
+    public float mouthGrabHoldDuration = 2.1f;
+    public float mouthGrabRecoveryDuration = 0.45f;
+    public int mouthGrabDamage = 28;
+    public float mouthThrowSpeed = 32f;
+    public float mouthThrowUpSpeed = 3.2f;
 
-    [Header("House Destruction")]
-    public float houseBreakStuckTime = 0.35f;
+    [Header("2. Arm Grab & QTE")]
+    public float armGrabRange = 4.2f;
+    public float armGrabDwellTime = 0.45f;
+    public float armGrabCooldown = 6f;
+    public float armGrabTelegraphDuration = 0.55f;
+    public float armGrabActiveDuration = 0.28f;
+    public float armGrabQteDuration = 10f;
+    public int armGrabQteRequiredPresses = 5;
+    public float armGrabRecoveryDuration = 0.50f;
+    public int armGrabFailDamage = 24;
+    public float armThrowSpeed = 26f;
+    public float armThrowUpSpeed = 10f;
+    public float armEscapeHopSpeed = 11f;
+    public float armEscapeHopUpSpeed = 7.5f;
+
+    [Header("3. Foot Stomp")]
+    public float stompTriggerRadius = 2.6f;
+    public float stompDamageRadius = 4.2f;
+    public float stompDwellTime = 0.60f;
+    public float stompCooldown = 5f;
+    public float stompTelegraphDuration = 0.65f;
+    public float stompActiveDuration = 0.22f;
+    public float stompRecoveryDuration = 0.50f;
+    public int stompDamage = 20;
+    public float stompKnockbackSpeed = 18f;
+    public float stompKnockbackUpSpeed = 7.5f;
+
+    [Header("4. Punch (House Smash)")]
+    public float punchRange = 5.5f;
+    public float punchRadius = 4.2f;
+    public float punchCooldown = 3.2f;
+    public float punchTelegraphDuration = 0.42f;
+    public float punchActiveDuration = 0.24f;
+    public float punchRecoveryDuration = 0.48f;
+    public int punchDamage = 26;
 
     [Header("Face Blind")]
     [Tooltip("How long (in seconds) a Titan stays stunned and covers its eye after a direct face hit.")]
@@ -39,49 +94,119 @@ public class TitanAI : MonoBehaviour
     [Header("Animation")]
     public Animator animator;
     public string walkingParameter = "IsWalking";
-    public string leftPunchTrigger = "LeftPunch";
-    public string rightPunchTrigger = "RightPunch";
     public AudioClip growlClip;
+
+    public bool IsAttacking => currentAttackType != TitanAttackType.None;
+    public TitanAttackType CurrentAttackType => currentAttackType;
+    public byte CurrentAttackSide => currentAttackSide;
+    public TitanAttackPhase CurrentAttackPhase => currentAttackPhase;
+    public float CurrentAttackPhaseNormalized
+    {
+        get
+        {
+            if (currentPhaseDuration <= 0.001f) return 0f;
+            return Mathf.Clamp01((Time.time - phaseStartTime) / currentPhaseDuration);
+        }
+    }
+    public bool HasActiveAttackWorldTarget { get; private set; }
+    public Vector3 ActiveAttackWorldTarget { get; private set; }
 
     private Transform player;
     private TitanPlayerController playerController;
-    private CharacterController playerCharacterController;
     private CharacterController characterController;
     private TitanHealth titanHealth;
+    private TitanAttackIK attackIk;
+    private AOTNetworkTitan networkTitan;
     private AudioSource titanAudioSource;
 
-    private float nextAttackTime;
-    private float hitTime;
-    private float attackEndTime;
-    private float verticalVelocity;
-    private float obstructedHouseTime;
+    private TitanAttackType currentAttackType = TitanAttackType.None;
+    private byte currentAttackSide; // 1 = Left, 2 = Right (0 = None / Mouth)
+    private TitanAttackPhase currentAttackPhase = TitanAttackPhase.None;
+    private float phaseStartTime;
+    private float currentPhaseDuration;
+    private bool phaseActionExecuted;
+    private TitanPlayerController grabbedPlayer;
+    private float grabHoldDeadline;
 
-    private bool attacking;
-    private bool hitApplied;
-    private bool leftPunch;
-    private bool housePunch;
+    // Separate cooldowns (never overlap)
+    private float nextGlobalAttackTime;
+    private float nextMouthGrabTime;
+    private float nextArmGrabTime;
+    private float nextStompTime;
+    private float nextPunchTime;
+    private bool nextPunchLeft = true;
+
+    // Dwell timers (decay cleanly when player leaves the zone)
+    private float faceDwellTimer;
+    private float leftArmDwellTimer;
+    private float rightArmDwellTimer;
+    private float footDwellTimer;
+
+    private float verticalVelocity;
     private bool wasKnockedDown;
     private int walkingParameterHash;
     private bool hasSetWalking;
     private bool lastWalkingState;
     private float nextDistantAiTick;
-    private GameObject houseHitDuringMove;
-    private GameObject obstructingHouse;
-    private GameObject housePunchTarget;
-
-    public bool IsAttacking => attacking;
 
     public void SetNetworkAuthority(bool serverAuthority)
     {
         enabled = serverAuthority;
     }
 
+    public void ApplyNetworkAttackState(byte type, byte side, byte phase)
+    {
+        TitanAttackType newType = (TitanAttackType)type;
+        TitanAttackPhase newPhase = (TitanAttackPhase)phase;
+        if (newType != currentAttackType || newPhase != currentAttackPhase || side != currentAttackSide)
+        {
+            currentAttackType = newType;
+            currentAttackSide = side;
+            currentAttackPhase = newPhase;
+            phaseStartTime = Time.time;
+            currentPhaseDuration = GetDefaultPhaseDuration(newType, newPhase);
+        }
+    }
+
+    float GetDefaultPhaseDuration(TitanAttackType type, TitanAttackPhase phase)
+    {
+        switch (type)
+        {
+            case TitanAttackType.MouthGrab:
+                if (phase == TitanAttackPhase.Telegraph) return mouthGrabTelegraphDuration;
+                if (phase == TitanAttackPhase.Active) return mouthGrabActiveDuration;
+                if (phase == TitanAttackPhase.Holding) return mouthGrabHoldDuration;
+                if (phase == TitanAttackPhase.Recovery) return mouthGrabRecoveryDuration;
+                break;
+            case TitanAttackType.ArmGrab:
+                if (phase == TitanAttackPhase.Telegraph) return armGrabTelegraphDuration;
+                if (phase == TitanAttackPhase.Active) return armGrabActiveDuration;
+                if (phase == TitanAttackPhase.Holding) return armGrabQteDuration;
+                if (phase == TitanAttackPhase.Recovery) return armGrabRecoveryDuration;
+                break;
+            case TitanAttackType.FootStomp:
+                if (phase == TitanAttackPhase.Telegraph) return stompTelegraphDuration;
+                if (phase == TitanAttackPhase.Active) return stompActiveDuration;
+                if (phase == TitanAttackPhase.Recovery) return stompRecoveryDuration;
+                break;
+            case TitanAttackType.Punch:
+                if (phase == TitanAttackPhase.Telegraph) return punchTelegraphDuration;
+                if (phase == TitanAttackPhase.Active) return punchActiveDuration;
+                if (phase == TitanAttackPhase.Recovery) return punchRecoveryDuration;
+                break;
+        }
+        return 0.25f;
+    }
+
     void Awake()
     {
-        // Give the player time to circle behind a Titan while preserving its chase logic.
         turnSpeed = Mathf.Min(turnSpeed, 30f);
+        if (armGrabQteDuration < 10f) armGrabQteDuration = 10f;
+        if (mouthGrabHoldDuration < 2.0f) mouthGrabHoldDuration = 2.1f;
+        if (mouthThrowUpSpeed > 5f) mouthThrowUpSpeed = 3.2f;
         characterController = GetComponent<CharacterController>();
         titanHealth = GetComponent<TitanHealth>();
+        networkTitan = GetComponent<AOTNetworkTitan>();
         titanAudioSource = GetComponent<AudioSource>();
 
         if (characterController != null)
@@ -94,12 +219,9 @@ public class TitanAI : MonoBehaviour
             characterController.slopeLimit = 45f;
         }
 
-        // Shrink the root CapsuleCollider to match the actual torso so players hooking in don't hit an invisible air barrier.
         CapsuleCollider bodyCollider = GetComponent<CapsuleCollider>();
         if (bodyCollider != null)
-        {
             bodyCollider.radius = Mathf.Min(bodyCollider.radius, 0.12f);
-        }
     }
 
     void Start()
@@ -112,6 +234,7 @@ public class TitanAI : MonoBehaviour
         if (animator != null)
             animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
 
+        attackIk = GetComponentInChildren<TitanAttackIK>();
         walkingParameterHash = Animator.StringToHash(walkingParameter);
         SetWalking(false);
     }
@@ -120,28 +243,12 @@ public class TitanAI : MonoBehaviour
     {
         if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
         if (titanHealth == null) titanHealth = GetComponent<TitanHealth>();
+        if (attackIk == null) attackIk = GetComponentInChildren<TitanAttackIK>();
+
         if (titanHealth != null && titanHealth.IsBlinded)
         {
-            if (attacking)
-            {
-                attacking = false;
-                hitApplied = false;
-                housePunch = false;
-                housePunchTarget = null;
-                if (animator != null)
-                {
-                    animator.ResetTrigger(leftPunchTrigger);
-                    animator.ResetTrigger(rightPunchTrigger);
-                }
-            }
-            ResetHouseObstruction();
-            SetWalking(false);
-            ApplyGravity();
-            return;
-        }
-        FindNearestPlayer();
-        if (player == null)
-        {
+            CancelCurrentAttack(true);
+            ResetDwellTimers();
             SetWalking(false);
             ApplyGravity();
             return;
@@ -150,87 +257,70 @@ public class TitanAI : MonoBehaviour
         bool knockedDown = titanHealth != null && titanHealth.IsKnockedDown;
         if (knockedDown && !wasKnockedDown)
         {
-            if (attacking)
-            {
-                attacking = false;
-                hitApplied = false;
-                housePunch = false;
-                housePunchTarget = null;
-                if (animator != null)
-                {
-                    animator.ResetTrigger(leftPunchTrigger);
-                    animator.ResetTrigger(rightPunchTrigger);
-                }
-            }
-            ResetHouseObstruction();
-            nextAttackTime = Mathf.Max(nextAttackTime, Time.time + 1.2f);
+            CancelCurrentAttack(true);
+            ResetDwellTimers();
+            nextGlobalAttackTime = Mathf.Max(nextGlobalAttackTime, Time.time + 1.0f);
         }
         wasKnockedDown = knockedDown;
 
-        // Tiered idle throttling for distant grounded Titans well outside detectionRange:
-        // nearby, attacking, blinded, or knocked-down Titans always run at full frame rate.
-        if (!attacking && !knockedDown && characterController != null && characterController.isGrounded &&
-            Time.time < nextDistantAiTick)
+        if (currentAttackType != TitanAttackType.None)
         {
+            SetWalking(false);
+            UpdateActiveAttack();
+            ApplyGravity();
             return;
         }
 
+        FindNearestPlayer();
+        if (player == null)
+        {
+            ResetDwellTimers();
+            SetWalking(false);
+            ApplyGravity();
+            return;
+        }
+
+        if (!knockedDown && characterController != null && characterController.isGrounded && Time.time < nextDistantAiTick)
+            return;
+
         Vector3 direction = player.position - transform.position;
         direction.y = 0f;
-
         float distance = direction.magnitude;
-        if (!attacking && !knockedDown && characterController != null && characterController.isGrounded &&
-            distance > detectionRange * 1.25f)
+
+        if (!knockedDown && characterController != null && characterController.isGrounded && distance > detectionRange * 1.25f)
         {
             nextDistantAiTick = Time.time + 0.2f;
+            ResetDwellTimers();
             SetWalking(false);
             return;
         }
         nextDistantAiTick = 0f;
-        float effectiveTurnSpeed = knockedDown ? turnSpeed * 0.35f : turnSpeed;
 
+        float effectiveTurnSpeed = knockedDown ? turnSpeed * 0.35f : turnSpeed;
         if (distance <= detectionRange && direction.sqrMagnitude > 0.001f)
         {
             Quaternion targetRotation = Quaternion.LookRotation(direction);
-
-            transform.rotation = Quaternion.RotateTowards(
-                transform.rotation,
-                targetRotation,
-                effectiveTurnSpeed * Time.deltaTime
-            );
+            transform.rotation = Quaternion.RotateTowards(transform.rotation, targetRotation, effectiveTurnSpeed * Time.deltaTime);
         }
 
-        if (attacking)
+        if (distance > detectionRange)
+        {
+            ResetDwellTimers();
+            SetWalking(false);
+            ApplyGravity();
+            return;
+        }
+
+        UpdateDwellTimersAndSelectAttack(knockedDown);
+
+        if (currentAttackType != TitanAttackType.None)
         {
             SetWalking(false);
-
-            if (!hitApplied && Time.time >= hitTime)
-            {
-                hitApplied = true;
-                TryApplyDamage();
-            }
-
-            if (Time.time >= attackEndTime)
-                attacking = false;
-
             ApplyGravity();
             return;
         }
 
         if (knockedDown)
-        {
-            ResetHouseObstruction();
-            SetWalking(false);
-
-            // While kneeling, the Titan cannot walk but can still swing at nearby players.
-            if (distance <= attackRange && Time.time >= nextAttackTime)
-                StartPunch();
-
-            ApplyGravity();
-            return;
-        }
-
-        if (distance > detectionRange)
         {
             SetWalking(false);
             ApplyGravity();
@@ -240,28 +330,710 @@ public class TitanAI : MonoBehaviour
         if (distance > attackDistance)
         {
             SetWalking(true);
-
-            Vector3 movement =
-                transform.forward * moveSpeed;
-
+            Vector3 movement = transform.forward * moveSpeed;
             movement.y = verticalVelocity;
-
-            Vector3 previousPosition = transform.position;
-            houseHitDuringMove = null;
-            characterController.Move(
-                movement * Time.deltaTime
-            );
-            TrackHouseObstruction(previousPosition);
+            characterController.Move(movement * Time.deltaTime);
         }
         else
         {
             SetWalking(false);
-
-            if (Time.time >= nextAttackTime)
-                StartPunch();
-
             ApplyGravity();
         }
+    }
+
+    void UpdateDwellTimersAndSelectAttack(bool knockedDown)
+    {
+        float dt = Time.deltaTime;
+        float decay = dt * 0.45f;
+
+        bool nearFace = IsPlayerNearFace();
+        bool nearLeftArm = !IsArmDisabled(1) && IsPlayerNearArm(true);
+        bool nearRightArm = !IsArmDisabled(2) && IsPlayerNearArm(false);
+        bool underFeet = !knockedDown && IsPlayerUnderFeet();
+
+        faceDwellTimer = nearFace ? faceDwellTimer + dt : Mathf.Max(0f, faceDwellTimer - decay);
+        leftArmDwellTimer = nearLeftArm ? leftArmDwellTimer + dt : Mathf.Max(0f, leftArmDwellTimer - decay);
+        rightArmDwellTimer = nearRightArm ? rightArmDwellTimer + dt : Mathf.Max(0f, rightArmDwellTimer - decay);
+        footDwellTimer = underFeet ? footDwellTimer + dt : Mathf.Max(0f, footDwellTimer - decay);
+
+        if (Time.time < nextGlobalAttackTime || playerController == null || playerController.IsGrabbed || playerController.isDead)
+            return;
+
+        // 1. Mouth Grab (highest priority when lingering right in front of the Titan's face)
+        if (Time.time >= nextMouthGrabTime && faceDwellTimer >= mouthGrabDwellTime)
+        {
+            faceDwellTimer = 0f;
+            StartAttack(TitanAttackType.MouthGrab, 0, mouthGrabTelegraphDuration, playerController.transform.position);
+            return;
+        }
+
+        // 2. Arm Grab (only uses healthy, non-disabled arms)
+        if (Time.time >= nextArmGrabTime)
+        {
+            if (leftArmDwellTimer >= armGrabDwellTime && !IsArmDisabled(1))
+            {
+                leftArmDwellTimer = 0f;
+                StartAttack(TitanAttackType.ArmGrab, 1, armGrabTelegraphDuration, playerController.transform.position);
+                return;
+            }
+            if (rightArmDwellTimer >= armGrabDwellTime && !IsArmDisabled(2))
+            {
+                rightArmDwellTimer = 0f;
+                StartAttack(TitanAttackType.ArmGrab, 2, armGrabTelegraphDuration, playerController.transform.position);
+                return;
+            }
+        }
+
+        // 3. Foot Stomp (cannot stomp while kneeling)
+        if (!knockedDown && Time.time >= nextStompTime && footDwellTimer >= stompDwellTime)
+        {
+            footDwellTimer = 0f;
+            byte footSide = Random.value < 0.5f ? (byte)1 : (byte)2;
+            StartAttack(TitanAttackType.FootStomp, footSide, stompTelegraphDuration, transform.position);
+            return;
+        }
+
+        // 4. Punch (smash houses in front of the Titan)
+        if (!knockedDown && Time.time >= nextPunchTime && (!IsArmDisabled(1) || !IsArmDisabled(2)))
+        {
+            GameObject house = FindNearbyDestructibleHouse();
+            if (house != null)
+            {
+                byte punchSide = (!IsArmDisabled(1) && !IsArmDisabled(2))
+                    ? (nextPunchLeft ? (byte)1 : (byte)2)
+                    : (!IsArmDisabled(1) ? (byte)1 : (byte)2);
+                nextPunchLeft = !nextPunchLeft;
+                StartAttack(TitanAttackType.Punch, punchSide, punchTelegraphDuration, house.transform.position);
+            }
+        }
+    }
+
+    void StartAttack(TitanAttackType type, byte side, float telegraphDuration, Vector3 targetPos)
+    {
+        currentAttackType = type;
+        currentAttackSide = side;
+        currentAttackPhase = TitanAttackPhase.Telegraph;
+        phaseStartTime = Time.time;
+        currentPhaseDuration = Mathf.Max(0.1f, telegraphDuration);
+        phaseActionExecuted = false;
+        HasActiveAttackWorldTarget = true;
+        ActiveAttackWorldTarget = targetPos;
+        PlayGrowl();
+        SyncAttackStateToNetwork();
+    }
+
+    void UpdateActiveAttack()
+    {
+        float elapsed = Time.time - phaseStartTime;
+
+        switch (currentAttackType)
+        {
+            case TitanAttackType.MouthGrab:
+                UpdateMouthGrab(elapsed);
+                break;
+            case TitanAttackType.ArmGrab:
+                UpdateArmGrab(elapsed);
+                break;
+            case TitanAttackType.FootStomp:
+                UpdateFootStomp(elapsed);
+                break;
+            case TitanAttackType.Punch:
+                UpdatePunch(elapsed);
+                break;
+        }
+    }
+
+    void UpdatePunch(float elapsed)
+    {
+        if (IsArmDisabled(currentAttackSide))
+        {
+            CancelCurrentAttack(false);
+            return;
+        }
+
+        if (currentAttackPhase == TitanAttackPhase.Telegraph)
+        {
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Active, punchActiveDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Active)
+        {
+            if (!phaseActionExecuted && elapsed >= currentPhaseDuration * 0.45f)
+            {
+                phaseActionExecuted = true;
+                ExecutePunchImpact();
+            }
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Recovery, punchRecoveryDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Recovery && elapsed >= currentPhaseDuration)
+        {
+            FinishAttack(TitanAttackType.Punch);
+        }
+    }
+
+    void ExecutePunchImpact()
+    {
+        Vector3 hitCenter = transform.position + transform.forward * (punchRange * 0.65f) + Vector3.up * 2.5f;
+        DestroyNearbyHouses(hitCenter, punchRadius);
+
+        var players = TitanPlayerController.ActivePlayers;
+        for (int i = 0; i < players.Count; i++)
+        {
+            TitanPlayerController p = players[i];
+            if (p == null || !p.gameObject.activeInHierarchy || p.isDead || p.IsGrabbed) continue;
+            float dist = Vector3.Distance(p.transform.position, hitCenter);
+            if (dist > punchRadius + 1.2f) continue;
+
+            int dealt = AOTProgression.MissionActive
+                ? Mathf.Max(1, AOTProgression.GetTitanCloseDamage(AOTProgression.SelectedMission))
+                : punchDamage;
+            Vector3 push = (transform.forward + Vector3.up * 0.35f).normalized * 16f;
+            if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
+            {
+                NetworkObject pNet = p.GetComponent<NetworkObject>();
+                if (pNet != null)
+                    networkTitan.NotifyStompHitClientRpc(pNet.NetworkObjectId, push, dealt);
+            }
+            else
+            {
+                p.TakeDamage(dealt, titanHealth);
+                p.ApplyExternalThrowImpulse(push);
+            }
+        }
+    }
+
+    GameObject FindNearbyDestructibleHouse()
+    {
+        Vector3 checkCenter = transform.position + transform.forward * (punchRange * 0.65f) + Vector3.up * 2.2f;
+        Collider[] cols = Physics.OverlapSphere(checkCenter, punchRadius * 0.85f, ~0, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < cols.Length; i++)
+        {
+            if (cols[i] == null) continue;
+            GameObject houseRoot = FindDestructibleMedievalHouseRoot(cols[i].transform);
+            if (houseRoot != null) return houseRoot;
+        }
+        return null;
+    }
+
+    void DestroyNearbyHouses(Vector3 hitCenter, float radius)
+    {
+        Collider[] cols = Physics.OverlapSphere(hitCenter, radius, ~0, QueryTriggerInteraction.Ignore);
+        var destroyed = new System.Collections.Generic.HashSet<GameObject>();
+        for (int i = 0; i < cols.Length; i++)
+        {
+            if (cols[i] == null) continue;
+            GameObject houseRoot = FindDestructibleMedievalHouseRoot(cols[i].transform);
+            if (houseRoot == null || !destroyed.Add(houseRoot)) continue;
+
+            Vector3 fxPos = houseRoot.transform.position + Vector3.up * 2.8f;
+            houseRoot.SetActive(false);
+            Destroy(houseRoot, 0.05f);
+            SpawnHouseDebrisVFX(fxPos);
+        }
+    }
+
+    static GameObject FindDestructibleMedievalHouseRoot(Transform t)
+    {
+        while (t != null)
+        {
+            Transform parent = t.parent;
+            if (parent != null && parent.name == "Shiganshina_Medieval_Houses")
+                return t.gameObject;
+            t = parent;
+        }
+        return null;
+    }
+
+    void SpawnHouseDebrisVFX(Vector3 pos)
+    {
+        if (titanHealth != null)
+            titanHealth.PlayLocalHitEffect(pos, Vector3.up);
+
+        Color woodCol = new Color(0.36f, 0.25f, 0.16f, 1f);
+        Color stoneCol = new Color(0.55f, 0.52f, 0.48f, 1f);
+        for (int i = 0; i < 6; i++)
+        {
+            GameObject chunk = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            chunk.name = "AOT_HouseDebris";
+            chunk.transform.position = pos + new Vector3(
+                Random.Range(-2.2f, 2.2f),
+                Random.Range(0.4f, 3.2f),
+                Random.Range(-2.2f, 2.2f));
+            chunk.transform.localScale = new Vector3(
+                Random.Range(0.5f, 1.2f),
+                Random.Range(0.4f, 1.0f),
+                Random.Range(0.5f, 1.2f));
+
+            Renderer r = chunk.GetComponent<Renderer>();
+            if (r != null)
+            {
+                r.material.color = (i % 2 == 0) ? woodCol : stoneCol;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+
+            Rigidbody rb = chunk.AddComponent<Rigidbody>();
+            rb.mass = 2.0f;
+            Vector3 burstDir = (chunk.transform.position - pos).normalized + transform.forward * 0.6f + Vector3.up * 0.8f;
+            rb.linearVelocity = burstDir.normalized * Random.Range(8f, 16f);
+            rb.angularVelocity = Random.insideUnitSphere * 6f;
+
+            Destroy(chunk, 2.4f);
+        }
+    }
+
+    void UpdateMouthGrab(float elapsed)
+    {
+        if (currentAttackPhase == TitanAttackPhase.Telegraph)
+        {
+            if (player != null)
+            {
+                ActiveAttackWorldTarget = player.position;
+                Vector3 dir = player.position - transform.position;
+                dir.y = 0f;
+                if (dir.sqrMagnitude > 0.001f)
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(dir), turnSpeed * 0.6f * Time.deltaTime);
+            }
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Active, mouthGrabActiveDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Active)
+        {
+            if (!phaseActionExecuted && elapsed >= currentPhaseDuration * 0.55f)
+            {
+                phaseActionExecuted = true;
+                TitanPlayerController victim = FindClosestPlayerNearMouth(mouthGrabRange);
+                if (victim != null)
+                {
+                    BeginPlayerGrab(victim, true, 0);
+                    SetAttackPhase(TitanAttackPhase.Holding, mouthGrabHoldDuration);
+                    return;
+                }
+            }
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Recovery, mouthGrabRecoveryDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Holding)
+        {
+            if (grabbedPlayer == null || grabbedPlayer.isDead)
+            {
+                FinishAttack(TitanAttackType.MouthGrab);
+                return;
+            }
+            if (elapsed >= currentPhaseDuration)
+            {
+                ThrowGrabbedPlayer(mouthThrowSpeed, mouthThrowUpSpeed, mouthGrabDamage);
+                SetAttackPhase(TitanAttackPhase.Recovery, mouthGrabRecoveryDuration);
+            }
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Recovery && elapsed >= currentPhaseDuration)
+        {
+            FinishAttack(TitanAttackType.MouthGrab);
+        }
+    }
+
+    void UpdateArmGrab(float elapsed)
+    {
+        if (IsArmDisabled(currentAttackSide))
+        {
+            CancelCurrentAttack(true);
+            return;
+        }
+
+        if (currentAttackPhase == TitanAttackPhase.Telegraph)
+        {
+            if (player != null)
+                ActiveAttackWorldTarget = player.position;
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Active, armGrabActiveDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Active)
+        {
+            if (player != null)
+                ActiveAttackWorldTarget = player.position;
+
+            // Check continuously across the active reach window so players zipping by on ODM hooks
+            // are reliably caught when the hand reaches them (instead of a single-frame snapshot).
+            if (!phaseActionExecuted && elapsed >= currentPhaseDuration * 0.25f)
+            {
+                TitanPlayerController victim = FindClosestPlayerNearArm(currentAttackSide == 1, armGrabRange);
+                if (victim != null)
+                {
+                    phaseActionExecuted = true;
+                    BeginPlayerGrab(victim, false, currentAttackSide);
+                    grabHoldDeadline = Time.time + armGrabQteDuration + 0.35f;
+                    SetAttackPhase(TitanAttackPhase.Holding, armGrabQteDuration);
+                    return;
+                }
+            }
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Recovery, armGrabRecoveryDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Holding)
+        {
+            if (grabbedPlayer == null || grabbedPlayer.isDead)
+            {
+                FinishAttack(TitanAttackType.ArmGrab);
+                return;
+            }
+            // Server failsafe if the client QTE response never arrives
+            if (Time.time >= grabHoldDeadline)
+                ResolveArmGrabResult(false, currentAttackSide);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Recovery && elapsed >= currentPhaseDuration)
+        {
+            FinishAttack(TitanAttackType.ArmGrab);
+        }
+    }
+
+    void UpdateFootStomp(float elapsed)
+    {
+        if (currentAttackPhase == TitanAttackPhase.Telegraph)
+        {
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Active, stompActiveDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Active)
+        {
+            if (!phaseActionExecuted && elapsed >= currentPhaseDuration * 0.85f)
+            {
+                phaseActionExecuted = true;
+                ExecuteFootStompImpact();
+            }
+            if (elapsed >= currentPhaseDuration)
+                SetAttackPhase(TitanAttackPhase.Recovery, stompRecoveryDuration);
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Recovery && elapsed >= currentPhaseDuration)
+        {
+            FinishAttack(TitanAttackType.FootStomp);
+        }
+    }
+
+    void ExecuteFootStompImpact()
+    {
+        Vector3 impactCenter = transform.position + transform.forward * 0.9f;
+        if (titanHealth != null)
+            titanHealth.PlayLocalHitEffect(impactCenter + Vector3.up * 0.1f, Vector3.up);
+
+        var players = TitanPlayerController.ActivePlayers;
+        for (int i = 0; i < players.Count; i++)
+        {
+            TitanPlayerController p = players[i];
+            if (p == null || !p.gameObject.activeInHierarchy || p.isDead || p.IsGrabbed) continue;
+            Vector3 diff = p.transform.position - impactCenter;
+            float horizDist = new Vector2(diff.x, diff.z).magnitude;
+            if (horizDist > stompDamageRadius || Mathf.Abs(diff.y) > 3.6f) continue;
+
+            Vector3 pushDir = diff;
+            pushDir.y = 0f;
+            if (pushDir.sqrMagnitude < 0.001f) pushDir = transform.forward;
+            pushDir.Normalize();
+
+            int dealt = AOTProgression.MissionActive
+                ? Mathf.Max(1, Mathf.RoundToInt(AOTProgression.GetTitanCloseDamage(AOTProgression.SelectedMission) * 0.75f))
+                : stompDamage;
+            Vector3 impulse = pushDir * stompKnockbackSpeed + Vector3.up * stompKnockbackUpSpeed;
+
+            if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
+            {
+                NetworkObject pNet = p.GetComponent<NetworkObject>();
+                if (pNet != null)
+                    networkTitan.NotifyStompHitClientRpc(pNet.NetworkObjectId, impulse, dealt);
+            }
+            else
+            {
+                p.TakeDamage(dealt, titanHealth);
+                p.ApplyExternalThrowImpulse(impulse);
+            }
+        }
+    }
+
+    public void ResolveArmGrabResult(bool escaped, byte armSide)
+    {
+        if (currentAttackType != TitanAttackType.ArmGrab || currentAttackPhase != TitanAttackPhase.Holding)
+            return;
+
+        byte resolvedSide = (armSide == 1 || armSide == 2) ? armSide : currentAttackSide;
+        if (escaped)
+        {
+            ReleaseGrabbedPlayerWithEscapeHop();
+            // Reuse the existing Titan arm-disable system directly (no duplicate system!).
+            if (titanHealth != null && (resolvedSide == 1 || resolvedSide == 2))
+            {
+                Vector3 hitPt = attackIk != null && attackIk.GetGrabHandTransform(resolvedSide == 1) != null
+                    ? attackIk.GetGrabHandTransform(resolvedSide == 1).position
+                    : transform.position + Vector3.up * 3f;
+                titanHealth.TryTriggerArmDisable(resolvedSide, hitPt, transform.forward);
+            }
+        }
+        else
+        {
+            ThrowGrabbedPlayer(armThrowSpeed, armThrowUpSpeed, armGrabFailDamage);
+        }
+
+        SetAttackPhase(TitanAttackPhase.Recovery, armGrabRecoveryDuration);
+    }
+
+    void BeginPlayerGrab(TitanPlayerController victim, bool mouthGrab, byte armSide)
+    {
+        if (victim == null || victim.isDead || victim.IsGrabbed) return;
+        grabbedPlayer = victim;
+
+        if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
+        {
+            NetworkObject vNet = victim.GetComponent<NetworkObject>();
+            if (vNet != null)
+            {
+                networkTitan.SetGrabbedPlayerNetId(vNet.NetworkObjectId);
+                networkTitan.NotifyGrabStartedClientRpc(
+                    vNet.NetworkObjectId,
+                    mouthGrab,
+                    armSide,
+                    armGrabQteRequiredPresses,
+                    armGrabQteDuration);
+                return;
+            }
+        }
+
+        ApplyGrabToPlayerLocal(victim, mouthGrab, armSide, true, armGrabQteRequiredPresses, armGrabQteDuration);
+    }
+
+    public void ApplyGrabToPlayerLocal(TitanPlayerController victim, bool mouthGrab, byte armSide, bool isLocalPlayer, int requiredPresses, float duration)
+    {
+        if (victim == null || titanHealth == null) return;
+        if (attackIk == null) attackIk = GetComponentInChildren<TitanAttackIK>();
+        Transform anchor = (!mouthGrab && attackIk != null) ? attackIk.GetGrabHandTransform(armSide == 1) : null;
+
+        TitanGrabController grabCtrl = victim.GetComponent<TitanGrabController>();
+        if (grabCtrl == null) grabCtrl = victim.gameObject.AddComponent<TitanGrabController>();
+        grabCtrl.BeginGrab(titanHealth, anchor, mouthGrab, armSide, isLocalPlayer, requiredPresses, duration);
+    }
+
+    void ReleaseGrabbedPlayerWithEscapeHop()
+    {
+        if (grabbedPlayer == null) return;
+        TitanPlayerController victim = grabbedPlayer;
+        grabbedPlayer = null;
+
+        Vector3 hopDir = victim.transform.position - transform.position;
+        hopDir.y = 0f;
+        if (hopDir.sqrMagnitude < 0.001f) hopDir = transform.forward;
+        hopDir.Normalize();
+        Vector3 hopVel = hopDir * armEscapeHopSpeed + Vector3.up * armEscapeHopUpSpeed;
+
+        if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
+        {
+            NetworkObject vNet = victim.GetComponent<NetworkObject>();
+            if (vNet != null)
+            {
+                networkTitan.SetGrabbedPlayerNetId(0);
+                networkTitan.NotifyGrabEndedClientRpc(vNet.NetworkObjectId, hopVel, 0);
+                return;
+            }
+        }
+
+        TitanGrabController grabCtrl = victim.GetComponent<TitanGrabController>();
+        if (grabCtrl != null) grabCtrl.EndGrab(hopVel);
+    }
+
+    void ThrowGrabbedPlayer(float horizSpeed, float upSpeed, int dmg)
+    {
+        if (grabbedPlayer == null) return;
+        TitanPlayerController victim = grabbedPlayer;
+        grabbedPlayer = null;
+
+        Vector3 throwDir = transform.forward;
+        throwDir.y = 0f;
+        if (throwDir.sqrMagnitude < 0.001f) throwDir = Vector3.forward;
+        throwDir.Normalize();
+        Vector3 throwVel = throwDir * horizSpeed + Vector3.up * upSpeed;
+
+        if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
+        {
+            NetworkObject vNet = victim.GetComponent<NetworkObject>();
+            if (vNet != null)
+            {
+                networkTitan.SetGrabbedPlayerNetId(0);
+                networkTitan.NotifyGrabEndedClientRpc(vNet.NetworkObjectId, throwVel, dmg);
+                return;
+            }
+        }
+
+        TitanGrabController grabCtrl = victim.GetComponent<TitanGrabController>();
+        if (grabCtrl != null) grabCtrl.EndGrab(throwVel);
+        if (dmg > 0) victim.TakeDamage(dmg, titanHealth);
+    }
+
+    void SetAttackPhase(TitanAttackPhase nextPhase, float duration)
+    {
+        currentAttackPhase = nextPhase;
+        phaseStartTime = Time.time;
+        currentPhaseDuration = Mathf.Max(0.05f, duration);
+        phaseActionExecuted = false;
+        SyncAttackStateToNetwork();
+    }
+
+    void FinishAttack(TitanAttackType completedType)
+    {
+        float now = Time.time;
+        if (completedType == TitanAttackType.MouthGrab) nextMouthGrabTime = now + mouthGrabCooldown;
+        else if (completedType == TitanAttackType.ArmGrab) nextArmGrabTime = now + armGrabCooldown;
+        else if (completedType == TitanAttackType.FootStomp) nextStompTime = now + stompCooldown;
+        else if (completedType == TitanAttackType.Punch) nextPunchTime = now + punchCooldown;
+
+        nextGlobalAttackTime = now + globalAttackRecovery;
+        currentAttackType = TitanAttackType.None;
+        currentAttackSide = 0;
+        currentAttackPhase = TitanAttackPhase.None;
+        HasActiveAttackWorldTarget = false;
+        SyncAttackStateToNetwork();
+    }
+
+    void CancelCurrentAttack(bool releaseHeldPlayer)
+    {
+        if (releaseHeldPlayer && grabbedPlayer != null)
+            ReleaseGrabbedPlayerWithEscapeHop();
+
+        if (currentAttackType != TitanAttackType.None)
+        {
+            currentAttackType = TitanAttackType.None;
+            currentAttackSide = 0;
+            currentAttackPhase = TitanAttackPhase.None;
+            HasActiveAttackWorldTarget = false;
+            SyncAttackStateToNetwork();
+        }
+    }
+
+    public void OnArmDisabled(bool isLeftArm)
+    {
+        byte disabledSide = isLeftArm ? (byte)1 : (byte)2;
+        if ((currentAttackType == TitanAttackType.ArmGrab || currentAttackType == TitanAttackType.Punch) && currentAttackSide == disabledSide)
+            CancelCurrentAttack(true);
+    }
+
+    void SyncAttackStateToNetwork()
+    {
+        if (AOTMultiplayer.IsConnected && AOTMultiplayer.IsHost && networkTitan != null && networkTitan.IsSpawned)
+            networkTitan.SetServerAttackState((byte)currentAttackType, currentAttackSide, (byte)currentAttackPhase);
+    }
+
+    void ResetDwellTimers()
+    {
+        faceDwellTimer = 0f;
+        leftArmDwellTimer = 0f;
+        rightArmDwellTimer = 0f;
+        footDwellTimer = 0f;
+    }
+
+    bool IsArmDisabled(byte armSide)
+    {
+        return titanHealth != null && titanHealth.IsArmDisabled(armSide);
+    }
+
+    bool IsPlayerNearFace()
+    {
+        if (playerController == null || titanHealth == null) return false;
+        Vector3 pPos = playerController.transform.position;
+        Vector3 facePos = attackIk != null
+            ? attackIk.GetMouthAnchorWorldPosition()
+            : transform.position + transform.forward * 1.4f + Vector3.up * 6.5f;
+
+        Vector3 toPlayer = pPos - transform.position;
+        toPlayer.y = 0f;
+        // Narrow front cone so standing beside the shoulder/arm never triggers a mouth grab.
+        if (toPlayer.sqrMagnitude > 0.001f && Vector3.Dot(transform.forward, toPlayer.normalized) < 0.65f)
+            return false;
+
+        // Require the player to actually be near mouth/head height (not down at arm/chest level).
+        float maxVertDiff = Mathf.Max(1.6f, mouthGrabRange * 0.65f);
+        if (Mathf.Abs(pPos.y - facePos.y) > maxVertDiff)
+            return false;
+
+        float effectiveMouthRange = Mathf.Min(mouthGrabRange, 2.4f);
+        return Vector3.Distance(pPos, facePos) <= effectiveMouthRange;
+    }
+
+    bool IsPlayerNearArm(bool isLeft)
+    {
+        if (playerController == null || titanHealth == null) return false;
+        if (!titanHealth.TryGetArmSegment(isLeft, out Vector3 upper, out Vector3 elbow, out Vector3 hand))
+            return false;
+        Vector3 pPos = playerController.transform.position;
+        float actualArmLen = Vector3.Distance(upper, elbow) + Vector3.Distance(elbow, hand);
+        float maxShoulderReach = Mathf.Max(0.8f, actualArmLen * 1.15f);
+        if ((pPos - upper).sqrMagnitude > maxShoulderReach * maxShoulderReach)
+            return false;
+        float handProx = Mathf.Max(1.2f, actualArmLen * 0.72f);
+        float handProxSqr = handProx * handProx;
+        Vector3 forearmMid = (elbow + hand) * 0.5f;
+        return (pPos - hand).sqrMagnitude <= handProxSqr
+            || (pPos - forearmMid).sqrMagnitude <= handProxSqr
+            || (pPos - elbow).sqrMagnitude <= handProxSqr;
+    }
+
+    bool IsPlayerUnderFeet()
+    {
+        if (playerController == null) return false;
+        Vector3 diff = playerController.transform.position - transform.position;
+        float horiz = new Vector2(diff.x, diff.z).magnitude;
+        return horiz <= stompTriggerRadius && diff.y >= -1f && diff.y <= 2.4f;
+    }
+
+    TitanPlayerController FindClosestPlayerNearMouth(float range)
+    {
+        Vector3 facePos = attackIk != null
+            ? attackIk.GetMouthAnchorWorldPosition()
+            : transform.position + transform.forward * 1.4f + Vector3.up * 6.5f;
+        return FindClosestValidPlayer(facePos, range);
+    }
+
+    TitanPlayerController FindClosestPlayerNearArm(bool isLeft, float range)
+    {
+        if (titanHealth == null || !titanHealth.TryGetArmSegment(isLeft, out Vector3 upper, out Vector3 elbow, out Vector3 hand))
+            return FindClosestValidPlayer(transform.position + transform.forward * 1.5f + Vector3.up * 3f, Mathf.Min(range, 2.2f));
+
+        float actualArmLen = Vector3.Distance(upper, elbow) + Vector3.Distance(elbow, hand);
+        float maxShoulderReach = Mathf.Max(0.8f, actualArmLen * 1.15f);
+        float handCatchRadius = Mathf.Max(1.05f, actualArmLen * 0.55f);
+        Vector3 forearmMid = (elbow + hand) * 0.5f;
+
+        var players = TitanPlayerController.ActivePlayers;
+        TitanPlayerController best = null;
+        float bestSqr = handCatchRadius * handCatchRadius;
+        for (int i = 0; i < players.Count; i++)
+        {
+            TitanPlayerController p = players[i];
+            if (p == null || !p.gameObject.activeInHierarchy || p.isDead || p.IsGrabbed) continue;
+            Vector3 pPos = p.transform.position;
+            if ((pPos - upper).sqrMagnitude > maxShoulderReach * maxShoulderReach)
+                continue;
+            float dSqr = Mathf.Min((pPos - hand).sqrMagnitude, (pPos - forearmMid).sqrMagnitude);
+            if (dSqr <= bestSqr)
+            {
+                bestSqr = dSqr;
+                best = p;
+            }
+        }
+        return best;
+    }
+
+    TitanPlayerController FindClosestValidPlayer(Vector3 center, float maxDist)
+    {
+        var players = TitanPlayerController.ActivePlayers;
+        TitanPlayerController best = null;
+        float bestSqr = maxDist * maxDist;
+        for (int i = 0; i < players.Count; i++)
+        {
+            TitanPlayerController candidate = players[i];
+            if (candidate == null || !candidate.gameObject.activeInHierarchy || candidate.isDead || candidate.IsGrabbed) continue;
+            float d = (candidate.transform.position - center).sqrMagnitude;
+            if (d <= bestSqr)
+            {
+                bestSqr = d;
+                best = candidate;
+            }
+        }
+        return best;
     }
 
     void FindNearestPlayer()
@@ -283,182 +1055,23 @@ public class TitanAI : MonoBehaviour
         {
             playerController = nearest;
             player = nearest != null ? nearest.transform : null;
-            playerCharacterController = nearest != null ? nearest.GetComponent<CharacterController>() : null;
         }
     }
 
     void ApplyGravity()
     {
-        if (characterController == null)
-            return;
-
+        if (characterController == null) return;
         if (characterController.isGrounded && verticalVelocity < 0f)
             verticalVelocity = -2f;
         else
             verticalVelocity += gravity * Time.deltaTime;
-
-        characterController.Move(
-            Vector3.up * verticalVelocity * Time.deltaTime
-        );
-    }
-
-    void StartPunch()
-    {
-        StartPunch(null);
-    }
-
-    void StartPunch(GameObject houseToBreak)
-    {
-        if (animator == null)
-            return;
-
-        attacking = true;
-        hitApplied = false;
-        housePunch = houseToBreak != null;
-        housePunchTarget = houseToBreak;
-        PlayGrowl();
-
-        leftPunch = Random.value < 0.5f;
-
-        float hitDelay = leftPunch
-            ? leftPunchHitDelay
-            : rightPunchHitDelay;
-
-        hitTime = Time.time + hitDelay;
-        attackEndTime = Time.time + attackFailsafeTime;
-        nextAttackTime = attackEndTime + attackCooldown;
-
-        animator.SetBool(walkingParameter, false);
-
-        animator.ResetTrigger(leftPunchTrigger);
-        animator.ResetTrigger(rightPunchTrigger);
-
-        animator.SetTrigger(
-            leftPunch ? leftPunchTrigger : rightPunchTrigger
-        );
-    }
-
-    void TryApplyDamage()
-    {
-        if (housePunch)
-        {
-            GameObject target = housePunchTarget;
-            housePunchTarget = null;
-            housePunch = false;
-            if (target != null)
-                Destroy(target);
-            return;
-        }
-
-        if (player == null || playerController == null)
-            return;
-
-        Vector3 direction = player.position - transform.position;
-        direction.y = 0f;
-
-        if (direction.magnitude > attackRange)
-            return;
-
-        if (direction.sqrMagnitude > 0.001f &&
-            Vector3.Angle(transform.forward, direction) > attackAngle)
-            return;
-
-        // Base the falloff on the gap between the characters' collider surfaces,
-        // normalized against the actual maximum reachable surface distance.
-        float combinedRadius = 0f;
-        if (characterController != null && playerCharacterController != null)
-            combinedRadius = characterController.radius + playerCharacterController.radius;
-        float surfaceDistance = Mathf.Max(0f, direction.magnitude - combinedRadius);
-        float maxSurfaceDistance = Mathf.Max(0.1f, attackRange - combinedRadius);
-
-        playerController.TakeDamage(GetDamageAtDistance(surfaceDistance, maxSurfaceDistance), titanHealth);
-    }
-
-    void OnControllerColliderHit(ControllerColliderHit hit)
-    {
-        if (attacking || hit.collider == null) return;
-        GameObject house = FindResidentialHouse(hit.collider.transform);
-        if (house != null) houseHitDuringMove = house;
-    }
-
-    void TrackHouseObstruction(Vector3 previousPosition)
-    {
-        if (houseHitDuringMove == null || Time.deltaTime <= 0f)
-        {
-            ResetHouseObstruction();
-            return;
-        }
-
-        Vector3 displacement = transform.position - previousPosition;
-        displacement.y = 0f;
-        float forwardProgress = Vector3.Dot(displacement, transform.forward);
-        if (forwardProgress >= moveSpeed * Time.deltaTime * 0.35f)
-        {
-            ResetHouseObstruction();
-            return;
-        }
-
-        if (obstructingHouse != houseHitDuringMove)
-        {
-            obstructingHouse = houseHitDuringMove;
-            obstructedHouseTime = 0f;
-        }
-
-        obstructedHouseTime += Time.deltaTime;
-        if (obstructedHouseTime < Mathf.Max(0.05f, houseBreakStuckTime)) return;
-
-        GameObject target = obstructingHouse;
-        ResetHouseObstruction();
-        StartPunch(target);
-    }
-
-    void ResetHouseObstruction()
-    {
-        obstructingHouse = null;
-        obstructedHouseTime = 0f;
-    }
-
-    static GameObject FindResidentialHouse(Transform candidate)
-    {
-        for (Transform current = candidate; current != null; current = current.parent)
-            if (current.name.StartsWith("Great Commandery", System.StringComparison.Ordinal))
-                return null;
-
-        for (Transform current = candidate; current != null; current = current.parent)
-        {
-            string objectName = current.name;
-            if (objectName.StartsWith("Shiganshina House ", System.StringComparison.Ordinal) ||
-                objectName.StartsWith("Existing House Model | Outer Ward ", System.StringComparison.Ordinal))
-                return current.gameObject;
-        }
-        return null;
-    }
-
-    int GetDamageAtDistance(float distance, float maxSurfaceDistance)
-    {
-        if (maxSurfaceDistance <= 0f || distance > maxSurfaceDistance)
-            return 0;
-
-        int closeDamage = AOTProgression.MissionActive
-            ? AOTProgression.GetTitanCloseDamage(AOTProgression.SelectedMission)
-            : Mathf.Max(1, Mathf.RoundToInt(damage * 0.5f));
-
-        // Normalize by actual max surface gap so all 3 bands are reachable while
-        // standing still at attackDistance (<= 3.0m center / <= 2.25m surface) still deals full damage.
-        float rangePart = distance / maxSurfaceDistance;
-        float damageScale = rangePart <= 0.82f ? 1f
-            : rangePart <= 0.92f ? 0.65f
-            : 0.35f;
-
-        return Mathf.Max(1, Mathf.RoundToInt(closeDamage * damageScale));
+        characterController.Move(Vector3.up * verticalVelocity * Time.deltaTime);
     }
 
     void SetWalking(bool walking)
     {
-        if (animator == null)
-            return;
-        if (hasSetWalking && lastWalkingState == walking)
-            return;
+        if (animator == null) return;
+        if (hasSetWalking && lastWalkingState == walking) return;
         hasSetWalking = true;
         lastWalkingState = walking;
         if (walkingParameterHash == 0)

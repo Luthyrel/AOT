@@ -665,7 +665,18 @@ public static class AOTSkillSystem
 
     public static bool HasTitanSense => IsUnlocked(AOTSkillId.TitanSense);
     public static bool HasSavior => IsUnlocked(AOTSkillId.Savior);
+    private const string AutoNapeLockEnabledPrefKey = "AOT_AutoNapeLockEnabled";
     public static bool HasAutoNapeLock => IsUnlocked(AOTSkillId.AutoNapeLock);
+    public static bool IsAutoNapeLockEnabled
+    {
+        get => PlayerPrefs.GetInt(AutoNapeLockEnabledPrefKey, 1) != 0;
+        set
+        {
+            PlayerPrefs.SetInt(AutoNapeLockEnabledPrefKey, value ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+    }
+    public static bool IsAutoNapeLockActive => HasAutoNapeLock && IsAutoNapeLockEnabled;
     public static bool HasStrongPreparation => IsUnlocked(AOTSkillId.StrongPreparation);
     public static bool HasAutoReload => IsUnlocked(AOTSkillId.AutoReload);
     public static bool HasSupplyHeal => IsUnlocked(AOTSkillId.SupplyHeal);
