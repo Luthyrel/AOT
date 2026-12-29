@@ -306,10 +306,11 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
         // 1. Update ODM Gas nozzles based on speed / boost
         float speedSqr = characterController != null ? characterController.velocity.sqrMagnitude : 0f;
         bool boosting = odm != null && odm.enabled && TitanKeybinds.GetKey(TitanKeybinds.Action.Jump);
-        bool gasActive = odm != null && odm.enabled && (boosting || speedSqr > 28f);
+        bool gasActive = odm != null && odm.enabled && odm.IsGrappling && (boosting || speedSqr > 28f);
 
-        float plumeRate = gasActive ? (boosting ? 62f : 40f) : 0f;
-        float coreRate = gasActive ? (boosting ? 42f : 24f) : 0f;
+        float particleRateScale = AOTGameRuntime.IsPerformanceMode ? 0.65f : 1f;
+        float plumeRate = gasActive ? (boosting ? 62f : 40f) * particleRateScale : 0f;
+        float coreRate = gasActive ? (boosting ? 42f : 24f) * particleRateScale : 0f;
         for (int i = 0; i < gasPlumeSystems.Count; i++)
         {
             var em = gasPlumeSystems[i].emission;

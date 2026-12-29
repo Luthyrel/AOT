@@ -46,6 +46,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
     static AOTGameRuntime instance;
     public static bool IsRunning => instance != null;
     public static bool IsMenuOpen => instance != null && instance.menuScene;
+    public static bool IsPerformanceMode => instance != null && instance.performanceMode;
 
     public static void RefreshAudioSettings()
     {
@@ -2494,10 +2495,9 @@ public sealed class AOTGameRuntime : MonoBehaviour
             if (urp != null)
             {
                 urp.shadowDistance = Mathf.Min(baseUrpShadowDistance, 30f);
-                urp.renderScale = Mathf.Min(baseUrpRenderScale, 0.85f);
+                urp.renderScale = Mathf.Min(baseUrpRenderScale, 0.8f);
                 urp.msaaSampleCount = 1;
-                urp.supportsCameraOpaqueTexture = false;
-                urp.supportsCameraDepthTexture = false;
+                // Keep opaque/depth textures available: the canal water shader samples both.
             }
 
             ApplyCameraPerformanceSettings(Camera.main, true);

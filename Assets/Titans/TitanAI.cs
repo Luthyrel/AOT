@@ -547,12 +547,10 @@ public class TitanAI : MonoBehaviour
             GameObject houseRoot = FindDestructibleMedievalHouseRoot(cols[i].transform);
             if (houseRoot == null || !destroyed.Add(houseRoot)) continue;
 
-            Vector3 fxPos = houseRoot.transform.position + Vector3.up * 2.8f;
             if (houseRoot.transform.parent != null)
                 destroyedSiblingIndices.Add(houseRoot.transform.GetSiblingIndex());
             houseRoot.SetActive(false);
             Destroy(houseRoot, 0.05f);
-            SpawnHouseDebrisVFX(fxPos);
         }
 
         if (destroyedSiblingIndices.Count > 0 && networkTitan != null && networkTitan.IsSpawned && networkTitan.IsServer)
@@ -573,10 +571,8 @@ public class TitanAI : MonoBehaviour
             GameObject houseRoot = container.GetChild(index).gameObject;
             if (houseRoot == null || !houseRoot.activeInHierarchy) continue;
 
-            Vector3 fxPos = houseRoot.transform.position + Vector3.up * 2.8f;
             houseRoot.SetActive(false);
             Destroy(houseRoot, 0.05f);
-            SpawnHouseDebrisVFX(fxPos);
         }
     }
 
@@ -590,43 +586,6 @@ public class TitanAI : MonoBehaviour
             t = parent;
         }
         return null;
-    }
-
-    void SpawnHouseDebrisVFX(Vector3 pos)
-    {
-        if (titanHealth != null)
-            titanHealth.PlayLocalHitEffect(pos, Vector3.up);
-
-        Color woodCol = new Color(0.36f, 0.25f, 0.16f, 1f);
-        Color stoneCol = new Color(0.55f, 0.52f, 0.48f, 1f);
-        for (int i = 0; i < 6; i++)
-        {
-            GameObject chunk = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            chunk.name = "AOT_HouseDebris";
-            chunk.transform.position = pos + new Vector3(
-                Random.Range(-2.2f, 2.2f),
-                Random.Range(0.4f, 3.2f),
-                Random.Range(-2.2f, 2.2f));
-            chunk.transform.localScale = new Vector3(
-                Random.Range(0.5f, 1.2f),
-                Random.Range(0.4f, 1.0f),
-                Random.Range(0.5f, 1.2f));
-
-            Renderer r = chunk.GetComponent<Renderer>();
-            if (r != null)
-            {
-                r.material.color = (i % 2 == 0) ? woodCol : stoneCol;
-                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            }
-
-            Rigidbody rb = chunk.AddComponent<Rigidbody>();
-            rb.mass = 2.0f;
-            Vector3 burstDir = (chunk.transform.position - pos).normalized + transform.forward * 0.6f + Vector3.up * 0.8f;
-            rb.linearVelocity = burstDir.normalized * Random.Range(8f, 16f);
-            rb.angularVelocity = Random.insideUnitSphere * 6f;
-
-            Destroy(chunk, 2.4f);
-        }
     }
 
     void UpdateMouthGrab(float elapsed)

@@ -1956,10 +1956,8 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
     void DestroyHouseRoot(GameObject houseRoot)
     {
         if (houseRoot == null || !houseRoot.activeInHierarchy) return;
-        Vector3 fxPos = houseRoot.transform.position + Vector3.up * 3.0f;
         houseRoot.SetActive(false);
         Destroy(houseRoot, 0.05f);
-        SpawnHouseDestructionVFX(fxPos);
     }
 
     static GameObject FindDestructibleMedievalHouseRoot(Transform t)
@@ -1972,43 +1970,6 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             t = parent;
         }
         return null;
-    }
-
-    void SpawnHouseDestructionVFX(Vector3 pos)
-    {
-        SpawnGroundDustBurst(new Vector3(pos.x, GetTerrainY(pos) + 0.15f, pos.z), 7.5f, 16);
-        SpawnSteamColumn(pos, 1.5f, 12, 8.5f, 1.35f);
-
-        Color woodCol = new Color(0.36f, 0.25f, 0.16f, 1f);
-        Color stoneCol = new Color(0.55f, 0.52f, 0.48f, 1f);
-        for (int i = 0; i < 8; i++)
-        {
-            GameObject chunk = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            chunk.name = "AOT_HouseDebris";
-            chunk.transform.position = pos + new Vector3(
-                UnityEngine.Random.Range(-2.5f, 2.5f),
-                UnityEngine.Random.Range(0.5f, 3.8f),
-                UnityEngine.Random.Range(-2.5f, 2.5f));
-            chunk.transform.localScale = new Vector3(
-                UnityEngine.Random.Range(0.55f, 1.35f),
-                UnityEngine.Random.Range(0.45f, 1.1f),
-                UnityEngine.Random.Range(0.55f, 1.35f));
-
-            Renderer r = chunk.GetComponent<Renderer>();
-            if (r != null)
-            {
-                r.material.color = (i % 2 == 0) ? woodCol : stoneCol;
-                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            }
-
-            Rigidbody rb = chunk.AddComponent<Rigidbody>();
-            rb.mass = 2.0f;
-            Vector3 burstDir = (chunk.transform.position - pos).normalized + transform.forward * 0.65f + Vector3.up * 0.85f;
-            rb.linearVelocity = burstDir.normalized * UnityEngine.Random.Range(9f, 18f);
-            rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 6f;
-
-            Destroy(chunk, 2.5f);
-        }
     }
 
     static bool HasAnimatorTrigger(Animator anim, string paramName)
