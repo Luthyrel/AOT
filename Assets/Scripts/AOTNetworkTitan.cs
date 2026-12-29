@@ -18,6 +18,8 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
     public readonly NetworkVariable<byte> ActiveAttackSide = new(0);
     public readonly NetworkVariable<byte> ActiveAttackPhase = new(0);
     public readonly NetworkVariable<ulong> GrabbedPlayerNetId = new(0);
+    public readonly NetworkVariable<double> LeftArmDisableExpiresAt = new(0.0);
+    public readonly NetworkVariable<double> RightArmDisableExpiresAt = new(0.0);
     readonly NetworkVariable<int> animatorState = new();
 
     Animator titanAnimator;
@@ -48,6 +50,7 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
             titanHealth.SetNetworkWeakPointMarkExpiry(WeakPointMarkExpiresAt.Value);
             titanHealth.SetNetworkBlindState(BlindExpiresAt.Value, BlindedEyeSide.Value);
             titanHealth.SetNetworkKnockdownState(KnockdownExpiresAt.Value, KnockdownLegSide.Value);
+            titanHealth.SetNetworkArmDisableState(LeftArmDisableExpiresAt.Value, RightArmDisableExpiresAt.Value);
             if (!IsServer)
             {
                 titanHealth.SetNetworkMaximumHealth(MaxHealth.Value);
@@ -60,6 +63,8 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
             BlindedEyeSide.OnValueChanged += OnBlindedEyeSideChanged;
             KnockdownExpiresAt.OnValueChanged += OnKnockdownExpiresAtChanged;
             KnockdownLegSide.OnValueChanged += OnKnockdownLegSideChanged;
+            LeftArmDisableExpiresAt.OnValueChanged += OnArmDisableExpiresAtChanged;
+            RightArmDisableExpiresAt.OnValueChanged += OnArmDisableExpiresAtChanged;
         }
         if (titanAi != null)
         {
@@ -81,6 +86,9 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         BlindedEyeSide.OnValueChanged -= OnBlindedEyeSideChanged;
         KnockdownExpiresAt.OnValueChanged -= OnKnockdownExpiresAtChanged;
         KnockdownLegSide.OnValueChanged -= OnKnockdownLegSideChanged;
+        LeftArmDisableExpiresAt.OnValueChanged -= OnArmDisableExpiresAtChanged;
+        RightArmDisableExpiresAt.OnValueChanged -= OnArmDisableExpiresAtChanged;
+        if (titanHealth != null) titanHealth.ClearNetworkArmDisableState();
         ActiveAttackType.OnValueChanged -= OnAttackStateChanged;
         ActiveAttackSide.OnValueChanged -= OnAttackStateChanged;
         ActiveAttackPhase.OnValueChanged -= OnAttackStateChanged;
@@ -149,6 +157,42 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
     {
         if (titanHealth != null)
             titanHealth.SetNetworkKnockdownState(KnockdownExpiresAt.Value, newValue);
+    }
+
+    void OnArmDisableExpiresAtChanged(double oldValue, double newValue)
+    {
+        if (titanHealth != null)
+            titanHealth.SetNetworkArmDisableState(LeftArmDisableExpiresAt.Value, RightArmDisableExpiresAt.Value);
+    }
+
+    public void RequestArmDisable(byte armSide, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (armSide != 1 && armSide != 2) return;
+        if (IsServer) ApplyArmDisableOnServer(armSide, NetworkManager.ServerClientId, hitPoint, hitNormal);
+        else RequestArmDisableServerRpc(armSide, hitPoint, hitNormal);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    void RequestArmDisableServerRpc(byte armSide, Vector3 hitPoint, Vector3 hitNormal, RpcParams rpcParams = default)
+    {
+        if (armSide != 1 && armSide != 2) return;
+        ulong clientId = rpcParams.Receive.SenderClientId;
+        if (!NetworkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) ||
+            client.PlayerObject == null || Vector3.Distance(client.PlayerObject.transform.position, transform.position) > 9f)
+            return;
+        ApplyArmDisableOnServer(armSide, clientId, hitPoint, hitNormal);
+    }
+
+    void ApplyArmDisableOnServer(byte armSide, ulong attackerId, Vector3 hitPoint, Vector3 hitNormal)
+    {
+        if (!IsServer || titanHealth == null || titanHealth.IsDead || titanHealth.IsBlinded || titanHealth.IsArmDisabled(armSide)) return;
+        if (armSide != 1 && armSide != 2) return;
+
+        double expiry = NetworkManager != null ? NetworkManager.ServerTime.Time + titanHealth.ArmDisableDuration : Time.timeAsDouble + titanHealth.ArmDisableDuration;
+        if (armSide == 1) LeftArmDisableExpiresAt.Value = expiry;
+        else RightArmDisableExpiresAt.Value = expiry;
+        titanHealth.SetNetworkArmDisableState(LeftArmDisableExpiresAt.Value, RightArmDisableExpiresAt.Value);
+        PlayHitEffectClientRpc(hitPoint, hitNormal);
     }
 
     public void RequestFaceBlind(byte eyeSide, Vector3 hitPoint, Vector3 hitNormal)
@@ -289,6 +333,13 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         if (ActiveAttackType.Value != type) ActiveAttackType.Value = type;
         if (ActiveAttackSide.Value != side) ActiveAttackSide.Value = side;
         if (ActiveAttackPhase.Value != phase) ActiveAttackPhase.Value = phase;
+    }
+
+    [ClientRpc]
+    public void ReplicateHouseDestructionClientRpc(int[] houseSiblingIndices)
+    {
+        if (titanAi != null)
+            titanAi.ApplyReplicatedHouseDestruction(houseSiblingIndices);
     }
 
     public void SetGrabbedPlayerNetId(ulong netObjId)

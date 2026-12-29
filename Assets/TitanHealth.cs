@@ -66,6 +66,9 @@ public class TitanHealth : MonoBehaviour
     private byte networkKnockdownLegSide;
     private double localLeftArmDisableExpiresAt;
     private double localRightArmDisableExpiresAt;
+    private bool useNetworkArmDisableState;
+    private double networkLeftArmDisableExpiresAt;
+    private double networkRightArmDisableExpiresAt;
     private TitanAI titanAi;
 
     [Header("Face Blind Hitbox")]
@@ -135,10 +138,20 @@ public class TitanHealth : MonoBehaviour
     public float KnockdownDuration => titanAi != null ? Mathf.Max(1f, titanAi.legKnockdownDuration) : 8f;
     public float AnkleHitRadius => Mathf.Max(0.25f, ankleHitRadius * HeadWorldScale);
     public bool HasLegBones => (leftFootBone != null || leftLegBone != null) && (rightFootBone != null || rightLegBone != null);
-    public bool IsLeftArmDisabled => !IsDead && Time.timeAsDouble < localLeftArmDisableExpiresAt;
-    public bool IsRightArmDisabled => !IsDead && Time.timeAsDouble < localRightArmDisableExpiresAt;
+    public bool IsLeftArmDisabled => !IsDead && (useNetworkArmDisableState
+        ? IsBeforeServerTime(networkLeftArmDisableExpiresAt)
+        : Time.timeAsDouble < localLeftArmDisableExpiresAt);
+    public bool IsRightArmDisabled => !IsDead && (useNetworkArmDisableState
+        ? IsBeforeServerTime(networkRightArmDisableExpiresAt)
+        : Time.timeAsDouble < localRightArmDisableExpiresAt);
     public bool IsArmDisabled(byte armSide) => armSide == 1 ? IsLeftArmDisabled : (armSide == 2 && IsRightArmDisabled);
     public float ArmDisableDuration => Mathf.Max(1f, armDisableDuration);
+
+    static bool IsBeforeServerTime(double expiryTime)
+    {
+        var networkManager = Unity.Netcode.NetworkManager.Singleton;
+        return networkManager != null && networkManager.ServerTime.Time < expiryTime;
+    }
     public float HookRefScale
     {
         get
@@ -609,6 +622,13 @@ public class TitanHealth : MonoBehaviour
         if (IsDead || IsBlinded || IsArmDisabled(armSide) || (armSide != 1 && armSide != 2))
             return false;
 
+        AOTNetworkTitan networkTitan = GetComponent<AOTNetworkTitan>();
+        if (networkManaged && networkTitan != null && networkTitan.IsSpawned)
+        {
+            networkTitan.RequestArmDisable(armSide, hitPoint, hitNormal);
+            return true;
+        }
+
         ApplyArmDisableLocal(armSide, ArmDisableDuration, hitPoint, hitNormal);
         return true;
     }
@@ -618,6 +638,7 @@ public class TitanHealth : MonoBehaviour
         if (IsDead || IsBlinded || duration <= 0f || (armSide != 1 && armSide != 2))
             return;
 
+        useNetworkArmDisableState = false;
         double expiry = Time.timeAsDouble + duration;
         if (armSide == 1)
             localLeftArmDisableExpiresAt = expiry;
@@ -628,6 +649,30 @@ public class TitanHealth : MonoBehaviour
             titanAi.OnArmDisabled(armSide == 1);
 
         PlayLocalHitEffect(hitPoint, hitNormal);
+    }
+
+    public void SetNetworkArmDisableState(double leftExpiryTime, double rightExpiryTime)
+    {
+        bool leftWasDisabled = IsLeftArmDisabled;
+        bool rightWasDisabled = IsRightArmDisabled;
+        useNetworkArmDisableState = true;
+        networkLeftArmDisableExpiresAt = leftExpiryTime;
+        networkRightArmDisableExpiresAt = rightExpiryTime;
+
+        if (titanAi != null)
+        {
+            if (!leftWasDisabled && IsLeftArmDisabled) titanAi.OnArmDisabled(true);
+            if (!rightWasDisabled && IsRightArmDisabled) titanAi.OnArmDisabled(false);
+        }
+    }
+
+    public void ClearNetworkArmDisableState()
+    {
+        useNetworkArmDisableState = false;
+        networkLeftArmDisableExpiresAt = 0.0;
+        networkRightArmDisableExpiresAt = 0.0;
+        localLeftArmDisableExpiresAt = 0.0;
+        localRightArmDisableExpiresAt = 0.0;
     }
 
     public void ApplyNetworkDamage(float damage, bool deadlyStrike = false)

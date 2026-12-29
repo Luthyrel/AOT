@@ -94,6 +94,8 @@ public class TitanAI : MonoBehaviour
     [Header("Animation")]
     public Animator animator;
     public string walkingParameter = "IsWalking";
+    public string leftPunchTrigger = "LeftPunch";
+    public string rightPunchTrigger = "RightPunch";
     public AudioClip growlClip;
 
     public bool IsAttacking => currentAttackType != TitanAttackType.None;
@@ -148,6 +150,8 @@ public class TitanAI : MonoBehaviour
     private bool hasSetWalking;
     private bool lastWalkingState;
     private float nextDistantAiTick;
+    private Vector3 externalKnockbackVelocity;
+    private const float ExternalKnockbackDeceleration = 28f;
 
     public void SetNetworkAuthority(bool serverAuthority)
     {
@@ -244,6 +248,7 @@ public class TitanAI : MonoBehaviour
         if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
         if (titanHealth == null) titanHealth = GetComponent<TitanHealth>();
         if (attackIk == null) attackIk = GetComponentInChildren<TitanAttackIK>();
+        ApplyExternalKnockbackMovement(Time.deltaTime);
 
         if (titanHealth != null && titanHealth.IsBlinded)
         {
@@ -262,6 +267,15 @@ public class TitanAI : MonoBehaviour
             nextGlobalAttackTime = Mathf.Max(nextGlobalAttackTime, Time.time + 1.0f);
         }
         wasKnockedDown = knockedDown;
+
+        // Let a strong external hit carry the Titan briefly instead of having its chase AI
+        // immediately cancel the push by walking back toward the player.
+        if (currentAttackType == TitanAttackType.None && externalKnockbackVelocity.sqrMagnitude > 0.25f)
+        {
+            SetWalking(false);
+            ApplyGravity();
+            return;
+        }
 
         if (currentAttackType != TitanAttackType.None)
         {
@@ -339,6 +353,30 @@ public class TitanAI : MonoBehaviour
             SetWalking(false);
             ApplyGravity();
         }
+    }
+
+    public void ApplyExternalKnockback(Vector3 velocity)
+    {
+        if (velocity.sqrMagnitude <= 0.001f) return;
+        if (networkTitan != null && networkTitan.IsSpawned && !networkTitan.IsServer) return;
+
+        externalKnockbackVelocity = Vector3.ClampMagnitude(externalKnockbackVelocity + velocity, 16f);
+    }
+
+    void ApplyExternalKnockbackMovement(float deltaTime)
+    {
+        if (externalKnockbackVelocity.sqrMagnitude <= 0.001f)
+        {
+            externalKnockbackVelocity = Vector3.zero;
+            return;
+        }
+        if (deltaTime <= 0f || characterController == null || !characterController.enabled) return;
+
+        characterController.Move(externalKnockbackVelocity * deltaTime);
+        externalKnockbackVelocity = Vector3.MoveTowards(
+            externalKnockbackVelocity,
+            Vector3.zero,
+            ExternalKnockbackDeceleration * deltaTime);
     }
 
     void UpdateDwellTimersAndSelectAttack(bool knockedDown)
@@ -419,6 +457,13 @@ public class TitanAI : MonoBehaviour
         HasActiveAttackWorldTarget = true;
         ActiveAttackWorldTarget = targetPos;
         PlayGrowl();
+        if (type == TitanAttackType.Punch && animator != null)
+        {
+            animator.SetBool(walkingParameter, false);
+            animator.ResetTrigger(leftPunchTrigger);
+            animator.ResetTrigger(rightPunchTrigger);
+            animator.SetTrigger(side == 1 ? leftPunchTrigger : rightPunchTrigger);
+        }
         SyncAttackStateToNetwork();
     }
 
@@ -476,31 +521,6 @@ public class TitanAI : MonoBehaviour
     {
         Vector3 hitCenter = transform.position + transform.forward * (punchRange * 0.65f) + Vector3.up * 2.5f;
         DestroyNearbyHouses(hitCenter, punchRadius);
-
-        var players = TitanPlayerController.ActivePlayers;
-        for (int i = 0; i < players.Count; i++)
-        {
-            TitanPlayerController p = players[i];
-            if (p == null || !p.gameObject.activeInHierarchy || p.isDead || p.IsGrabbed) continue;
-            float dist = Vector3.Distance(p.transform.position, hitCenter);
-            if (dist > punchRadius + 1.2f) continue;
-
-            int dealt = AOTProgression.MissionActive
-                ? Mathf.Max(1, AOTProgression.GetTitanCloseDamage(AOTProgression.SelectedMission))
-                : punchDamage;
-            Vector3 push = (transform.forward + Vector3.up * 0.35f).normalized * 16f;
-            if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
-            {
-                NetworkObject pNet = p.GetComponent<NetworkObject>();
-                if (pNet != null)
-                    networkTitan.NotifyStompHitClientRpc(pNet.NetworkObjectId, push, dealt);
-            }
-            else
-            {
-                p.TakeDamage(dealt, titanHealth);
-                p.ApplyExternalThrowImpulse(push);
-            }
-        }
     }
 
     GameObject FindNearbyDestructibleHouse()
@@ -520,11 +540,38 @@ public class TitanAI : MonoBehaviour
     {
         Collider[] cols = Physics.OverlapSphere(hitCenter, radius, ~0, QueryTriggerInteraction.Ignore);
         var destroyed = new System.Collections.Generic.HashSet<GameObject>();
+        var destroyedSiblingIndices = new System.Collections.Generic.List<int>();
         for (int i = 0; i < cols.Length; i++)
         {
             if (cols[i] == null) continue;
             GameObject houseRoot = FindDestructibleMedievalHouseRoot(cols[i].transform);
             if (houseRoot == null || !destroyed.Add(houseRoot)) continue;
+
+            Vector3 fxPos = houseRoot.transform.position + Vector3.up * 2.8f;
+            if (houseRoot.transform.parent != null)
+                destroyedSiblingIndices.Add(houseRoot.transform.GetSiblingIndex());
+            houseRoot.SetActive(false);
+            Destroy(houseRoot, 0.05f);
+            SpawnHouseDebrisVFX(fxPos);
+        }
+
+        if (destroyedSiblingIndices.Count > 0 && networkTitan != null && networkTitan.IsSpawned && networkTitan.IsServer)
+            networkTitan.ReplicateHouseDestructionClientRpc(destroyedSiblingIndices.ToArray());
+    }
+
+    public void ApplyReplicatedHouseDestruction(int[] houseSiblingIndices)
+    {
+        if (houseSiblingIndices == null || houseSiblingIndices.Length == 0) return;
+        GameObject containerObject = GameObject.Find("Shiganshina_Medieval_Houses");
+        if (containerObject == null) return;
+        Transform container = containerObject.transform;
+
+        for (int i = 0; i < houseSiblingIndices.Length; i++)
+        {
+            int index = houseSiblingIndices[i];
+            if (index < 0 || index >= container.childCount) continue;
+            GameObject houseRoot = container.GetChild(index).gameObject;
+            if (houseRoot == null || !houseRoot.activeInHierarchy) continue;
 
             Vector3 fxPos = houseRoot.transform.position + Vector3.up * 2.8f;
             houseRoot.SetActive(false);

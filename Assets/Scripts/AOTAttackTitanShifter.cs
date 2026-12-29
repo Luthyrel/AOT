@@ -75,6 +75,7 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
     public float kickRadius = 6.0f;
     public float kickDamage = 55.0f;
     public float kickCooldown = 7.0f;
+    public float kickHitDelay = 0.36f;
 
     [Header("Skill 3: Yumruk Sertleştirme (Hardening)")]
     public float hardeningDuration = 8.0f;
@@ -422,6 +423,14 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
                 lastRemoteActionCounter = counter;
                 TriggerActionFeedback(netPlayer.TitanActionType.Value);
             }
+            if (IsTitanForm)
+            {
+                ApplyTitanLocomotionAnimation(
+                    netPlayer.TitanLocomotionX.Value,
+                    netPlayer.TitanLocomotionY.Value,
+                    netPlayer.TitanLocomotionActive.Value,
+                    netPlayer.TitanLocomotionGrounded.Value);
+            }
             UpdateHardeningVisual(IsHardeningActive, dt);
             return;
         }
@@ -478,11 +487,6 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
                     {
                         ExecuteMeleeHitLocal(punchRange, punchRadius, punchDamage);
                     }
-                    else
-                    {
-                        Vector3 hitCenter = transform.position + transform.forward * (punchRange * 0.55f) + Vector3.up * 5.0f;
-                        DestroyNearbyHousesOnPunch(hitCenter, punchRadius * 1.25f);
-                    }
                 }
             }
         }
@@ -497,6 +501,7 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
                 if (!AOTMultiplayer.IsConnected && IsTitanForm)
                 {
                     int kickHits = ExecuteMeleeHitLocal(kickRange, kickRadius, kickDamage);
+                    DestroyNearbyHousesAtKickContact();
                     ShowFeedback(kickHits > 0 ? $"TEKME! {kickHits} TİTAN İSABET" : "TEKME!");
                 }
             }
@@ -661,6 +666,9 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
 
     void ExitTitanVisualState()
     {
+        if (netPlayer != null && netPlayer.IsOwner && netPlayer.IsSpawned)
+            netPlayer.SyncTitanLocomotion(0f, 0f, false, true);
+
         if (titanVisualInstance != null && !isReverting)
         {
             BeginRevertSequence();
@@ -1002,15 +1010,28 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         if (movementLocked)
             moveDir = Vector3.zero;
 
+        Vector3 localMoveDirection = transform.InverseTransformDirection(moveDir);
+        localMoveDirection.y = 0f;
+        localMoveDirection = Vector3.ClampMagnitude(localMoveDirection, 1f);
+        bool animatorWalking = hasInput && !movementLocked && grounded && jumpPhase != TitanJumpPhase.Landing;
+        ApplyTitanLocomotionAnimation(localMoveDirection.x, localMoveDirection.z, animatorWalking, !isVisuallyAirborne);
+        if (AOTMultiplayer.IsConnected && netPlayer != null && netPlayer.IsOwner && netPlayer.IsSpawned)
+            netPlayer.SyncTitanLocomotion(localMoveDirection.x, localMoveDirection.z, animatorWalking, !isVisuallyAirborne);
+
         float speedMult = grounded ? 1f : titanAirControl;
         Vector3 velocity = moveDir * (titanMoveSpeed * speedMult) + Vector3.up * verticalVelocity;
         charController.Move(velocity * dt);
+    }
 
-        if (titanAnimator != null && titanAnimator.isActiveAndEnabled && hasHumanoidAnimClips)
-        {
-            titanAnimator.SetBool("IsWalking", hasInput && jumpPhase != TitanJumpPhase.Landing);
-            titanAnimator.SetBool("IsGrounded", !isVisuallyAirborne);
-        }
+    void ApplyTitanLocomotionAnimation(float moveX, float moveY, bool moving, bool grounded)
+    {
+        if (titanAnimator == null || !titanAnimator.isActiveAndEnabled || !hasHumanoidAnimClips)
+            return;
+
+        titanAnimator.SetFloat("MoveX", Mathf.Clamp(moveX, -1f, 1f));
+        titanAnimator.SetFloat("MoveY", Mathf.Clamp(moveY, -1f, 1f));
+        titanAnimator.SetBool("IsWalking", moving);
+        titanAnimator.SetBool("IsGrounded", grounded);
     }
 
     bool CheckEffectivelyGrounded()
@@ -1855,10 +1876,9 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             t.TakeDamage(dmg, t.NapeWorldPosition, -knockDir, false);
             if (!t.IsDead && isPunch)
             {
-                CharacterController tcc = t.GetComponent<CharacterController>();
-                Vector3 push = knockDir * 9.5f;
-                if (tcc != null && tcc.enabled) tcc.Move(push);
-                else t.transform.position += push;
+                TitanAI titanAi = t.GetComponent<TitanAI>();
+                if (titanAi != null)
+                    titanAi.ApplyExternalKnockback(knockDir * 14f);
             }
             hitCount++;
         }
@@ -1869,12 +1889,55 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         return hitCount;
     }
 
-    void DestroyNearbyHousesOnPunch(Vector3 hitCenter, float radius)
+    public bool TryGetKickImpactPoint(out Vector3 impactPoint)
+    {
+        if (titanVisualInstance == null || (titanToeR == null && titanFootR == null))
+            CacheTitanBones();
+
+        Transform contactBone = titanToeR != null ? titanToeR : titanFootR;
+        if (contactBone == null)
+        {
+            impactPoint = default;
+            return false;
+        }
+
+        impactPoint = contactBone.position - Vector3.up * footSoleOffset;
+        return true;
+    }
+
+    public int[] DestroyNearbyHousesAtKickContact()
+    {
+        if (!TryGetKickImpactPoint(out Vector3 impactPoint))
+            return Array.Empty<int>();
+
+        float contactRadius = Mathf.Max(0.65f, footSoleOffset + 0.35f);
+        return DestroyNearbyHousesOnPunch(impactPoint, contactRadius);
+    }
+
+    public void ApplyReplicatedHouseDestruction(int[] houseSiblingIndices)
+    {
+        if (houseSiblingIndices == null || houseSiblingIndices.Length == 0) return;
+        GameObject containerObject = GameObject.Find("Shiganshina_Medieval_Houses");
+        if (containerObject == null) return;
+        Transform container = containerObject.transform;
+
+        for (int i = 0; i < houseSiblingIndices.Length; i++)
+        {
+            int index = houseSiblingIndices[i];
+            if (index < 0 || index >= container.childCount) continue;
+            GameObject houseRoot = container.GetChild(index).gameObject;
+            if (houseRoot == null || !houseRoot.activeInHierarchy) continue;
+            DestroyHouseRoot(houseRoot);
+        }
+    }
+
+    public int[] DestroyNearbyHousesOnPunch(Vector3 hitCenter, float radius)
     {
         Collider[] cols = Physics.OverlapSphere(hitCenter, radius, ~0, QueryTriggerInteraction.Ignore);
-        if (cols == null || cols.Length == 0) return;
+        if (cols == null || cols.Length == 0) return Array.Empty<int>();
 
         var destroyedRoots = new HashSet<GameObject>();
+        var destroyedSiblingIndices = new List<int>();
         for (int i = 0; i < cols.Length; i++)
         {
             Collider c = cols[i];
@@ -1882,11 +1945,21 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             GameObject houseRoot = FindDestructibleMedievalHouseRoot(c.transform);
             if (houseRoot == null || !destroyedRoots.Add(houseRoot)) continue;
 
-            Vector3 fxPos = houseRoot.transform.position + Vector3.up * 3.0f;
-            houseRoot.SetActive(false);
-            Destroy(houseRoot, 0.05f);
-            SpawnHouseDestructionVFX(fxPos);
+            if (houseRoot.transform.parent != null)
+                destroyedSiblingIndices.Add(houseRoot.transform.GetSiblingIndex());
+            DestroyHouseRoot(houseRoot);
         }
+
+        return destroyedSiblingIndices.ToArray();
+    }
+
+    void DestroyHouseRoot(GameObject houseRoot)
+    {
+        if (houseRoot == null || !houseRoot.activeInHierarchy) return;
+        Vector3 fxPos = houseRoot.transform.position + Vector3.up * 3.0f;
+        houseRoot.SetActive(false);
+        Destroy(houseRoot, 0.05f);
+        SpawnHouseDestructionVFX(fxPos);
     }
 
     static GameObject FindDestructibleMedievalHouseRoot(Transform t)

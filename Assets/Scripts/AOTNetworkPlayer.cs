@@ -32,6 +32,12 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     public readonly NetworkVariable<float> MissionElapsedSynced = new(0f);
     public readonly NetworkVariable<bool> TookDamageThisMission = new(false);
     public readonly NetworkVariable<bool> UsedSupplyThisMission = new(false);
+    public readonly NetworkVariable<FixedString64Bytes> EquippedGasTrailId = new(new FixedString64Bytes("gas_white"));
+    public readonly NetworkVariable<FixedString64Bytes> EquippedBladeTrailId = new(new FixedString64Bytes("blade_steel"));
+    public readonly NetworkVariable<float> TitanLocomotionX = new();
+    public readonly NetworkVariable<float> TitanLocomotionY = new();
+    public readonly NetworkVariable<bool> TitanLocomotionActive = new();
+    public readonly NetworkVariable<bool> TitanLocomotionGrounded = new(true);
 
     readonly NetworkVariable<int> animatorState = new();
     readonly NetworkVariable<float> animatorSpeed = new();
@@ -69,6 +75,11 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
     int lastPartyKillCount = -1;
     int lastMissionKills = -1;
     bool wasDead;
+    float lastSubmittedTitanLocomotionX;
+    float lastSubmittedTitanLocomotionY;
+    bool lastSubmittedTitanLocomotionActive;
+    bool lastSubmittedTitanLocomotionGrounded = true;
+    bool hasSubmittedTitanLocomotion;
     bool missionSpawnLocked;
     bool characterControllerWasEnabled;
     bool bodyColliderWasEnabled;
@@ -134,6 +145,7 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             SetSaviorPassiveServerRpc(AOTSkillSystem.HasSavior);
             SyncSelectedFamily((int)AOTFamilySystem.SelectedFamily);
             SyncLocalProgressionToServer();
+            AOTCosmetics.OnCosmeticsChanged += SyncEquippedCosmetics;
         }
         else
         {
@@ -151,6 +163,56 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         }
 
         LockForMissionSpawn();
+        EquippedGasTrailId.OnValueChanged += OnEquippedCosmeticChanged;
+        EquippedBladeTrailId.OnValueChanged += OnEquippedCosmeticChanged;
+        if (IsOwner) SyncEquippedCosmetics();
+        ApplyEquippedCosmeticsToVisual();
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        AOTCosmetics.OnCosmeticsChanged -= SyncEquippedCosmetics;
+        EquippedGasTrailId.OnValueChanged -= OnEquippedCosmeticChanged;
+        EquippedBladeTrailId.OnValueChanged -= OnEquippedCosmeticChanged;
+    }
+
+    void SyncEquippedCosmetics()
+    {
+        if (!IsOwner || !IsSpawned) return;
+        var gasId = new FixedString64Bytes(AOTCosmetics.GetEquippedId(AOTCosmeticCategory.GasTrail));
+        var bladeId = new FixedString64Bytes(AOTCosmetics.GetEquippedId(AOTCosmeticCategory.BladeTrail));
+        if (IsServer) SetEquippedCosmeticsOnServer(gasId, bladeId);
+        else SetEquippedCosmeticsServerRpc(gasId, bladeId);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void SetEquippedCosmeticsServerRpc(FixedString64Bytes gasId, FixedString64Bytes bladeId)
+    {
+        SetEquippedCosmeticsOnServer(gasId, bladeId);
+    }
+
+    void SetEquippedCosmeticsOnServer(FixedString64Bytes gasId, FixedString64Bytes bladeId)
+    {
+        if (!IsServer) return;
+        AOTCosmeticItem gasItem = AOTCosmetics.GetById(gasId.ToString());
+        AOTCosmeticItem bladeItem = AOTCosmetics.GetById(bladeId.ToString());
+        if (gasItem == null || gasItem.category != AOTCosmeticCategory.GasTrail ||
+            bladeItem == null || bladeItem.category != AOTCosmeticCategory.BladeTrail)
+            return;
+
+        EquippedGasTrailId.Value = gasId;
+        EquippedBladeTrailId.Value = bladeId;
+    }
+
+    void OnEquippedCosmeticChanged(FixedString64Bytes oldValue, FixedString64Bytes newValue)
+    {
+        ApplyEquippedCosmeticsToVisual();
+    }
+
+    void ApplyEquippedCosmeticsToVisual()
+    {
+        AOTCosmeticApplier applier = GetComponent<AOTCosmeticApplier>();
+        if (applier != null) applier.ApplyEquippedCosmetics();
     }
 
     void LockForMissionSpawn()
@@ -422,6 +484,46 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
         int level = AOTSkillSystem.Level;
         if (OverallGrade.Value == grade && PlayerLevel.Value == level) return;
         SetProgressionServerRpc(grade, level);
+    }
+
+    public void SyncTitanLocomotion(float moveX, float moveY, bool moving, bool grounded)
+    {
+        if (!IsOwner || !IsSpawned) return;
+
+        moveX = Mathf.Clamp(moveX, -1f, 1f);
+        moveY = Mathf.Clamp(moveY, -1f, 1f);
+        if (hasSubmittedTitanLocomotion &&
+            Mathf.Abs(moveX - lastSubmittedTitanLocomotionX) < 0.08f &&
+            Mathf.Abs(moveY - lastSubmittedTitanLocomotionY) < 0.08f &&
+            moving == lastSubmittedTitanLocomotionActive &&
+            grounded == lastSubmittedTitanLocomotionGrounded)
+            return;
+
+        hasSubmittedTitanLocomotion = true;
+        lastSubmittedTitanLocomotionX = moveX;
+        lastSubmittedTitanLocomotionY = moveY;
+        lastSubmittedTitanLocomotionActive = moving;
+        lastSubmittedTitanLocomotionGrounded = grounded;
+
+        if (IsServer)
+            ApplyTitanLocomotionOnServer(moveX, moveY, moving, grounded);
+        else
+            SyncTitanLocomotionServerRpc(moveX, moveY, moving, grounded);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    void SyncTitanLocomotionServerRpc(float moveX, float moveY, bool moving, bool grounded)
+    {
+        ApplyTitanLocomotionOnServer(moveX, moveY, moving, grounded);
+    }
+
+    void ApplyTitanLocomotionOnServer(float moveX, float moveY, bool moving, bool grounded)
+    {
+        if (!IsServer) return;
+        TitanLocomotionX.Value = Mathf.Clamp(moveX, -1f, 1f);
+        TitanLocomotionY.Value = Mathf.Clamp(moveY, -1f, 1f);
+        TitanLocomotionActive.Value = moving;
+        TitanLocomotionGrounded.Value = grounded;
     }
 
     [ServerRpc]
@@ -1537,15 +1639,10 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             if (now < serverKickReadyAt) return;
             serverKickReadyAt = now + Mathf.Max(0.5f, cd - 0.3f);
 
-            float range = shifter != null ? shifter.kickRange : 13.5f;
-            float radius = shifter != null ? shifter.kickRadius : 6.0f;
-            float baseDmg = shifter != null ? shifter.kickDamage : 55f;
-            float kickDmg = TitanHardeningActive.Value ? 99999f : baseDmg;
-            Vector3 hitCenter = transform.position + transform.forward * (range * 0.55f);
-            ApplyServerTitanAreaDamage(hitCenter, radius, kickDmg);
-
             TitanActionType.Value = 2;
             TitanActionCounter.Value++;
+            float impactDelay = shifter != null ? Mathf.Clamp(shifter.kickHitDelay, 0.05f, 0.8f) : 0.36f;
+            StartCoroutine(ResolveAttackTitanMeleeAfterDelay(skillCode, impactDelay));
         }
         else if (skillCode == 3)
         {
@@ -1560,45 +1657,87 @@ public sealed class AOTNetworkPlayer : NetworkBehaviour
             if (now < serverPunchReadyAt) return;
             serverPunchReadyAt = now + Mathf.Max(0.2f, cd - 0.1f);
 
-            float range = shifter != null ? shifter.punchRange : 11.5f;
-            float radius = shifter != null ? shifter.punchRadius : 5.0f;
-            Vector3 hitCenter = transform.position + transform.forward * (range * 0.55f);
-            bool hardened = TitanHardeningActive.Value;
-            float rSqr = radius * radius;
-            var titans = TitanHealth.ActiveTitans;
-            for (int i = titans.Count - 1; i >= 0; i--)
-            {
-                TitanHealth t = titans[i];
-                if (t == null || t.IsDead) continue;
-                Vector3 diff = t.transform.position - hitCenter;
-                diff.y = 0f;
-                if (diff.sqrMagnitude > rSqr) continue;
-                float dmg = Mathf.Max(1f, Mathf.Max(2f, t.maxHealth) * (hardened ? 1.15f : 0.51f));
-                Vector3 knockDir = transform.forward;
-                knockDir.y = 0f;
-                if (knockDir.sqrMagnitude > 0.001f) knockDir.Normalize();
-                AOTNetworkTitan netTitan = t.GetComponent<AOTNetworkTitan>();
-                if (netTitan != null && netTitan.IsSpawned)
-                    netTitan.ApplyReflectedDamageOnServer(dmg);
-                else
-                    t.TakeDamage(dmg, t.NapeWorldPosition, -knockDir, false);
-                if (!t.IsDead)
-                {
-                    CharacterController tcc = t.GetComponent<CharacterController>();
-                    Vector3 push = knockDir * 9.5f;
-                    if (tcc != null && tcc.enabled) tcc.Move(push);
-                    else t.transform.position += push;
-                }
-            }
-
             TitanActionType.Value = skillCode == 10 ? (byte)3 : (byte)4;
             TitanActionCounter.Value++;
+            float impactDelay = shifter != null ? Mathf.Clamp(shifter.punchHitDelay, 0.05f, 0.8f) : 0.22f;
+            StartCoroutine(ResolveAttackTitanMeleeAfterDelay(skillCode, impactDelay));
         }
         else if (skillCode == 12)
         {
             TitanActionType.Value = 5; // jump takeoff sync
             TitanActionCounter.Value++;
         }
+    }
+
+    System.Collections.IEnumerator ResolveAttackTitanMeleeAfterDelay(byte skillCode, float delay)
+    {
+        yield return new WaitForSeconds(delay);
+        if (!IsServer || !IsTitanShifted.Value || Dead.Value || Downed.Value) yield break;
+
+        AOTAttackTitanShifter shifter = GetComponent<AOTAttackTitanShifter>();
+        if (skillCode == 2)
+        {
+            float range = shifter != null ? shifter.kickRange : 13.5f;
+            float radius = shifter != null ? shifter.kickRadius : 6.0f;
+            float baseDamage = shifter != null ? shifter.kickDamage : 55f;
+            float kickDamage = TitanHardeningActive.Value ? 99999f : baseDamage;
+            Vector3 hitCenter = transform.position + transform.forward * (range * 0.55f);
+            ApplyServerTitanAreaDamage(hitCenter, radius, kickDamage);
+
+            // House damage is restricted to the animated foot's contact point.
+            if (shifter != null)
+                ReplicateAttackTitanHouseDestruction(shifter.DestroyNearbyHousesAtKickContact());
+            yield break;
+        }
+
+        if (skillCode != 10 && skillCode != 11) yield break;
+        float punchRange = shifter != null ? shifter.punchRange : 11.5f;
+        float punchRadius = shifter != null ? shifter.punchRadius : 5.0f;
+        Vector3 punchCenter = transform.position + transform.forward * (punchRange * 0.55f);
+        bool hardened = TitanHardeningActive.Value;
+        float radiusSquared = punchRadius * punchRadius;
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = titans.Count - 1; i >= 0; i--)
+        {
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead) continue;
+            Vector3 diff = titan.transform.position - punchCenter;
+            diff.y = 0f;
+            if (diff.sqrMagnitude > radiusSquared) continue;
+
+            float damage = Mathf.Max(1f, Mathf.Max(2f, titan.maxHealth) * (hardened ? 1.15f : 0.51f));
+            Vector3 knockDirection = transform.forward;
+            knockDirection.y = 0f;
+            if (knockDirection.sqrMagnitude > 0.001f) knockDirection.Normalize();
+            AOTNetworkTitan netTitan = titan.GetComponent<AOTNetworkTitan>();
+            if (netTitan != null && netTitan.IsSpawned)
+                netTitan.ApplyReflectedDamageOnServer(damage);
+            else
+                titan.TakeDamage(damage, titan.NapeWorldPosition, -knockDirection, false);
+
+            if (!titan.IsDead)
+            {
+                TitanAI titanAi = titan.GetComponent<TitanAI>();
+                if (titanAi != null)
+                    titanAi.ApplyExternalKnockback(knockDirection * 14f);
+            }
+        }
+
+        if (shifter != null)
+            ReplicateAttackTitanHouseDestruction(shifter.DestroyNearbyHousesOnPunch(punchCenter + Vector3.up * 5f, punchRadius * 1.25f));
+    }
+
+    void ReplicateAttackTitanHouseDestruction(int[] houseSiblingIndices)
+    {
+        if (houseSiblingIndices == null || houseSiblingIndices.Length == 0) return;
+        ReplicateAttackTitanHouseDestructionClientRpc(houseSiblingIndices);
+    }
+
+    [ClientRpc]
+    void ReplicateAttackTitanHouseDestructionClientRpc(int[] houseSiblingIndices)
+    {
+        AOTAttackTitanShifter shifter = GetComponent<AOTAttackTitanShifter>();
+        if (shifter != null) shifter.ApplyReplicatedHouseDestruction(houseSiblingIndices);
     }
 
     int ApplyServerTitanAreaDamage(Vector3 center, float radius, float damage)

@@ -21,6 +21,7 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
 
     private TitanODMController odm;
     private TitanCombat titanCombat;
+    private AOTNetworkPlayer networkPlayer;
     private CharacterController characterController;
     private readonly Vector3[] liveBladeStarts = new Vector3[2];
     private readonly Vector3[] liveBladeTips = new Vector3[2];
@@ -56,6 +57,7 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
     {
         odm = GetComponent<TitanODMController>();
         titanCombat = GetComponent<TitanCombat>();
+        networkPlayer = GetComponent<AOTNetworkPlayer>();
         characterController = GetComponent<CharacterController>();
         bladePropertyBlock = new MaterialPropertyBlock();
     }
@@ -388,8 +390,8 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
     {
         if (!initialized) return;
 
-        AOTCosmeticItem gasItem = AOTCosmetics.GetEquippedItem(AOTCosmeticCategory.GasTrail);
-        currentBladeItem = AOTCosmetics.GetEquippedItem(AOTCosmeticCategory.BladeTrail);
+        AOTCosmeticItem gasItem = GetEquippedVisualItem(AOTCosmeticCategory.GasTrail);
+        currentBladeItem = GetEquippedVisualItem(AOTCosmeticCategory.BladeTrail);
 
         // Apply ODM Gas Trail colors
         if (gasItem != null)
@@ -487,6 +489,22 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
                 }
             }
         }
+    }
+
+    AOTCosmeticItem GetEquippedVisualItem(AOTCosmeticCategory category)
+    {
+        if (networkPlayer == null) networkPlayer = GetComponent<AOTNetworkPlayer>();
+        if (networkPlayer != null && networkPlayer.IsSpawned)
+        {
+            string id = category == AOTCosmeticCategory.GasTrail
+                ? networkPlayer.EquippedGasTrailId.Value.ToString()
+                : networkPlayer.EquippedBladeTrailId.Value.ToString();
+            AOTCosmeticItem networkItem = AOTCosmetics.GetById(id);
+            if (networkItem != null && networkItem.category == category)
+                return networkItem;
+        }
+
+        return AOTCosmetics.GetEquippedItem(category);
     }
 
     static Material CreateTransparentMaterial(Texture2D tex, bool additive)

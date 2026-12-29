@@ -287,9 +287,6 @@ public sealed class TitanAttackIK : MonoBehaviour
             case TitanAI.TitanAttackType.FootStomp:
                 ApplyFootStompPose(lastAttackSide == 1, forward, right, up, scale);
                 break;
-            case TitanAI.TitanAttackType.Punch:
-                ApplyPunchPose(lastAttackSide == 1, forward, right, up, scale);
-                break;
         }
     }
 
@@ -681,37 +678,6 @@ public sealed class TitanAttackIK : MonoBehaviour
 
         Vector3 kneeHint = hip + forward * (legLen * 0.85f) + up * (legLen * 0.25f) + right * (sideSign * legLen * 0.18f);
         ApplyTwoBoneIK(upperLeg, lowerLeg, foot, footTarget, kneeHint, poseWeight);
-    }
-
-    void ApplyPunchPose(bool isLeft, Vector3 forward, Vector3 right, Vector3 up, float scale)
-    {
-        Transform upperArm = isLeft ? leftUpperArm : rightUpperArm;
-        Transform lowerArm = isLeft ? leftForeArm : rightForeArm;
-        Transform hand = isLeft ? leftHand : rightHand;
-        if (upperArm == null || lowerArm == null || hand == null)
-            return;
-
-        float sideSign = isLeft ? -1f : 1f;
-        float upperLen = Vector3.Distance(upperArm.position, lowerArm.position);
-        float lowerLen = Vector3.Distance(lowerArm.position, hand.position);
-        float armLen = Mathf.Max(0.4f, upperLen + lowerLen);
-
-        Vector3 shoulder = upperArm.position;
-        Vector3 windupPos = shoulder - forward * (armLen * 0.36f) + right * (sideSign * armLen * 0.42f) - up * (armLen * 0.08f);
-        Vector3 strikePos = shoulder + forward * (armLen * 0.96f) + up * (armLen * 0.08f) + right * (sideSign * armLen * 0.08f);
-        Vector3 restPos = shoulder + forward * (armLen * 0.18f) + right * (sideSign * armLen * 0.25f) - up * (armLen * 0.55f);
-
-        float t = Mathf.Clamp01(lastPhaseNormalized);
-        Vector3 handTarget = restPos;
-        if (lastAttackPhase == TitanAI.TitanAttackPhase.Telegraph)
-            handTarget = Vector3.Lerp(restPos, windupPos, Smooth01(t));
-        else if (lastAttackPhase == TitanAI.TitanAttackPhase.Active)
-            handTarget = Vector3.Lerp(windupPos, strikePos, Mathf.Clamp01(t * 1.4f));
-        else
-            handTarget = Vector3.Lerp(strikePos, restPos, Smooth01(t));
-
-        Vector3 elbowHint = shoulder - forward * (armLen * 0.3f) + right * (sideSign * armLen * 0.7f) - up * (armLen * 0.15f);
-        ApplyTwoBoneIK(upperArm, lowerArm, hand, handTarget, elbowHint, poseWeight);
     }
 
     static void ApplyPitch(Transform bone, Vector3 rightAxis, float degrees)
