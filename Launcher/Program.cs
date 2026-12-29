@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace ShiganshinaLauncher;
@@ -25,6 +26,8 @@ internal sealed class LauncherForm : Form
     private readonly TextBox pathBox = new();
     private readonly Label status = new();
     private readonly Label version = new();
+    private readonly Label notesTitle = new();
+    private readonly TextBox notesBox = new();
     private readonly ProgressBar progress = new();
     private readonly Button installButton = new();
     private readonly Button playButton = new();
@@ -38,8 +41,8 @@ internal sealed class LauncherForm : Form
     {
         Text = "Attack on Titan: Shiganshina";
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(800, 510);
-        MinimumSize = new Size(800, 510);
+        Size = new Size(800, 690);
+        MinimumSize = new Size(800, 690);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         BackColor = Color.FromArgb(17, 20, 27);
@@ -73,24 +76,46 @@ internal sealed class LauncherForm : Form
         status.ForeColor = Color.Gainsboro;
         status.Text = "GitHub sürüm kontrolü bekleniyor.";
 
-        progress.Location = new Point(40, 350);
+        notesTitle.Text = "SÜRÜM NOTLARI";
+        notesTitle.AutoSize = true;
+        notesTitle.Location = new Point(40, 350);
+        notesTitle.ForeColor = Color.FromArgb(106, 194, 181);
+        notesTitle.Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold);
+
+        notesBox.Location = new Point(40, 378);
+        notesBox.Size = new Size(720, 145);
+        notesBox.Multiline = true;
+        notesBox.ReadOnly = true;
+        notesBox.ScrollBars = ScrollBars.Vertical;
+        notesBox.WordWrap = true;
+        notesBox.BackColor = Color.FromArgb(25, 29, 37);
+        notesBox.ForeColor = Color.Gainsboro;
+        notesBox.BorderStyle = BorderStyle.FixedSingle;
+        notesBox.Font = new Font("Segoe UI", 9.5F);
+        notesBox.Text = "Sürüm notları yükleniyor...";
+
+        progress.Location = new Point(40, 540);
         progress.Size = new Size(720, 14);
         progress.Visible = false;
 
         installButton.Text = "KONTROL EDİLİYOR";
-        installButton.Location = new Point(40, 400);
+        installButton.Location = new Point(40, 575);
         installButton.Size = new Size(220, 48);
         StyleButton(installButton, Color.FromArgb(42, 137, 126));
         installButton.Click += async (_, _) => await InstallOrUpdateAsync();
 
         playButton.Text = "OYNA";
-        playButton.Location = new Point(278, 400);
+        playButton.Location = new Point(278, 575);
         playButton.Size = new Size(160, 48);
         StyleButton(playButton, Color.FromArgb(57, 67, 82));
         playButton.Click += (_, _) => LaunchGame();
 
-        Controls.AddRange([title, subtitle, version, pathLabel, pathBox, browseButton, status, progress, installButton, playButton]);
-        Shown += async (_, _) => await CheckForUpdatesAsync();
+        Controls.AddRange([title, subtitle, version, pathLabel, pathBox, browseButton, status, notesTitle, notesBox, progress, installButton, playButton]);
+        Shown += async (_, _) =>
+        {
+            if (await CheckForLauncherUpdateAsync()) return;
+            await CheckForUpdatesAsync();
+        };
         RefreshButtons();
     }
 
@@ -127,6 +152,125 @@ internal sealed class LauncherForm : Form
         }
     }
 
+    private async Task<bool> CheckForLauncherUpdateAsync()
+    {
+        try
+        {
+            SetBusy(true, "Launcher güncellemesi kontrol ediliyor...");
+            using var response = await Http.GetAsync(ReleasesApi);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync();
+            using var json = await JsonDocument.ParseAsync(stream);
+
+            JsonElement? launcherAsset = null;
+            foreach (var release in json.RootElement.EnumerateArray())
+            {
+                if (release.GetProperty("draft").GetBoolean()) continue;
+                var tag = release.GetProperty("tag_name").GetString() ?? "";
+                if (!tag.StartsWith("launcher-v", StringComparison.OrdinalIgnoreCase)) continue;
+
+                foreach (var asset in release.GetProperty("assets").EnumerateArray())
+                {
+                    if (string.Equals(asset.GetProperty("name").GetString(), "ShiganshinaLauncher.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        launcherAsset = asset.Clone();
+                        break;
+                    }
+                }
+                if (launcherAsset.HasValue) break;
+            }
+
+            if (!launcherAsset.HasValue ||
+                !launcherAsset.Value.TryGetProperty("digest", out var digestElement))
+                return false;
+
+            var expectedHash = (digestElement.GetString() ?? "").Replace("sha256:", "", StringComparison.OrdinalIgnoreCase).Trim();
+            if (expectedHash.Length != 64) return false;
+
+            var currentExe = Application.ExecutablePath;
+            await using var currentStream = File.OpenRead(currentExe);
+            var currentHash = Convert.ToHexString(await SHA256.HashDataAsync(currentStream));
+            if (string.Equals(currentHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var answer = MessageBox.Show(this,
+                "Launcher için yeni bir güncelleme bulundu.\n\nGüncelleme şimdi indirilecek ve launcher yeniden başlatılacak. Oyun dosyaların etkilenmeyecek.",
+                "Launcher güncellemesi", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (answer != DialogResult.Yes) return false;
+
+            var stagedExe = currentExe + ".update";
+            var backupExe = currentExe + ".previous";
+            var scriptPath = Path.Combine(Path.GetTempPath(), "ShiganshinaLauncherUpdate-" + Guid.NewGuid().ToString("N") + ".ps1");
+
+            try
+            {
+                SetBusy(true, "Launcher güncellemesi indiriliyor...");
+                progress.Visible = true;
+                progress.Value = 0;
+                await DownloadAsync(launcherAsset.Value.GetProperty("browser_download_url").GetString() ?? "", stagedExe);
+
+                await using var stagedStream = File.OpenRead(stagedExe);
+                var stagedHash = Convert.ToHexString(await SHA256.HashDataAsync(stagedStream));
+                if (!string.Equals(stagedHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("İndirilen launcher dosyasının doğrulaması başarısız oldu.");
+
+                var script = $@"
+$ErrorActionPreference = 'Stop'
+$launcherPid = {Environment.ProcessId}
+$target = '{EscapePowerShellLiteral(currentExe)}'
+$staged = '{EscapePowerShellLiteral(stagedExe)}'
+$backup = '{EscapePowerShellLiteral(backupExe)}'
+try {{
+    Wait-Process -Id $launcherPid -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $target) {{ Copy-Item -LiteralPath $target -Destination $backup -Force }}
+    Move-Item -LiteralPath $staged -Destination $target -Force
+    Start-Process -FilePath $target
+    if (Test-Path -LiteralPath $backup) {{ Remove-Item -LiteralPath $backup -Force }}
+}} catch {{
+    if (Test-Path -LiteralPath $backup) {{
+        if (Test-Path -LiteralPath $target) {{ Remove-Item -LiteralPath $target -Force }}
+        Move-Item -LiteralPath $backup -Destination $target -Force
+    }}
+}}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+";
+                await File.WriteAllTextAsync(scriptPath, script);
+                var updater = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                var updaterProcess = Process.Start(updater);
+                if (updaterProcess is null)
+                    throw new InvalidOperationException("Güncelleme işlemi başlatılamadı.");
+                updaterProcess.Dispose();
+                SetStatus("Launcher güncelleniyor, yeniden başlatılacak...");
+                Close();
+                return true;
+            }
+            catch
+            {
+                if (File.Exists(stagedExe)) File.Delete(stagedExe);
+                if (File.Exists(scriptPath)) File.Delete(scriptPath);
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Launcher güncellemesi kontrol edilemedi: " + ex.Message);
+            return false;
+        }
+        finally
+        {
+            progress.Visible = false;
+            SetBusy(false);
+        }
+    }
+
+    private static string EscapePowerShellLiteral(string value) => value.Replace("'", "''");
+
     private async Task CheckForUpdatesAsync()
     {
         SetBusy(true, "GitHub üzerinden oyun sürümü kontrol ediliyor...");
@@ -146,17 +290,20 @@ internal sealed class LauncherForm : Form
             if (latest is null)
             {
                 version.Text = "Henüz oyun sürümü yayınlanmadı.";
+                notesBox.Text = "Bu sürüm için sürüm notu bulunmuyor.";
                 SetStatus("Oyun sürümü yayınlandığında burada görünecek.");
             }
             else
             {
                 version.Text = "En son oyun sürümü: " + latest.Tag;
+                notesBox.Text = string.IsNullOrWhiteSpace(latest.Notes) ? "Bu sürüm için sürüm notu bulunmuyor." : latest.Notes.Replace("\r\n", Environment.NewLine).Replace("\n", Environment.NewLine);
                 SetStatus("Sürüm kontrolü tamamlandı.");
             }
         }
         catch (Exception ex)
         {
             version.Text = "Sürüm bilgisi alınamadı.";
+            notesBox.Text = "Sürüm notları şu anda alınamıyor.";
             SetStatus("GitHub'a bağlanılamadı. İnternet bağlantını kontrol edip tekrar dene. " + ex.Message);
         }
         finally
@@ -173,7 +320,8 @@ internal sealed class LauncherForm : Form
             if (string.Equals(asset.GetProperty("name").GetString(), GameAssetName, StringComparison.OrdinalIgnoreCase))
                 return new GameRelease(
                     release.GetProperty("tag_name").GetString() ?? "",
-                    asset.GetProperty("browser_download_url").GetString() ?? "");
+                    asset.GetProperty("browser_download_url").GetString() ?? "",
+                    release.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "");
         }
         return null;
     }
@@ -386,6 +534,6 @@ internal sealed class LauncherForm : Form
             CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
     }
 
-    private sealed record GameRelease(string Tag, string DownloadUrl);
+    private sealed record GameRelease(string Tag, string DownloadUrl, string Notes);
     private sealed record InstalledGame(string Version, string ExecutableRelativePath);
 }
