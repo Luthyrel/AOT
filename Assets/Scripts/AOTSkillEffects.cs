@@ -444,11 +444,17 @@ public sealed class AOTSkillEffects : MonoBehaviour
             float sy = Screen.height - screen.y;
             if (sx < -40f || sx > Screen.width + 40f || sy < -40f || sy > Screen.height + 40f) continue;
 
-            bool fillRed = entry.titan.IsCartAbnormal;
-            // Hollow white 45-degree rotated square (diamond) with subtle dark hairline for bright sky contrast.
-            // Abnormal Cart Titans get a solid red interior fill inside the diamond.
-            DrawDiamondAndChevron(sx, sy + 1f, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(0f, 0f, 0f, 0.45f), false, prevMatrix);
-            DrawDiamondAndChevron(sx, sy, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(1f, 1f, 1f, 0.96f), fillRed, prevMatrix);
+            bool isAbnormal = entry.titan.IsCartAbnormal;
+            Color fillColor = isAbnormal
+                ? new Color(0.20f, 0.17f, 0.17f, 0.68f)
+                : new Color(0.18f, 0.17f, 0.16f, 0.68f);
+            Color borderColor = isAbnormal
+                ? new Color(0.84f, 0.28f, 0.34f, 0.92f)
+                : new Color(1f, 1f, 1f, 0.94f);
+
+            // Subtle dark drop shadow for sky contrast, then dark semi-transparent interior + colored border.
+            DrawDiamondAndChevron(sx, sy + 1f, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(0f, 0f, 0f, 0.45f), Color.clear, prevMatrix);
+            DrawDiamondAndChevron(sx, sy, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, borderColor, fillColor, prevMatrix);
         }
 
         GUI.matrix = prevMatrix;
@@ -456,22 +462,22 @@ public sealed class AOTSkillEffects : MonoBehaviour
     }
 
     static void DrawDiamondAndChevron(float sx, float sy, float dSize, float dHalf, float cLen, float cHalf,
-        float chevGap, float t, float sqrt2, Color color, bool fillRed, Matrix4x4 baseMatrix)
+        float chevGap, float t, float sqrt2, Color borderColor, Color fillColor, Matrix4x4 baseMatrix)
     {
-        // 1) Optional red interior fill for Abnormal Cart Titans (drawn behind white outline)
-        if (fillRed)
+        // 1) Semi-transparent dark interior fill (drawn behind border)
+        if (fillColor.a > 0.001f)
         {
             float innerSize = Mathf.Max(2f, dSize - t * 2f);
             float innerHalf = innerSize * 0.5f;
             GUI.matrix = baseMatrix;
             GUIUtility.RotateAroundPivot(45f, new Vector2(sx, sy));
-            GUI.color = new Color(0.92f, 0.14f, 0.14f, 0.42f);
+            GUI.color = fillColor;
             GUI.DrawTexture(new Rect(sx - innerHalf, sy - innerHalf, innerSize, innerSize), Texture2D.whiteTexture);
         }
 
-        GUI.color = color;
+        GUI.color = borderColor;
 
-        // 2) Hollow 45-degree rotated square (diamond)
+        // 2) 45-degree rotated square (diamond) border
         GUI.matrix = baseMatrix;
         GUIUtility.RotateAroundPivot(45f, new Vector2(sx, sy));
         GUI.DrawTexture(new Rect(sx - dHalf, sy - dHalf, dSize, t), Texture2D.whiteTexture);

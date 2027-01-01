@@ -586,7 +586,6 @@ public static class AOTAwakensTitanInstaller
             ("Hips", "Bip001 Pelvis"),
             ("Spine", "Bip001 Spine"),
             ("Chest", "Bip001 Spine1"),
-            ("UpperChest", "Bip001 Spine2"),
             ("Neck", "Bip001 Neck"),
             ("Head", "Bip001 Head"),
             ("LeftShoulder", "Bip001 L Clavicle"),
@@ -607,18 +606,80 @@ public static class AOTAwakensTitanInstaller
             ("RightToes", "Bip001 R Toe0"),
         };
 
-        var byName = new System.Collections.Generic.Dictionary<string, Transform>();
-        all = visual.GetComponentsInChildren<Transform>(true);
-        for (int i = 0; i < all.Length; i++)
+        // Build the Avatar from a temporary unscaled T-posed clone so Unity never bakes
+        // the FBX's hunched/bent rest pose into Humanoid shoulder/arm retargeting (which
+        // otherwise twists Bearded Titan's arms backward behind its lower back).
+        GameObject poseClone = UnityEngine.Object.Instantiate(visual);
+        poseClone.name = visual.name;
+        poseClone.transform.SetParent(null, false);
+        poseClone.transform.localPosition = Vector3.zero;
+        poseClone.transform.localRotation = Quaternion.identity;
+        poseClone.transform.localScale = Vector3.one;
+
+        var cloneByName = new System.Collections.Generic.Dictionary<string, Transform>();
+        Transform[] cloneAll = poseClone.GetComponentsInChildren<Transform>(true);
+        for (int i = 0; i < cloneAll.Length; i++)
         {
-            if (all[i] != null && !byName.ContainsKey(all[i].name))
-                byName[all[i].name] = all[i];
+            if (cloneAll[i] != null && !cloneByName.ContainsKey(cloneAll[i].name))
+                cloneByName[cloneAll[i].name] = cloneAll[i];
         }
+
+        // Remove any nested Animator on the clone before AvatarBuilder runs.
+        Animator cloneAnim = poseClone.GetComponent<Animator>();
+        if (cloneAnim != null) UnityEngine.Object.DestroyImmediate(cloneAnim);
+
+        // 1. Align the torso/spine chain upright (Vector3.up) BEFORE arms/legs so the
+        //    baked Humanoid Avatar has zero forward/side lean in Walking, Idle, and Punch clips.
+        AlignBoneChain(cloneByName, "Bip001 Pelvis", "Bip001 Spine", Vector3.up);
+        AlignBoneChain(cloneByName, "Bip001 Spine", "Bip001 Spine1", Vector3.up);
+        AlignBoneChain(cloneByName, "Bip001 Spine1", "Bip001 Spine2", Vector3.up);
+        AlignBoneChain(cloneByName, "Bip001 Spine2", "Bip001 Neck", Vector3.up);
+        AlignBoneChain(cloneByName, "Bip001 Neck", "Bip001 Head", Vector3.up);
+
+        // 2. Rotate Bip001 around world Y so the character's right side (L Thigh -> R Thigh)
+        //    points strictly along +X and the character faces +Z for Unity AvatarBuilder.
+        Vector3 charRight = Vector3.right;
+        if (cloneByName.TryGetValue("Bip001 L Thigh", out Transform lThighPose) &&
+            cloneByName.TryGetValue("Bip001 R Thigh", out Transform rThighPose))
+        {
+            Vector3 hipDir = rThighPose.position - lThighPose.position;
+            hipDir.y = 0f;
+            if (hipDir.sqrMagnitude > 0.0001f)
+                charRight = hipDir.normalized;
+        }
+        else if (cloneByName.TryGetValue("Bip001 L UpperArm", out Transform lArmPose) &&
+                 cloneByName.TryGetValue("Bip001 R UpperArm", out Transform rArmPose))
+        {
+            Vector3 shoulderDir = rArmPose.position - lArmPose.position;
+            shoulderDir.y = 0f;
+            if (shoulderDir.sqrMagnitude > 0.0001f)
+                charRight = shoulderDir.normalized;
+        }
+
+        if (cloneByName.TryGetValue("Bip001", out Transform bipRoot) && bipRoot != null)
+        {
+            float yawFix = Vector3.SignedAngle(charRight, Vector3.right, Vector3.up);
+            if (Mathf.Abs(yawFix) > 0.5f)
+            {
+                bipRoot.rotation = Quaternion.AngleAxis(yawFix, Vector3.up) * bipRoot.rotation;
+                charRight = Vector3.right;
+            }
+        }
+
+        // 3. Force a clean horizontal T-pose on both arms and straight vertical legs facing +Z.
+        AlignBoneChain(cloneByName, "Bip001 L UpperArm", "Bip001 L Forearm", -charRight);
+        AlignBoneChain(cloneByName, "Bip001 L Forearm", "Bip001 L Hand", -charRight);
+        AlignBoneChain(cloneByName, "Bip001 R UpperArm", "Bip001 R Forearm", charRight);
+        AlignBoneChain(cloneByName, "Bip001 R Forearm", "Bip001 R Hand", charRight);
+        AlignBoneChain(cloneByName, "Bip001 L Thigh", "Bip001 L Calf", Vector3.down);
+        AlignBoneChain(cloneByName, "Bip001 L Calf", "Bip001 L Foot", Vector3.down);
+        AlignBoneChain(cloneByName, "Bip001 R Thigh", "Bip001 R Calf", Vector3.down);
+        AlignBoneChain(cloneByName, "Bip001 R Calf", "Bip001 R Foot", Vector3.down);
 
         var humanBones = new System.Collections.Generic.List<HumanBone>();
         for (int i = 0; i < map.Length; i++)
         {
-            if (byName.ContainsKey(map[i].boneName))
+            if (cloneByName.ContainsKey(map[i].boneName))
             {
                 HumanBone hb = new HumanBone
                 {
@@ -630,10 +691,10 @@ public static class AOTAwakensTitanInstaller
             }
         }
 
-        var skeletonBones = new System.Collections.Generic.List<SkeletonBone>(all.Length);
-        for (int i = 0; i < all.Length; i++)
+        var skeletonBones = new System.Collections.Generic.List<SkeletonBone>(cloneAll.Length);
+        for (int i = 0; i < cloneAll.Length; i++)
         {
-            Transform t = all[i];
+            Transform t = cloneAll[i];
             if (t == null) continue;
             skeletonBones.Add(new SkeletonBone
             {
@@ -658,7 +719,8 @@ public static class AOTAwakensTitanInstaller
             hasTranslationDoF = false
         };
 
-        Avatar avatar = AvatarBuilder.BuildHumanAvatar(visual, hd);
+        Avatar avatar = AvatarBuilder.BuildHumanAvatar(poseClone, hd);
+        UnityEngine.Object.DestroyImmediate(poseClone);
         if (avatar == null || !avatar.isValid)
         {
             Debug.LogWarning($"[AOT AoTWA Installer] Deduplicated Humanoid avatar oluşturulamadı: {variantName}");
@@ -669,8 +731,19 @@ public static class AOTAwakensTitanInstaller
         string avatarPath = $"{OutputPrefabDir}/{variantName}_Avatar.asset";
         AssetDatabase.DeleteAsset(avatarPath);
         AssetDatabase.CreateAsset(avatar, avatarPath);
-        Debug.Log($"[AOT AoTWA Installer] Temiz Humanoid Avatar oluşturuldu: {avatarPath}");
+        Debug.Log($"[AOT AoTWA Installer] Temiz T-Pose Humanoid Avatar oluşturuldu: {avatarPath}");
         return AssetDatabase.LoadAssetAtPath<Avatar>(avatarPath);
+    }
+
+    static void AlignBoneChain(System.Collections.Generic.Dictionary<string, Transform> byName, string boneName, string childName, Vector3 targetWorldDir)
+    {
+        if (!byName.TryGetValue(boneName, out Transform bone) || !byName.TryGetValue(childName, out Transform child))
+            return;
+        if (bone == null || child == null) return;
+        Vector3 curDir = child.position - bone.position;
+        if (curDir.sqrMagnitude < 0.000001f) return;
+        Quaternion delta = Quaternion.FromToRotation(curDir.normalized, targetWorldDir.normalized);
+        bone.rotation = delta * bone.rotation;
     }
 
     static float MeasureRendererHeight(GameObject root, out float minY)
@@ -881,22 +954,44 @@ public static class AOTAwakensTitanInstaller
         var toPunchL = idle.AddTransition(punchL);
         toPunchL.AddCondition(UnityEditor.Animations.AnimatorConditionMode.If, 0f, "LeftPunch");
         toPunchL.hasExitTime = false;
-        toPunchL.duration = 0.20f;
+        toPunchL.duration = 0.15f;
 
         var toPunchR = idle.AddTransition(punchR);
         toPunchR.AddCondition(UnityEditor.Animations.AnimatorConditionMode.If, 0f, "RightPunch");
         toPunchR.hasExitTime = false;
-        toPunchR.duration = 0.20f;
+        toPunchR.duration = 0.15f;
+
+        var walkToPunchL = walking.AddTransition(punchL);
+        walkToPunchL.AddCondition(UnityEditor.Animations.AnimatorConditionMode.If, 0f, "LeftPunch");
+        walkToPunchL.hasExitTime = false;
+        walkToPunchL.duration = 0.15f;
+
+        var walkToPunchR = walking.AddTransition(punchR);
+        walkToPunchR.AddCondition(UnityEditor.Animations.AnimatorConditionMode.If, 0f, "RightPunch");
+        walkToPunchR.hasExitTime = false;
+        walkToPunchR.duration = 0.15f;
+
+        var punchLToWalk = punchL.AddTransition(walking);
+        punchLToWalk.AddCondition(UnityEditor.Animations.AnimatorConditionMode.If, 0f, "IsWalking");
+        punchLToWalk.hasExitTime = true;
+        punchLToWalk.exitTime = 0.90f;
+        punchLToWalk.duration = 0.20f;
+
+        var punchRToWalk = punchR.AddTransition(walking);
+        punchRToWalk.AddCondition(UnityEditor.Animations.AnimatorConditionMode.If, 0f, "IsWalking");
+        punchRToWalk.hasExitTime = true;
+        punchRToWalk.exitTime = 0.90f;
+        punchRToWalk.duration = 0.20f;
 
         var fromPunchL = punchL.AddTransition(idle);
         fromPunchL.hasExitTime = true;
         fromPunchL.exitTime = 0.95f;
-        fromPunchL.duration = 0.25f;
+        fromPunchL.duration = 0.20f;
 
         var fromPunchR = punchR.AddTransition(idle);
         fromPunchR.hasExitTime = true;
         fromPunchR.exitTime = 0.95f;
-        fromPunchR.duration = 0.25f;
+        fromPunchR.duration = 0.20f;
 
         EditorUtility.SetDirty(controller);
         return controller;

@@ -100,6 +100,7 @@ public class TitanAI : MonoBehaviour
     public float cartLungeHitRadius = 2.6f;
     public float cartLungeKnockbackSpeed = 22f;
     public float cartLungeKnockbackUpSpeed = 9f;
+    public float cartBackGrabDwellTime = 2f;
 
     [Header("Face Blind")]
     [Tooltip("How long (in seconds) a Titan stays stunned and covers its eye after a direct face hit.")]
@@ -165,6 +166,7 @@ public class TitanAI : MonoBehaviour
     private float leftArmDwellTimer;
     private float rightArmDwellTimer;
     private float footDwellTimer;
+    private float cartBackDwellTimer;
 
     private float verticalVelocity;
     private bool wasKnockedDown;
@@ -437,15 +439,88 @@ public class TitanAI : MonoBehaviour
         if (distance > attackDistance)
         {
             SetWalking(true);
-            Vector3 movement = transform.forward * moveSpeed;
+            Vector3 separation = ComputeTitanSeparation(out float forwardScale);
+            Vector3 movement = transform.forward * (moveSpeed * forwardScale) + separation;
             movement.y = verticalVelocity;
             characterController.Move(movement * Time.deltaTime);
         }
         else
         {
             SetWalking(false);
-            ApplyGravity();
+            Vector3 separation = ComputeTitanSeparation(out _);
+            if (separation.sqrMagnitude > 0.01f)
+            {
+                separation.y = verticalVelocity;
+                characterController.Move(separation * Time.deltaTime);
+            }
+            else
+            {
+                ApplyGravity();
+            }
         }
+    }
+
+    Vector3 ComputeTitanSeparation(out float forwardScale)
+    {
+        forwardScale = 1f;
+        Vector3 push = Vector3.zero;
+        var titans = TitanHealth.ActiveTitans;
+        if (titans == null || titans.Count <= 1) return push;
+
+        float myRadius = isCartTitan ? 3.2f : 2.4f;
+        Vector3 myPos = transform.position;
+        Vector3 myFwd = transform.forward;
+        myFwd.y = 0f;
+        if (myFwd.sqrMagnitude > 0.0001f) myFwd.Normalize();
+
+        int myHash = GetHashCode();
+        float maxForwardBlock = 0f;
+        float pushStrength = Mathf.Max(3.5f, moveSpeed * 1.6f);
+
+        for (int i = 0; i < titans.Count; i++)
+        {
+            TitanHealth other = titans[i];
+            if (other == null || other == titanHealth || other.IsDead) continue;
+
+            float otherRadius = other.IsCartAbnormal ? 3.2f : 2.4f;
+            float minSpacing = myRadius + otherRadius;
+
+            Vector3 diff = myPos - other.transform.position;
+            diff.y = 0f;
+            float distSqr = diff.sqrMagnitude;
+            if (distSqr >= minSpacing * minSpacing) continue;
+
+            Vector3 away;
+            float dist = Mathf.Sqrt(distSqr);
+            if (dist > 0.01f)
+            {
+                away = diff / dist;
+            }
+            else
+            {
+                // Deterministic tie-breaker when two titans overlap at the exact same spot.
+                float angle = ((myHash ^ other.GetHashCode()) & 255) * (Mathf.PI * 2f / 256f);
+                away = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
+            }
+
+            float penetration = Mathf.Clamp01((minSpacing - dist) / minSpacing);
+            push += away * (penetration * pushStrength);
+
+            // Slow forward movement if the blocking titan is directly in front of us so we fan around it.
+            float frontDot = Vector3.Dot(myFwd, -away);
+            if (frontDot > 0.35f)
+            {
+                float block = Mathf.Clamp01(penetration * 1.35f) * frontDot;
+                if (block > maxForwardBlock) maxForwardBlock = block;
+            }
+        }
+
+        float maxPush = Mathf.Max(5.5f, moveSpeed * 2.2f);
+        if (push.sqrMagnitude > maxPush * maxPush)
+            push = push.normalized * maxPush;
+
+        forwardScale = Mathf.Clamp01(1f - maxForwardBlock * 0.85f);
+        return push;
     }
 
     public void ApplyExternalKnockback(Vector3 velocity)
@@ -474,6 +549,20 @@ public class TitanAI : MonoBehaviour
 
     void UpdateDwellTimersAndSelectAttack(bool knockedDown)
     {
+        // Never build dwell timers or start attacks on a dead, already-grabbed, or grab-immune player.
+        if (playerController == null || playerController.isDead || playerController.IsGrabbed)
+        {
+            ResetDwellTimers();
+            return;
+        }
+
+        TitanGrabController playerGrabCtrl = playerController.GetComponent<TitanGrabController>();
+        if (playerGrabCtrl != null && playerGrabCtrl.IsGrabImmune)
+        {
+            ResetDwellTimers();
+            return;
+        }
+
         float dt = Time.deltaTime;
         float decay = dt * 0.45f;
 
@@ -481,14 +570,33 @@ public class TitanAI : MonoBehaviour
         bool nearLeftArm = !IsArmDisabled(1) && IsPlayerNearArm(true);
         bool nearRightArm = !IsArmDisabled(2) && IsPlayerNearArm(false);
         bool underFeet = !knockedDown && IsPlayerUnderFeet();
+        bool onCartBack = isCartTitan && !knockedDown && IsPlayerOnCartBack(playerController)
+            && (!IsArmDisabled(1) || !IsArmDisabled(2));
 
         faceDwellTimer = nearFace ? faceDwellTimer + dt : Mathf.Max(0f, faceDwellTimer - decay);
         leftArmDwellTimer = nearLeftArm ? leftArmDwellTimer + dt : Mathf.Max(0f, leftArmDwellTimer - decay);
         rightArmDwellTimer = nearRightArm ? rightArmDwellTimer + dt : Mathf.Max(0f, rightArmDwellTimer - decay);
         footDwellTimer = underFeet ? footDwellTimer + dt : Mathf.Max(0f, footDwellTimer - decay);
+        cartBackDwellTimer = onCartBack ? cartBackDwellTimer + dt : Mathf.Max(0f, cartBackDwellTimer - decay);
 
-        if (Time.time < nextGlobalAttackTime || playerController == null || playerController.IsGrabbed || playerController.isDead)
+        if (Time.time < nextGlobalAttackTime)
             return;
+
+        // 0. Cart Titan back grab: if the player stays on top of Cart Titan for > 2s, grab them off its back with an arm.
+        if (isCartTitan && !knockedDown && Time.time >= nextArmGrabTime && cartBackDwellTimer >= cartBackGrabDwellTime)
+        {
+            Vector3 localPlayer = transform.InverseTransformPoint(playerController.transform.position);
+            byte preferredSide = localPlayer.x < 0f ? (byte)1 : (byte)2;
+            byte chosenSide = !IsArmDisabled(preferredSide)
+                ? preferredSide
+                : (!IsArmDisabled((byte)(preferredSide == 1 ? 2 : 1)) ? (byte)(preferredSide == 1 ? 2 : 1) : (byte)0);
+            if (chosenSide != 0)
+            {
+                cartBackDwellTimer = 0f;
+                StartAttack(TitanAttackType.ArmGrab, chosenSide, armGrabTelegraphDuration, playerController.transform.position);
+                return;
+            }
+        }
 
         // 1. Mouth Grab (highest priority when lingering right in front of the Titan's face)
         if (Time.time >= nextMouthGrabTime && faceDwellTimer >= mouthGrabDwellTime)
@@ -571,7 +679,7 @@ public class TitanAI : MonoBehaviour
         PlayGrowl();
         if (type == TitanAttackType.Punch && animator != null)
         {
-            animator.SetBool(walkingParameter, false);
+            SetWalking(false);
             animator.ResetTrigger(leftPunchTrigger);
             animator.ResetTrigger(rightPunchTrigger);
             animator.SetTrigger(side == 1 ? leftPunchTrigger : rightPunchTrigger);
@@ -724,9 +832,8 @@ public class TitanAI : MonoBehaviour
             {
                 phaseActionExecuted = true;
                 TitanPlayerController victim = FindClosestPlayerNearMouth(mouthGrabRange);
-                if (victim != null)
+                if (victim != null && BeginPlayerGrab(victim, true, 0))
                 {
-                    BeginPlayerGrab(victim, true, 0);
                     SetAttackPhase(TitanAttackPhase.Holding, mouthGrabHoldDuration);
                     return;
                 }
@@ -781,9 +888,13 @@ public class TitanAI : MonoBehaviour
                 if (victim != null)
                 {
                     phaseActionExecuted = true;
-                    BeginPlayerGrab(victim, false, currentAttackSide);
-                    grabHoldDeadline = Time.time + armGrabQteDuration + 0.35f;
-                    SetAttackPhase(TitanAttackPhase.Holding, armGrabQteDuration);
+                    if (BeginPlayerGrab(victim, false, currentAttackSide))
+                    {
+                        grabHoldDeadline = Time.time + armGrabQteDuration + 0.35f;
+                        SetAttackPhase(TitanAttackPhase.Holding, armGrabQteDuration);
+                        return;
+                    }
+                    SetAttackPhase(TitanAttackPhase.Recovery, armGrabRecoveryDuration);
                     return;
                 }
             }
@@ -988,9 +1099,11 @@ public class TitanAI : MonoBehaviour
         SetAttackPhase(TitanAttackPhase.Recovery, armGrabRecoveryDuration);
     }
 
-    void BeginPlayerGrab(TitanPlayerController victim, bool mouthGrab, byte armSide)
+    bool BeginPlayerGrab(TitanPlayerController victim, bool mouthGrab, byte armSide)
     {
-        if (victim == null || victim.isDead || victim.IsGrabbed) return;
+        if (victim == null || victim.isDead || victim.IsGrabbed) return false;
+        TitanGrabController existingGrab = victim.GetComponent<TitanGrabController>();
+        if (existingGrab != null && existingGrab.IsGrabImmune) return false;
         grabbedPlayer = victim;
 
         if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
@@ -1005,11 +1118,12 @@ public class TitanAI : MonoBehaviour
                     armSide,
                     armGrabQteRequiredPresses,
                     armGrabQteDuration);
-                return;
+                return true;
             }
         }
 
         ApplyGrabToPlayerLocal(victim, mouthGrab, armSide, true, armGrabQteRequiredPresses, armGrabQteDuration);
+        return true;
     }
 
     public void ApplyGrabToPlayerLocal(TitanPlayerController victim, bool mouthGrab, byte armSide, bool isLocalPlayer, int requiredPresses, float duration)
@@ -1093,7 +1207,15 @@ public class TitanAI : MonoBehaviour
         if (completedType == TitanAttackType.MouthGrab) nextMouthGrabTime = now + mouthGrabCooldown;
         else if (completedType == TitanAttackType.ArmGrab) nextArmGrabTime = now + armGrabCooldown;
         else if (completedType == TitanAttackType.FootStomp) nextStompTime = now + stompCooldown;
-        else if (completedType == TitanAttackType.Punch) nextPunchTime = now + punchCooldown;
+        else if (completedType == TitanAttackType.Punch)
+        {
+            nextPunchTime = now + punchCooldown;
+            if (animator != null)
+            {
+                animator.ResetTrigger(leftPunchTrigger);
+                animator.ResetTrigger(rightPunchTrigger);
+            }
+        }
         else if (completedType == TitanAttackType.CartLunge) nextCartLungeTime = now + Mathf.Max(30f, cartLungeCooldown);
 
         nextGlobalAttackTime = now + globalAttackRecovery;
@@ -1111,6 +1233,11 @@ public class TitanAI : MonoBehaviour
 
         if (currentAttackType != TitanAttackType.None)
         {
+            if (currentAttackType == TitanAttackType.Punch && animator != null)
+            {
+                animator.ResetTrigger(leftPunchTrigger);
+                animator.ResetTrigger(rightPunchTrigger);
+            }
             currentAttackType = TitanAttackType.None;
             currentAttackSide = 0;
             currentAttackPhase = TitanAttackPhase.None;
@@ -1138,6 +1265,7 @@ public class TitanAI : MonoBehaviour
         leftArmDwellTimer = 0f;
         rightArmDwellTimer = 0f;
         footDwellTimer = 0f;
+        cartBackDwellTimer = 0f;
     }
 
     bool IsArmDisabled(byte armSide)
@@ -1174,6 +1302,11 @@ public class TitanAI : MonoBehaviour
         if (!titanHealth.TryGetArmSegment(isLeft, out Vector3 upper, out Vector3 elbow, out Vector3 hand))
             return false;
         Vector3 pPos = playerController.transform.position;
+        Vector3 flatToPlayer = pPos - transform.position;
+        flatToPlayer.y = 0f;
+        // Never trigger an arm grab when the player is behind the Titan's back/nape.
+        if (flatToPlayer.sqrMagnitude > 0.001f && Vector3.Dot(transform.forward, flatToPlayer.normalized) < 0.15f)
+            return false;
         float actualArmLen = Vector3.Distance(upper, elbow) + Vector3.Distance(elbow, hand);
         float maxShoulderReach = Mathf.Max(0.8f, actualArmLen * 1.15f);
         if ((pPos - upper).sqrMagnitude > maxShoulderReach * maxShoulderReach)
@@ -1202,6 +1335,15 @@ public class TitanAI : MonoBehaviour
         return FindClosestValidPlayer(facePos, range);
     }
 
+    bool IsPlayerOnCartBack(TitanPlayerController candidate)
+    {
+        if (!isCartTitan || candidate == null || candidate.isDead) return false;
+        Vector3 local = transform.InverseTransformPoint(candidate.transform.position);
+        return Mathf.Abs(local.x) <= 2.4f
+            && local.z >= -3.0f && local.z <= 4.8f
+            && local.y >= 1.35f && local.y <= 5.6f;
+    }
+
     TitanPlayerController FindClosestPlayerNearArm(bool isLeft, float range)
     {
         if (titanHealth == null || !titanHealth.TryGetArmSegment(isLeft, out Vector3 upper, out Vector3 elbow, out Vector3 hand))
@@ -1219,7 +1361,25 @@ public class TitanAI : MonoBehaviour
         {
             TitanPlayerController p = players[i];
             if (p == null || !p.gameObject.activeInHierarchy || p.isDead || p.IsGrabbed) continue;
+            TitanGrabController g = p.GetComponent<TitanGrabController>();
+            if (g != null && g.IsGrabImmune) continue;
+            bool onCartBack = isCartTitan && IsPlayerOnCartBack(p);
             Vector3 pPos = p.transform.position;
+            if (onCartBack)
+            {
+                float backDistSqr = (pPos - transform.TransformPoint(new Vector3(0f, 2.4f, 0.8f))).sqrMagnitude;
+                if (best == null || backDistSqr < bestSqr)
+                {
+                    bestSqr = backDistSqr;
+                    best = p;
+                }
+                continue;
+            }
+            Vector3 flatToPlayer = pPos - transform.position;
+            flatToPlayer.y = 0f;
+            // Never catch a player standing behind the Titan's back/nape.
+            if (flatToPlayer.sqrMagnitude > 0.001f && Vector3.Dot(transform.forward, flatToPlayer.normalized) < 0.15f)
+                continue;
             if ((pPos - upper).sqrMagnitude > maxShoulderReach * maxShoulderReach)
                 continue;
             float dSqr = Mathf.Min((pPos - hand).sqrMagnitude, (pPos - forearmMid).sqrMagnitude);
@@ -1241,6 +1401,8 @@ public class TitanAI : MonoBehaviour
         {
             TitanPlayerController candidate = players[i];
             if (candidate == null || !candidate.gameObject.activeInHierarchy || candidate.isDead || candidate.IsGrabbed) continue;
+            TitanGrabController g = candidate.GetComponent<TitanGrabController>();
+            if (g != null && g.IsGrabImmune) continue;
             float d = (candidate.transform.position - center).sqrMagnitude;
             if (d <= bestSqr)
             {

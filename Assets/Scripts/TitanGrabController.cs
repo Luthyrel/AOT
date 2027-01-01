@@ -16,6 +16,8 @@ public sealed class TitanGrabController : MonoBehaviour
     public bool IsArmGrabQteActive { get; private set; }
     public TitanHealth GrabbingTitan { get; private set; }
     public byte GrabArmSide { get; private set; } // 1 = Left, 2 = Right (0 = Mouth)
+    public float GrabImmunityUntil { get; private set; }
+    public bool IsGrabImmune => Time.time < GrabImmunityUntil;
 
     private TitanPlayerController playerController;
     private CharacterController characterController;
@@ -110,6 +112,7 @@ public sealed class TitanGrabController : MonoBehaviour
         grabAnchor = null;
         GrabArmSide = 0;
         qteResolved = false;
+        GrabImmunityUntil = Time.time + 2.0f;
 
         RestoreCharacterController();
 

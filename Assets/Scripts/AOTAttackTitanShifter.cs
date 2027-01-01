@@ -730,9 +730,17 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         titanVisualInstance.name = "AttackTitan_Visual";
         titanVisualInstance.transform.localPosition = Vector3.zero;
         titanVisualInstance.transform.localRotation = Quaternion.identity;
-        titanBaseScale = titanVisualInstance.transform.localScale;
-        if (transformSeqTimer > 0f)
-            titanVisualInstance.transform.localScale = titanBaseScale * 0.42f;
+
+        // Ensure all renderers are enabled and SkinnedMeshRenderers are never frustum-culled.
+        Renderer[] spawnedRenderers = titanVisualInstance.GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < spawnedRenderers.Length; i++)
+        {
+            Renderer r = spawnedRenderers[i];
+            if (r == null) continue;
+            r.enabled = true;
+            if (r is SkinnedMeshRenderer smr)
+                smr.updateWhenOffscreen = true;
+        }
 
         titanAnimator = titanVisualInstance.GetComponentInChildren<Animator>(true);
         hasHumanoidAnimClips = false;
@@ -756,6 +764,49 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
                     titanAnimator.Update(0f);
                 }
             }
+        }
+
+        // Normalize Attack Titan visual height when ErenTitan.prefab uses raw unscaled AoTWA FBX units
+        // (e.g. role_juren_ailun_skin.fbx at ~0.15m tall, making the shifted player effectively invisible).
+        float measuredHeight = 0f;
+        bool hasBounds = false;
+        Bounds combinedBounds = default;
+        for (int i = 0; i < spawnedRenderers.Length; i++)
+        {
+            if (spawnedRenderers[i] == null) continue;
+            if (!hasBounds) { combinedBounds = spawnedRenderers[i].bounds; hasBounds = true; }
+            else combinedBounds.Encapsulate(spawnedRenderers[i].bounds);
+        }
+        if (hasBounds)
+            measuredHeight = combinedBounds.size.y;
+
+        if (measuredHeight < 0.05f && titanAnimator != null && titanAnimator.isHuman)
+        {
+            Transform headBone = titanAnimator.GetBoneTransform(HumanBodyBones.Head);
+            Transform footBone = titanAnimator.GetBoneTransform(HumanBodyBones.LeftFoot) ?? titanAnimator.GetBoneTransform(HumanBodyBones.RightFoot);
+            if (headBone != null && footBone != null)
+                measuredHeight = Mathf.Abs(headBone.position.y - footBone.position.y) * 1.15f;
+        }
+
+        float targetHeight = Mathf.Max(8f, titanCapsuleHeight);
+        if (measuredHeight > 0.001f && (measuredHeight < targetHeight * 0.45f || measuredHeight > targetHeight * 1.8f))
+        {
+            float scaleFactor = targetHeight / measuredHeight;
+            titanVisualInstance.transform.localScale = titanVisualInstance.transform.localScale * scaleFactor;
+        }
+
+        titanBaseScale = titanVisualInstance.transform.localScale;
+        if (transformSeqTimer > 0f)
+            titanVisualInstance.transform.localScale = titanBaseScale * 0.42f;
+
+        // Fix AoTWA Bip001 sibling ForeTwist forearm deformation on Attack Titan without overriding shifter ground-snap.
+        if (titanAnimator != null)
+        {
+            TitanTwistBoneFix twistFix = titanAnimator.GetComponent<TitanTwistBoneFix>();
+            if (twistFix == null)
+                twistFix = titanAnimator.gameObject.AddComponent<TitanTwistBoneFix>();
+            twistFix.disableGroundSnap = true;
+            twistFix.Initialize(titanAnimator);
         }
 
         CacheTitanBones();
@@ -1492,12 +1543,15 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
                 jawOpen = Mathf.Lerp(52f, 0f, r);
             }
 
-            if (titanSpineBone != null) titanSpineBone.localRotation *= Quaternion.Euler(headTilt * 0.45f, 0f, 0f);
-            if (titanHeadBone != null) titanHeadBone.localRotation *= Quaternion.Euler(headTilt * 0.85f, 0f, 0f);
+            // Use world-space character axes so Bip001 (AoTWA Attack Titan) roars cleanly skyward instead of twisting on local axes.
+            RotateBoneWorldPitch(titanSpineBone, headTilt * 0.45f);
+            RotateBoneWorldPitch(titanHeadBone, headTilt * 0.85f);
             if (titanJawBone != null) titanJawBone.localRotation *= Quaternion.Euler(jawOpen, 0f, 0f);
-            // Pull arms slightly back/open to thrust chest forward during the roar
-            if (titanUpperArmL != null) titanUpperArmL.localRotation *= Quaternion.Euler(headTilt * -0.25f, 0f, -18f * Mathf.Abs(headTilt) / 58f);
-            if (titanUpperArmR != null) titanUpperArmR.localRotation *= Quaternion.Euler(headTilt * -0.25f, 0f, 18f * Mathf.Abs(headTilt) / 58f);
+            float armFlare = 18f * Mathf.Abs(headTilt) / 58f;
+            RotateBoneWorldPitch(titanUpperArmL, headTilt * -0.25f);
+            RotateBoneWorldPitch(titanUpperArmR, headTilt * -0.25f);
+            RotateBoneWorldRoll(titanUpperArmL, armFlare);
+            RotateBoneWorldRoll(titanUpperArmR, -armFlare);
         }
         else if (actionType == 2 && actionDuration > 0f)
         {
@@ -1524,9 +1578,9 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
                 kneeAngle = Mathf.Lerp(4f, 0f, u);
             }
             float torsoCounter = Mathf.Sin(Mathf.Clamp01((p - 0.12f) / 0.72f) * Mathf.PI) * -18f;
-            if (titanThighR != null) titanThighR.localRotation *= Quaternion.Euler(kickAngle, 0f, 0f);
-            if (titanShinR != null) titanShinR.localRotation *= Quaternion.Euler(kneeAngle, 0f, 0f);
-            if (titanSpineBone != null) titanSpineBone.localRotation *= Quaternion.Euler(torsoCounter, 0f, 0f);
+            RotateBoneWorldPitch(titanThighR, kickAngle);
+            RotateBoneWorldPitch(titanShinR, kneeAngle);
+            RotateBoneWorldPitch(titanSpineBone, torsoCounter);
         }
 
         // One-knee Titan landing kneel (matches leg-break knockdown: front foot flat forward, back knee & foot resting flat behind)
@@ -2517,11 +2571,11 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
     {
         if (handBone == null) return;
 
-        // Dorsal knuckle crystal ridge closely hugging the hand anatomy
+        // Dorsal knuckle crystal ridge closely hugging the hand anatomy (sized in world meters)
         for (int i = 0; i < 4; i++)
         {
-            float spread = (i - 1.5f) * 0.042f;
-            AttachCrystalShard(handBone, new Vector3(spread, 0.09f, 0.025f), new Vector3(12f, (i - 1.5f) * 14f, 0f), new Vector3(0.055f, 0.11f, 0.04f));
+            float spread = (i - 1.5f) * 0.22f;
+            AttachCrystalShard(handBone, new Vector3(spread, 0.22f, 0.10f), new Vector3(12f, (i - 1.5f) * 14f, 0f), new Vector3(0.24f, 0.42f, 0.18f));
         }
 
         // Direct finger-bone crystal plates that close with the fist during punches
@@ -2530,21 +2584,37 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             Transform f = fingers[i];
             if (f == null) continue;
             string nl = f.name.ToLowerInvariant();
-            if (nl.Contains(".004")) continue; // keep fingertips crisp & slender
-            AttachCrystalShard(f, new Vector3(0f, 0.028f, 0.012f), new Vector3(0f, i * 25f, 0f), new Vector3(0.036f, 0.068f, 0.032f));
+            if (nl.Contains(".004") || nl.Contains("nub") || nl.Contains("finger22") || nl.Contains("finger32") || nl.Contains("finger42")) continue;
+            AttachCrystalShard(f, new Vector3(0f, 0.08f, 0.04f), new Vector3(0f, i * 25f, 0f), new Vector3(0.14f, 0.24f, 0.12f));
         }
 
         // No floating blue particles around the hand — only ice/crystal plating directly on knuckles & fingers.
         vaporPs = null;
     }
 
-    void AttachCrystalShard(Transform parent, Vector3 localPos, Vector3 localEuler, Vector3 localScale)
+    void AttachCrystalShard(Transform parent, Vector3 worldMeterPosOffset, Vector3 localEuler, Vector3 worldMeterScale)
     {
         GameObject shard = new GameObject("HardeningCrystalShard");
         shard.transform.SetParent(parent, false);
-        shard.transform.localPosition = localPos;
+
+        // Compensate for huge root/model scale on AoTWA FBXs (~80-100x) so crystals stay tightly fitted to the fist!
+        Vector3 ps = parent.lossyScale;
+        float invX = 1f / Mathf.Max(0.0001f, Mathf.Abs(ps.x));
+        float invY = 1f / Mathf.Max(0.0001f, Mathf.Abs(ps.y));
+        float invZ = 1f / Mathf.Max(0.0001f, Mathf.Abs(ps.z));
+
+        shard.transform.localPosition = new Vector3(
+            worldMeterPosOffset.x * invX,
+            worldMeterPosOffset.y * invY,
+            worldMeterPosOffset.z * invZ
+        );
         shard.transform.localEulerAngles = localEuler;
-        shard.transform.localScale = localScale;
+        shard.transform.localScale = new Vector3(
+            worldMeterScale.x * invX,
+            worldMeterScale.y * invY,
+            worldMeterScale.z * invZ
+        );
+
         MeshFilter mf = shard.AddComponent<MeshFilter>();
         mf.sharedMesh = crystalShardMesh;
         MeshRenderer mr = shard.AddComponent<MeshRenderer>();
@@ -2654,6 +2724,16 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         bone.localRotation = Quaternion.Slerp(rest, rest * delta, Mathf.Clamp01(weight));
     }
 
+    void RotateRevertBoneWorld(Transform bone, Vector3 pitchAxis, float pitchDeg, Vector3 rollAxis = default, float rollDeg = 0f)
+    {
+        if (bone == null || !revertingRestRot.TryGetValue(bone, out Quaternion rest)) return;
+        bone.localRotation = rest;
+        if (Mathf.Abs(rollDeg) > 0.01f && rollAxis.sqrMagnitude > 0.001f)
+            bone.rotation = Quaternion.AngleAxis(rollDeg, rollAxis) * bone.rotation;
+        if (Mathf.Abs(pitchDeg) > 0.01f && pitchAxis.sqrMagnitude > 0.001f)
+            bone.rotation = Quaternion.AngleAxis(pitchDeg, pitchAxis) * bone.rotation;
+    }
+
     static void MakeMaterialTransparentFade(Material mat)
     {
         if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
@@ -2673,18 +2753,21 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         const float totalDur = 2.40f;
         float t = Mathf.Clamp01(revertElapsed / totalDur);
 
-        // 1. Symmetrical grounded kneel over 0.00s..0.90s (never kicks one leg into the air!)
+        // 1. Symmetrical grounded kneel over 0.00s..0.90s using world-space character axes
+        //    so Bip001 (AoTWA Attack Titan) kneels cleanly without twisting on local bone axes.
         float kneel = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(revertElapsed / 0.90f));
-        SetRevertBone(revertingSpine, Quaternion.Euler(24f, 0f, 0f), kneel);
-        SetRevertBone(revertingHead, Quaternion.Euler(16f, 0f, 0f), kneel);
-        SetRevertBone(revertingThighL, Quaternion.Euler(-44f, 0f, 0f), kneel);
-        SetRevertBone(revertingShinL, Quaternion.Euler(84f, 0f, 0f), kneel);
-        SetRevertBone(revertingThighR, Quaternion.Euler(-44f, 0f, 0f), kneel);
-        SetRevertBone(revertingShinR, Quaternion.Euler(84f, 0f, 0f), kneel);
-        SetRevertBone(revertingUpperArmL, Quaternion.Euler(18f, 0f, 8f), kneel);
-        SetRevertBone(revertingUpperArmR, Quaternion.Euler(18f, 0f, -8f), kneel);
-        SetRevertBone(revertingForearmL, Quaternion.Euler(-24f, 0f, 0f), kneel);
-        SetRevertBone(revertingForearmR, Quaternion.Euler(-24f, 0f, 0f), kneel);
+        Vector3 rRight = revertingTitanRoot.transform.right;
+        Vector3 rFwd = revertingTitanRoot.transform.forward;
+        RotateRevertBoneWorld(revertingSpine, rRight, 24f * kneel);
+        RotateRevertBoneWorld(revertingHead, rRight, 16f * kneel);
+        RotateRevertBoneWorld(revertingThighL, rRight, -44f * kneel);
+        RotateRevertBoneWorld(revertingShinL, rRight, 84f * kneel);
+        RotateRevertBoneWorld(revertingThighR, rRight, -44f * kneel);
+        RotateRevertBoneWorld(revertingShinR, rRight, 84f * kneel);
+        RotateRevertBoneWorld(revertingUpperArmL, rRight, 18f * kneel, rFwd, 8f * kneel);
+        RotateRevertBoneWorld(revertingUpperArmR, rRight, 18f * kneel, rFwd, -8f * kneel);
+        RotateRevertBoneWorld(revertingForearmL, rRight, -24f * kneel);
+        RotateRevertBoneWorld(revertingForearmR, rRight, -24f * kneel);
 
         // Physically lower the Titan root/hips so knees truly touch down on the ground
         float kneelDrop = kneel * 3.8f;

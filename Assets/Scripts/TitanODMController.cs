@@ -1293,6 +1293,29 @@ public class TitanODMController : MonoBehaviour
             float allowed = Mathf.Max(0f, closestTitanDist - 0.05f);
             return castDir * allowed;
         }
+        // Fallback depenetration if the player is already overlapping a Cart Titan body collider
+        // (CapsuleCastAll does not report distance for colliders that already overlap the start pose).
+        var titans = TitanHealth.ActiveTitans;
+        for (int i = 0; i < titans.Count; i++)
+        {
+            TitanHealth titan = titans[i];
+            if (titan == null || titan.IsDead || !titan.IsCartAbnormal) continue;
+            string[] cartColNames = { "CartBodyCollider", "CartHeadCollider" };
+            for (int c = 0; c < cartColNames.Length; c++)
+            {
+                Transform colTf = titan.transform.Find(cartColNames[c]);
+                Collider col = colTf != null ? colTf.GetComponent<Collider>() : null;
+                if (col == null || !col.enabled) continue;
+                if (Physics.ComputePenetration(
+                    characterController, transform.position + movement, transform.rotation,
+                    col, col.transform.position, col.transform.rotation,
+                    out Vector3 depenDir, out float depenDist) && depenDist > 0.001f)
+                {
+                    hitTitan = true;
+                    movement += depenDir * (depenDist + 0.05f);
+                }
+            }
+        }
         return movement;
     }
 

@@ -42,12 +42,14 @@ public sealed class TitanTwistBoneFix : MonoBehaviour
     private Transform rightToes;
     private Transform hipsBone;
     private Transform neckOrHeadBone;
-    private float baseVisualLocalY;
+    private Vector3 baseVisualLocalPos;
     private Quaternion baseVisualLocalRot = Quaternion.identity;
     private bool canGroundSnap;
 
+    public bool disableGroundSnap;
+
     public bool HasTwistBones => links.Count > 0;
-    public bool CanGroundSnap => canGroundSnap;
+    public bool CanGroundSnap => canGroundSnap && !disableGroundSnap;
 
     public void Initialize(Animator animator)
     {
@@ -58,7 +60,7 @@ public sealed class TitanTwistBoneFix : MonoBehaviour
 
         Transform root = animator.transform;
         visualRoot = root;
-        baseVisualLocalY = root.localPosition.y;
+        baseVisualLocalPos = root.localPosition;
         baseVisualLocalRot = root.localRotation;
         titanHealth = GetComponentInParent<TitanHealth>();
         titanAi = GetComponentInParent<TitanAI>();
@@ -114,6 +116,18 @@ public sealed class TitanTwistBoneFix : MonoBehaviour
             && titanRoot != null
             && visualRoot != titanRoot
             && (leftFoot != null || rightFoot != null);
+
+        // Prevent Unity from frustum-culling titans whose animated/upright-corrected bones
+        // shift outside the static bind-pose bounding box (leaving only the health bar visible).
+        SkinnedMeshRenderer[] smrs = root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        for (int i = 0; i < smrs.Length; i++)
+        {
+            if (smrs[i] != null)
+            {
+                smrs[i].updateWhenOffscreen = true;
+                smrs[i].enabled = true;
+            }
+        }
     }
 
     private void AddLink(Transform foreTwist, Transform foreTwist1, Transform foreArm, Transform hand)
@@ -169,26 +183,28 @@ public sealed class TitanTwistBoneFix : MonoBehaviour
         // Upright & ground-snap correction for standing AoTWA titans.
         // Fixes tilted Bip001 bind poses (e.g. AoTWA_BigHeaded / monster_wugoujuren_07 leaning backward ~22°)
         // and Mixamo heightFromFeet vertical offsets that make titans walk metres above the ground.
-        if (canGroundSnap && (titanAi == null || !titanAi.isCartTitan)
+        if (!disableGroundSnap && canGroundSnap && (titanAi == null || !titanAi.isCartTitan)
             && (titanHealth == null || (!titanHealth.IsDead && !titanHealth.IsKnockedDown)))
         {
-            Vector3 lp = visualRoot.localPosition;
-            lp.y = baseVisualLocalY;
-            visualRoot.localPosition = lp;
+            // ALWAYS reset all three axes (X, Y, Z) so upright pivot corrections never accumulate
+            // frame-over-frame and launch the visual mesh away from the root collider/health bar.
+            visualRoot.localPosition = baseVisualLocalPos;
             visualRoot.localRotation = baseVisualLocalRot;
 
-            bool isAttacking = titanAi != null && titanAi.CurrentAttackType != TitanAI.TitanAttackType.None;
-            bool isBlinded = titanHealth != null && titanHealth.IsBlinded;
-            if (!isAttacking && !isBlinded && hipsBone != null && neckOrHeadBone != null)
+            // Smoothly correct only extreme bind-pose lean (e.g. AoTWA_BigHeaded's ~22° backward tilt)
+            // without snapping the entire body every frame across a hard 10° cutoff during normal walk sway.
+            if (hipsBone != null && neckOrHeadBone != null)
             {
                 Vector3 torsoUp = neckOrHeadBone.position - hipsBone.position;
                 if (torsoUp.sqrMagnitude > 0.01f)
                 {
                     torsoUp.Normalize();
                     float tiltDeg = Vector3.Angle(torsoUp, Vector3.up);
-                    if (tiltDeg > 8f && tiltDeg < 60f)
+                    if (tiltDeg > 16f && tiltDeg < 65f)
                     {
-                        Quaternion uprightDelta = Quaternion.FromToRotation(torsoUp, Vector3.up);
+                        float excessFrac = Mathf.Clamp01((tiltDeg - 16f) / tiltDeg);
+                        Quaternion fullUpright = Quaternion.FromToRotation(torsoUp, Vector3.up);
+                        Quaternion uprightDelta = Quaternion.Slerp(Quaternion.identity, fullUpright, excessFrac);
                         Vector3 pivot = hipsBone.position;
                         visualRoot.rotation = uprightDelta * visualRoot.rotation;
                         Vector3 afterOffset = hipsBone.position - pivot;

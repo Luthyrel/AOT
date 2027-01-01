@@ -161,6 +161,7 @@ MonoBehaviour:
   cartLungeHitRadius: 2.6
   cartLungeKnockbackSpeed: 22
   cartLungeKnockbackUpSpeed: 9
+  cartBackGrabDwellTime: 2
   faceBlindDuration: 10
   legKnockdownDuration: 8
   animator: {fileID: 3608830754394035770}
@@ -207,7 +208,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 998816937
+  GlobalObjectIdHash: 589778708
   InScenePlacedSourceGlobalObjectIdHash: 0
   m_InScenePlacedDisabledByDefault: 0
   DeferredDespawnTick: 0

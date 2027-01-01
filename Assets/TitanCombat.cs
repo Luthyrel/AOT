@@ -304,12 +304,21 @@ public class TitanCombat : MonoBehaviour
                     float titanHeadScale = titan.HeadWorldScale;
                     // Keep standing nape zone strictly on lower hair, neck, and top of upper back
                     // with a hard vertical cut so the capsule bottom cap cannot hit mid-back.
-                    // When knocked down or crawling low (Cart Titan), allow a fuller neck margin so slashes connect cleanly.
-                    float effectiveAbove = Mathf.Max(0.20f, titanHeadScale * (exposedTopNape ? 0.44f : 0.32f));
-                    float effectiveBelow = Mathf.Max(0.10f, titanHeadScale * (exposedTopNape ? 0.34f : 0.18f));
-                    float effectiveNapeRadius = Mathf.Max(0.22f, titanHeadScale * (exposedTopNape ? 0.44f : 0.28f)) + contactRadius;
+                    // When knocked down or crawling low (Cart Titan), allow a fuller neck margin so slashes connect cleanly
+                    // even when the player stands on top of the Cart Titan's solid body collider.
+                    float effectiveAbove = titan.IsCartAbnormal
+                        ? Mathf.Max(0.35f, titanHeadScale * 0.55f)
+                        : Mathf.Max(0.20f, titanHeadScale * (exposedTopNape ? 0.44f : 0.32f));
+                    float effectiveBelow = titan.IsCartAbnormal
+                        ? Mathf.Max(0.25f, titanHeadScale * 0.45f)
+                        : Mathf.Max(0.10f, titanHeadScale * (exposedTopNape ? 0.34f : 0.18f));
+                    float effectiveNapeRadius = (titan.IsCartAbnormal
+                        ? Mathf.Max(0.48f, titanHeadScale * 0.65f)
+                        : Mathf.Max(0.22f, titanHeadScale * (exposedTopNape ? 0.44f : 0.28f))) + contactRadius;
                     float effectiveNapeRadiusSqr = effectiveNapeRadius * effectiveNapeRadius;
-                    float effectiveCoreRadius = Mathf.Max(0.14f, titanHeadScale * (exposedTopNape ? 0.28f : 0.18f)) + contactRadius;
+                    float effectiveCoreRadius = (titan.IsCartAbnormal
+                        ? Mathf.Max(0.30f, titanHeadScale * 0.42f)
+                        : Mathf.Max(0.14f, titanHeadScale * (exposedTopNape ? 0.28f : 0.18f))) + contactRadius;
                     float effectiveCoreRadiusSqr = effectiveCoreRadius * effectiveCoreRadius;
 
                     Vector3 zoneLow = exactNape - headward * effectiveBelow;

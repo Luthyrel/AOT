@@ -55,6 +55,12 @@ public sealed class TitanCartCrawlerIK : MonoBehaviour
     private float smoothedLegKick;
     private float idleBreathPhase;
 
+    // Solid horizontal torso collider + snug head collider so players cannot grapple or walk inside the Cart Titan.
+    private CapsuleCollider cartBodyCollider;
+    private Transform cartBodyColliderTransform;
+    private SphereCollider cartHeadCollider;
+    private Transform cartHeadColliderTransform;
+
     public void Initialize(TitanHealth owner)
     {
         titanHealth = owner;
@@ -63,6 +69,7 @@ public sealed class TitanCartCrawlerIK : MonoBehaviour
         bonesResolved = false;
         bindCaptured = false;
         ResolveBones();
+        EnsureCartBodyCollider();
     }
 
     void Awake()
@@ -103,6 +110,17 @@ public sealed class TitanCartCrawlerIK : MonoBehaviour
         if (animator != null && titanAi != null && titanAi.isCartTitan)
         {
             animator.enabled = false;
+        }
+
+        // Prevent Unity from frustum-culling the Cart Titan when procedural quadruped IK moves bones.
+        SkinnedMeshRenderer[] cartSmrs = GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        for (int i = 0; i < cartSmrs.Length; i++)
+        {
+            if (cartSmrs[i] != null)
+            {
+                cartSmrs[i].updateWhenOffscreen = true;
+                cartSmrs[i].enabled = true;
+            }
         }
 
         CaptureBindPose();
@@ -337,6 +355,137 @@ public sealed class TitanCartCrawlerIK : MonoBehaviour
                 ? rightUpperLeg.position + forward * (hindLimbReach * 0.45f) + up * (hindLimbReach * 0.30f) + right * 0.3f
                 : brTarget + up;
             ApplyTwoBoneIK(rightUpperLeg, rightLowerLeg, rightFoot, brTarget, brHint);
+        }
+
+        UpdateCartBodyCollider();
+    }
+
+    void EnsureCartBodyCollider()
+    {
+        if (titanHealth == null || titanAi == null || !titanAi.isCartTitan) return;
+        Transform root = titanHealth.transform;
+
+        if (cartBodyCollider == null)
+        {
+            Transform existing = root.Find("CartBodyCollider");
+            if (existing != null)
+            {
+                cartBodyColliderTransform = existing;
+                cartBodyCollider = existing.GetComponent<CapsuleCollider>();
+            }
+            if (cartBodyCollider == null)
+            {
+                GameObject go = new GameObject("CartBodyCollider");
+                go.layer = root.gameObject.layer;
+                go.transform.SetParent(root, false);
+                cartBodyColliderTransform = go.transform;
+                cartBodyCollider = go.AddComponent<CapsuleCollider>();
+            }
+        }
+
+        if (cartHeadCollider == null)
+        {
+            Transform existingHead = root.Find("CartHeadCollider");
+            if (existingHead != null)
+            {
+                cartHeadColliderTransform = existingHead;
+                cartHeadCollider = existingHead.GetComponent<SphereCollider>();
+            }
+            if (cartHeadCollider == null)
+            {
+                GameObject go = new GameObject("CartHeadCollider");
+                go.layer = root.gameObject.layer;
+                go.transform.SetParent(root, false);
+                cartHeadColliderTransform = go.transform;
+                cartHeadCollider = go.AddComponent<SphereCollider>();
+            }
+        }
+
+        cartBodyCollider.isTrigger = false;
+        cartBodyCollider.direction = 2; // Z-axis horizontal capsule along Cart Titan's back/torso
+        cartHeadCollider.isTrigger = false;
+
+        // Prevent Cart Titan's own CharacterController and standing collider from pushing against itself.
+        Collider[] rootCols = root.GetComponents<Collider>();
+        for (int i = 0; i < rootCols.Length; i++)
+        {
+            Collider c = rootCols[i];
+            if (c != null && c != cartBodyCollider)
+                Physics.IgnoreCollision(c, cartBodyCollider, true);
+            if (c != null && c != cartHeadCollider)
+                Physics.IgnoreCollision(c, cartHeadCollider, true);
+        }
+        Physics.IgnoreCollision(cartBodyCollider, cartHeadCollider, true);
+
+        UpdateCartBodyCollider();
+    }
+
+    void UpdateCartBodyCollider()
+    {
+        if (cartBodyCollider == null || cartHeadCollider == null)
+        {
+            if (titanHealth != null && titanAi != null && titanAi.isCartTitan)
+                EnsureCartBodyCollider();
+            if (cartBodyCollider == null) return;
+        }
+
+        if (titanHealth == null || titanHealth.IsDead)
+        {
+            cartBodyCollider.enabled = false;
+            if (cartHeadCollider != null) cartHeadCollider.enabled = false;
+            return;
+        }
+        cartBodyCollider.enabled = true;
+
+        Transform root = titanHealth.transform;
+        Vector3 backPos = hipsBone != null
+            ? root.InverseTransformPoint(hipsBone.position)
+            : new Vector3(0f, hipsHeightAboveGround, -1.0f);
+        Vector3 frontRefWorld = neckBone != null
+            ? neckBone.position
+            : (chestBone != null ? chestBone.position : root.TransformPoint(new Vector3(0f, hipsHeightAboveGround, 1.5f)));
+        Vector3 frontPos = root.InverseTransformPoint(frontRefWorld);
+
+        float minZ = Mathf.Min(backPos.z, frontPos.z) - 0.45f;
+        float maxZ = Mathf.Max(backPos.z, frontPos.z) + 0.35f;
+        float midZ = (minZ + maxZ) * 0.5f;
+
+        float shoulderWidth = (leftUpperArm != null && rightUpperArm != null)
+            ? Vector3.Distance(leftUpperArm.position, rightUpperArm.position) * 0.44f
+            : 0.80f;
+        float radius = Mathf.Clamp(shoulderWidth, 0.65f, 0.95f);
+        // Keep the top of the capsule just below the nape so players stand ON the Cart Titan's back
+        // without sinking inside, while still leaving the nape fully hittable above the surface.
+        float torsoCenterY = (backPos.y + frontPos.y) * 0.5f - radius * 0.15f;
+        float maxAllowedCenterY = 2.2f;
+        if (titanHealth.napePoint != null)
+        {
+            float napeLocalY = root.InverseTransformPoint(titanHealth.napePoint.position).y;
+            maxAllowedCenterY = Mathf.Max(0.95f, napeLocalY - radius - 0.16f);
+        }
+        float midY = Mathf.Clamp(torsoCenterY, 0.85f, maxAllowedCenterY);
+        float height = Mathf.Max(radius * 2.1f, maxZ - minZ);
+
+        cartBodyColliderTransform.localPosition = Vector3.zero;
+        cartBodyColliderTransform.localRotation = Quaternion.identity;
+        cartBodyCollider.center = new Vector3(0f, midY, midZ);
+        cartBodyCollider.radius = radius;
+        cartBodyCollider.height = height;
+
+        // Snug head sphere collider so players cannot walk or grapple inside Cart Titan's head/snout
+        // while keeping the eyes and nape fully exposed for blade hits.
+        if (cartHeadCollider != null)
+        {
+            cartHeadCollider.enabled = headBone != null;
+            if (headBone != null)
+            {
+                Vector3 headLocal = root.InverseTransformPoint(headBone.position);
+                float headRadius = Mathf.Clamp(titanHealth.HeadWorldScale * 0.52f, 0.42f, 0.68f);
+                cartHeadColliderTransform.localPosition = Vector3.zero;
+                cartHeadColliderTransform.localRotation = Quaternion.identity;
+                cartHeadCollider.center = headLocal + new Vector3(0f, 0.08f, 0.18f);
+                cartHeadCollider.radius = headRadius;
+            }
         }
     }
 

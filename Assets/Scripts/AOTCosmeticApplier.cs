@@ -146,24 +146,44 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
         var pm = plume.main;
         pm.loop = true;
         pm.playOnAwake = true;
-        pm.startLifetime = new ParticleSystem.MinMaxCurve(0.28f, 0.56f);
-        pm.startSpeed = new ParticleSystem.MinMaxCurve(2.2f, 4.4f);
-        pm.startSize = new ParticleSystem.MinMaxCurve(0.22f, 0.42f);
+        pm.startLifetime = new ParticleSystem.MinMaxCurve(0.45f, 0.78f);
+        pm.startSpeed = new ParticleSystem.MinMaxCurve(1.8f, 3.6f);
+        pm.startSize = new ParticleSystem.MinMaxCurve(0.38f, 0.68f);
         pm.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+        pm.gravityModifier = -0.08f;
         pm.simulationSpace = ParticleSystemSimulationSpace.World;
-        pm.maxParticles = 90;
+        pm.maxParticles = 110;
 
         var pEm = plume.emission;
         pEm.rateOverTime = 0f;
 
         var pShape = plume.shape;
         pShape.shapeType = ParticleSystemShapeType.Cone;
-        pShape.angle = 13f;
-        pShape.radius = 0.05f;
+        pShape.angle = 16f;
+        pShape.radius = 0.06f;
 
         var pSize = plume.sizeOverLifetime;
         pSize.enabled = true;
-        pSize.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.EaseInOut(0f, 0.55f, 1f, 2.0f));
+        pSize.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.EaseInOut(0f, 0.55f, 1f, 2.4f));
+
+        var pColor = plume.colorOverLifetime;
+        pColor.enabled = true;
+        Gradient plumeGrad = new Gradient();
+        plumeGrad.SetKeys(
+            new[]
+            {
+                new GradientColorKey(new Color(0.98f, 0.98f, 1f), 0f),
+                new GradientColorKey(new Color(0.86f, 0.88f, 0.91f), 0.45f),
+                new GradientColorKey(new Color(0.80f, 0.83f, 0.87f), 1f)
+            },
+            new[]
+            {
+                new GradientAlphaKey(0.90f, 0f),
+                new GradientAlphaKey(0.55f, 0.45f),
+                new GradientAlphaKey(0f, 1f)
+            }
+        );
+        pColor.color = plumeGrad;
 
         var pRot = plume.rotationOverLifetime;
         pRot.enabled = true;
@@ -171,8 +191,8 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
 
         var pNoise = plume.noise;
         pNoise.enabled = true;
-        pNoise.strength = 0.45f;
-        pNoise.frequency = 1.6f;
+        pNoise.strength = 0.65f;
+        pNoise.frequency = 1.3f;
         pNoise.quality = ParticleSystemNoiseQuality.Low;
 
         ParticleSystemRenderer pRend = plume.GetComponent<ParticleSystemRenderer>();
@@ -189,9 +209,9 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
         var cm = core.main;
         cm.loop = true;
         cm.playOnAwake = true;
-        cm.startLifetime = new ParticleSystem.MinMaxCurve(0.09f, 0.18f);
+        cm.startLifetime = new ParticleSystem.MinMaxCurve(0.07f, 0.14f);
         cm.startSpeed = new ParticleSystem.MinMaxCurve(5.5f, 9.0f);
-        cm.startSize = new ParticleSystem.MinMaxCurve(0.07f, 0.13f);
+        cm.startSize = new ParticleSystem.MinMaxCurve(0.08f, 0.14f);
         cm.simulationSpace = ParticleSystemSimulationSpace.World;
         cm.maxParticles = 50;
 
@@ -209,7 +229,7 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
 
         ParticleSystemRenderer cRend = core.GetComponent<ParticleSystemRenderer>();
         cRend.renderMode = ParticleSystemRenderMode.Stretch;
-        cRend.lengthScale = 2.4f;
+        cRend.lengthScale = 1.8f;
         cRend.velocityScale = 0.08f;
         cRend.material = gasCoreMaterial;
         cRend.shadowCastingMode = ShadowCastingMode.Off;
@@ -217,11 +237,11 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
         core.Play();
         gasCoreSystems.Add(core);
 
-        // 3. Slim tapered anime speed-line ribbon trailing behind nozzle
+        // 3. Subtle ribbon used only on boost bursts so billowing puffs dominate
         TrailRenderer tr = nozzle.AddComponent<TrailRenderer>();
-        tr.time = 0.24f;
-        tr.minVertexDistance = 0.10f;
-        tr.startWidth = 0.075f;
+        tr.time = 0.14f;
+        tr.minVertexDistance = 0.12f;
+        tr.startWidth = 0.035f;
         tr.endWidth = 0.0f;
         tr.shadowCastingMode = ShadowCastingMode.Off;
         tr.receiveShadows = false;
@@ -309,10 +329,14 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
         bool gasActive = odm != null && odm.enabled && odm.IsGrappling && (boosting || speedSqr > 28f);
 
         float particleRateScale = AOTGameRuntime.IsPerformanceMode ? 0.65f : 1f;
-        float plumeRate = gasActive ? (boosting ? 62f : 40f) * particleRateScale : 0f;
-        float coreRate = gasActive ? (boosting ? 42f : 24f) * particleRateScale : 0f;
+        float plumeRate = gasActive ? (boosting ? 58f : 26f) * particleRateScale : 0f;
+        float coreRate = gasActive ? (boosting ? 36f : 14f) * particleRateScale : 0f;
+        float minPlumeSize = boosting ? 0.42f : 0.26f;
+        float maxPlumeSize = boosting ? 0.76f : 0.46f;
         for (int i = 0; i < gasPlumeSystems.Count; i++)
         {
+            var pm = gasPlumeSystems[i].main;
+            pm.startSize = new ParticleSystem.MinMaxCurve(minPlumeSize, maxPlumeSize);
             var em = gasPlumeSystems[i].emission;
             em.rateOverTime = plumeRate;
         }
@@ -323,7 +347,7 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
         }
         for (int i = 0; i < gasRibbons.Count; i++)
         {
-            gasRibbons[i].emitting = gasActive;
+            gasRibbons[i].emitting = gasActive && boosting;
         }
 
         // 2. Update spiraling energy helices wrapping directly around BOTH real animated blades
@@ -405,7 +429,7 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
             Gradient plumeGrad = new Gradient();
             plumeGrad.SetKeys(
                 new[] { new GradientColorKey(pCol, 0f), new GradientColorKey(sCol, 1f) },
-                new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.62f, 0.14f), new GradientAlphaKey(0.32f, 0.60f), new GradientAlphaKey(0f, 1f) }
+                new[] { new GradientAlphaKey(0.85f, 0f), new GradientAlphaKey(0.92f, 0.08f), new GradientAlphaKey(0.62f, 0.50f), new GradientAlphaKey(0f, 1f) }
             );
             for (int i = 0; i < gasPlumeSystems.Count; i++)
             {
@@ -532,6 +556,16 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
             wrapMode = TextureWrapMode.Clamp,
             filterMode = FilterMode.Bilinear
         };
+        // Multi-lobed billowing cloud puffs so each particle reads like volumetric steam
+        Vector3[] lobes =
+        {
+            new Vector3(0.00f, 0.00f, 0.56f),
+            new Vector3(-0.26f, 0.14f, 0.40f),
+            new Vector3(0.28f, 0.10f, 0.42f),
+            new Vector3(-0.18f, -0.22f, 0.38f),
+            new Vector3(0.20f, -0.18f, 0.36f),
+            new Vector3(0.02f, 0.28f, 0.34f)
+        };
         float half = (size - 1) * 0.5f;
         for (int y = 0; y < size; y++)
         {
@@ -539,13 +573,20 @@ public sealed class AOTCosmeticApplier : MonoBehaviour
             {
                 float nx = (x - half) / half;
                 float ny = (y - half) / half;
-                float dist = Mathf.Sqrt(nx * nx + ny * ny);
-                float angle = Mathf.Atan2(ny, nx);
-                // Organic wispy edge variation so puffs never look like rigid circles or squares
-                float wisp = 1f + 0.14f * Mathf.Sin(angle * 3f + dist * 4f) + 0.08f * Mathf.Cos(angle * 5f - dist * 3f);
-                float d = Mathf.Clamp01(dist * wisp);
-                float alpha = Mathf.Pow(1f - d, 2.2f);
-                tex.SetPixel(x, y, new Color(1f, 1f, 1f, alpha));
+                float maxLobe = 0f;
+                for (int i = 0; i < lobes.Length; i++)
+                {
+                    float dx = nx - lobes[i].x;
+                    float dy = ny - lobes[i].y;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy) / lobes[i].z;
+                    float v = Mathf.Clamp01(1f - d);
+                    // Steeper core for fuller opaque cloud center, soft outer rim
+                    v = Mathf.SmoothStep(0f, 1f, v);
+                    if (v > maxLobe) maxLobe = v;
+                }
+                float edgeShade = 0.88f + 0.12f * maxLobe;
+                float alpha = Mathf.Clamp01(maxLobe * 1.15f);
+                tex.SetPixel(x, y, new Color(edgeShade, edgeShade, edgeShade, alpha));
             }
         }
         tex.Apply();
