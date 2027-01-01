@@ -20,14 +20,42 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
     public readonly NetworkVariable<ulong> GrabbedPlayerNetId = new(0);
     public readonly NetworkVariable<double> LeftArmDisableExpiresAt = new(0.0);
     public readonly NetworkVariable<double> RightArmDisableExpiresAt = new(0.0);
+    public readonly NetworkVariable<float> ScaleMultiplier = new(1f);
     readonly NetworkVariable<int> animatorState = new();
 
     Animator titanAnimator;
     int lastAppliedAnimatorState;
     ulong lastDamagerClientId = NetworkManager.ServerClientId;
+    Vector3 baseLocalScale = Vector3.one;
+    bool baseScaleCaptured;
+    float pendingScaleMultiplier = 1f;
+    bool hasPendingScaleMultiplier;
+
+    public void SetInitialScaleMultiplier(float mult)
+    {
+        pendingScaleMultiplier = Mathf.Clamp(mult, 0.5f, 2.0f);
+        hasPendingScaleMultiplier = true;
+        if (IsSpawned && IsServer)
+            ScaleMultiplier.Value = pendingScaleMultiplier;
+    }
+
+    void ApplyScaleMultiplier(float mult)
+    {
+        if (!baseScaleCaptured)
+        {
+            baseLocalScale = transform.localScale;
+            baseScaleCaptured = true;
+        }
+        transform.localScale = baseLocalScale * Mathf.Clamp(mult, 0.5f, 2.0f);
+    }
 
     void Awake()
     {
+        if (!baseScaleCaptured)
+        {
+            baseLocalScale = transform.localScale;
+            baseScaleCaptured = true;
+        }
         if (titanHealth == null) titanHealth = GetComponent<TitanHealth>();
         if (titanAi == null) titanAi = GetComponent<TitanAI>();
         titanAnimator = GetComponentInChildren<Animator>();
@@ -39,11 +67,22 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         if (titanAi == null) titanAi = GetComponent<TitanAI>();
         if (titanAnimator == null) titanAnimator = GetComponentInChildren<Animator>();
 
-        if (IsServer && titanHealth != null)
+        if (IsServer)
         {
-            MaxHealth.Value = titanHealth.maxHealth;
-            Health.Value = titanHealth.CurrentHealth;
+            if (hasPendingScaleMultiplier)
+                ScaleMultiplier.Value = pendingScaleMultiplier;
+            if (titanHealth != null)
+            {
+                MaxHealth.Value = titanHealth.maxHealth;
+                Health.Value = titanHealth.CurrentHealth;
+            }
         }
+        else
+        {
+            ApplyScaleMultiplier(ScaleMultiplier.Value);
+        }
+        ScaleMultiplier.OnValueChanged += OnScaleMultiplierChanged;
+
         if (titanHealth != null)
         {
             titanHealth.SetNetworkAuthority(true);
@@ -77,8 +116,15 @@ public sealed class AOTNetworkTitan : NetworkBehaviour
         ActiveAttackPhase.OnValueChanged += OnAttackStateChanged;
     }
 
+    void OnScaleMultiplierChanged(float previousValue, float newValue)
+    {
+        if (!IsServer)
+            ApplyScaleMultiplier(newValue);
+    }
+
     public override void OnNetworkDespawn()
     {
+        ScaleMultiplier.OnValueChanged -= OnScaleMultiplierChanged;
         MaxHealth.OnValueChanged -= OnMaxHealthChanged;
         Health.OnValueChanged -= OnHealthChanged;
         WeakPointMarkExpiresAt.OnValueChanged -= OnWeakPointMarkChanged;

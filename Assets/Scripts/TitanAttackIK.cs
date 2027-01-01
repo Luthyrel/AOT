@@ -20,6 +20,7 @@ public sealed class TitanAttackIK : MonoBehaviour
     private Transform chestBone;
     private Transform neckBone;
     private Transform headBone;
+    private Transform mouthBone;
     private Transform leftUpperArm;
     private Transform leftForeArm;
     private Transform leftHand;
@@ -163,11 +164,28 @@ public sealed class TitanAttackIK : MonoBehaviour
         if (titanHealth != null && titanHealth.HasHeadBone && headBone != null)
         {
             Vector3 up = titanHealth.HeadAxisDirection;
-            Vector3 headFwd = headBone.forward.sqrMagnitude > 0.0001f ? headBone.forward.normalized : titanHealth.transform.forward;
+            if (up.sqrMagnitude < 0.0001f) up = Vector3.up;
+            else up.Normalize();
+
+            // Never use Bip001 Head.forward directly — on 3ds Max Biped/AoTWA rigs its local axes
+            // are rotated 90°, which placed grabbed players in front of the Titan's chest/belly.
+            Vector3 rootFwd = titanHealth.transform.forward;
+            Vector3 faceFwd = rootFwd - up * Vector3.Dot(rootFwd, up);
+            if (faceFwd.sqrMagnitude < 0.0001f)
+                faceFwd = rootFwd.sqrMagnitude > 0.0001f ? rootFwd.normalized : Vector3.forward;
+            else
+                faceFwd.Normalize();
+
             float scale = Mathf.Max(0.4f, titanHealth.HeadWorldScale);
+
+            if (mouthBone != null)
+            {
+                return mouthBone.position + faceFwd * (0.12f * scale);
+            }
+
             return headBone.position
-                + headFwd * (0.48f * scale)
-                + up * (0.16f * scale);
+                + faceFwd * (0.34f * scale)
+                + up * (0.28f * scale);
         }
         return transform.position + transform.forward * 1.4f + Vector3.up * 6.5f;
     }
@@ -231,6 +249,23 @@ public sealed class TitanAttackIK : MonoBehaviour
                 else if (rightUpperLeg == null && MatchesBone(n, "mixamorig:RightUpLeg", "RightUpLeg")) rightUpperLeg = t;
                 else if (rightLowerLeg == null && MatchesBone(n, "mixamorig:RightLeg", "RightLeg")) rightLowerLeg = t;
                 else if (rightFoot == null && MatchesBone(n, "mixamorig:RightFoot", "RightFoot")) rightFoot = t;
+            }
+        }
+
+        // Resolve dedicated mouth/jaw child bone if the rig provides one (e.g. AoTWA Bearded & Gluttonous).
+        if (mouthBone == null && headBone != null)
+        {
+            Transform[] headChildren = headBone.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < headChildren.Length; i++)
+            {
+                Transform t = headChildren[i];
+                if (t == null || t == headBone) continue;
+                string lower = t.name.ToLowerInvariant();
+                if (lower.Contains("mouth") || lower.Contains("zuiba") || lower.Contains("jaw"))
+                {
+                    mouthBone = t;
+                    break;
+                }
             }
         }
 

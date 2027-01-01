@@ -10,7 +10,8 @@ public class TitanAI : MonoBehaviour
         MouthGrab = 1,
         ArmGrab = 2,
         FootStomp = 3,
-        Punch = 4
+        Punch = 4,
+        CartLunge = 5
     }
 
     public enum TitanAttackPhase : byte
@@ -83,6 +84,23 @@ public class TitanAI : MonoBehaviour
     public float punchRecoveryDuration = 0.48f;
     public int punchDamage = 26;
 
+    [Header("5. Cart Titan (Abnormal Lunge)")]
+    [Tooltip("Enable quadruped crawler stance and dog-like forward pounce attack.")]
+    public bool isCartTitan;
+    [Min(10f)] public float cartLungeCooldown = 32f;
+    public float cartLungeMinRange = 5.5f;
+    public float cartLungeMaxRange = 20f;
+    [Range(0.05f, 1f)] public float cartLungeChancePerSecond = 0.28f;
+    public float cartLungeTelegraphDuration = 0.55f;
+    public float cartLungeActiveDuration = 0.62f;
+    public float cartLungeRecoveryDuration = 0.55f;
+    public float cartLungeForwardSpeed = 24f;
+    public float cartLungeJumpSpeed = 8.2f;
+    public int cartLungeDamage = 26;
+    public float cartLungeHitRadius = 2.6f;
+    public float cartLungeKnockbackSpeed = 22f;
+    public float cartLungeKnockbackUpSpeed = 9f;
+
     [Header("Face Blind")]
     [Tooltip("How long (in seconds) a Titan stays stunned and covers its eye after a direct face hit.")]
     [Min(0.5f)] public float faceBlindDuration = 10f;
@@ -136,7 +154,11 @@ public class TitanAI : MonoBehaviour
     private float nextArmGrabTime;
     private float nextStompTime;
     private float nextPunchTime;
+    private float nextCartLungeTime;
     private bool nextPunchLeft = true;
+    private Vector3 cartLungeDirection = Vector3.forward;
+    private bool cartLungeHasHitPlayer;
+    private float cartCurrentLungeHorizSpeed;
 
     // Dwell timers (decay cleanly when player leaves the zone)
     private float faceDwellTimer;
@@ -150,6 +172,9 @@ public class TitanAI : MonoBehaviour
     private bool hasSetWalking;
     private bool lastWalkingState;
     private float nextDistantAiTick;
+    private float nextShadowCullCheckTime;
+    private bool shadowsDisabledByDistance;
+    private SkinnedMeshRenderer[] cachedSkinnedRenderers;
     private Vector3 externalKnockbackVelocity;
     private const float ExternalKnockbackDeceleration = 28f;
 
@@ -198,6 +223,11 @@ public class TitanAI : MonoBehaviour
                 if (phase == TitanAttackPhase.Active) return punchActiveDuration;
                 if (phase == TitanAttackPhase.Recovery) return punchRecoveryDuration;
                 break;
+            case TitanAttackType.CartLunge:
+                if (phase == TitanAttackPhase.Telegraph) return cartLungeTelegraphDuration;
+                if (phase == TitanAttackPhase.Active) return cartLungeActiveDuration;
+                if (phase == TitanAttackPhase.Recovery) return cartLungeRecoveryDuration;
+                break;
         }
         return 0.25f;
     }
@@ -213,7 +243,10 @@ public class TitanAI : MonoBehaviour
         networkTitan = GetComponent<AOTNetworkTitan>();
         titanAudioSource = GetComponent<AudioSource>();
 
-        if (characterController != null)
+        // Legacy AOTBasicTitan uses root localScale = (5,5,5) with a 2m local capsule (=10m world).
+        // New AoTWA prefabs use root localScale = (1,1,1) with world-space dimensions already baked in.
+        bool isLegacyScaledTitan = Mathf.Abs(transform.localScale.y) > 2.5f;
+        if (characterController != null && isLegacyScaledTitan)
         {
             characterController.center = new Vector3(0f, 1f, 0f);
             characterController.radius = 0.12f;
@@ -224,7 +257,7 @@ public class TitanAI : MonoBehaviour
         }
 
         CapsuleCollider bodyCollider = GetComponent<CapsuleCollider>();
-        if (bodyCollider != null)
+        if (bodyCollider != null && isLegacyScaledTitan)
             bodyCollider.radius = Mathf.Min(bodyCollider.radius, 0.12f);
     }
 
@@ -239,12 +272,39 @@ public class TitanAI : MonoBehaviour
             animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
 
         attackIk = GetComponentInChildren<TitanAttackIK>();
+        cachedSkinnedRenderers = GetComponentsInChildren<SkinnedMeshRenderer>(true);
         walkingParameterHash = Animator.StringToHash(walkingParameter);
         SetWalking(false);
     }
 
+    void UpdateDistantShadowCulling()
+    {
+        if (Time.unscaledTime < nextShadowCullCheckTime || cachedSkinnedRenderers == null || cachedSkinnedRenderers.Length == 0)
+            return;
+        nextShadowCullCheckTime = Time.unscaledTime + 0.5f;
+
+        Camera cam = Camera.main;
+        if (cam == null) return;
+
+        float sqrDist = (cam.transform.position - transform.position).sqrMagnitude;
+        bool shouldCastShadows = shadowsDisabledByDistance ? (sqrDist <= 90f * 90f) : (sqrDist <= 100f * 100f);
+        if (shouldCastShadows != !shadowsDisabledByDistance)
+        {
+            shadowsDisabledByDistance = !shouldCastShadows;
+            var mode = shouldCastShadows
+                ? UnityEngine.Rendering.ShadowCastingMode.On
+                : UnityEngine.Rendering.ShadowCastingMode.Off;
+            for (int i = 0; i < cachedSkinnedRenderers.Length; i++)
+            {
+                if (cachedSkinnedRenderers[i] != null)
+                    cachedSkinnedRenderers[i].shadowCastingMode = mode;
+            }
+        }
+    }
+
     void Update()
     {
+        UpdateDistantShadowCulling();
         if (AOTMultiplayer.IsConnected && !AOTMultiplayer.IsHost) return;
         if (titanHealth == null) titanHealth = GetComponent<TitanHealth>();
         if (attackIk == null) attackIk = GetComponentInChildren<TitanAttackIK>();
@@ -252,9 +312,42 @@ public class TitanAI : MonoBehaviour
 
         if (titanHealth != null && titanHealth.IsBlinded)
         {
-            CancelCurrentAttack(true);
-            ResetDwellTimers();
+            if (currentAttackType != TitanAttackType.None && currentAttackType != TitanAttackType.FootStomp)
+                CancelCurrentAttack(true);
+
+            faceDwellTimer = 0f;
+            leftArmDwellTimer = 0f;
+            rightArmDwellTimer = 0f;
             SetWalking(false);
+
+            if (currentAttackType == TitanAttackType.FootStomp)
+            {
+                UpdateActiveAttack();
+                ApplyGravity();
+                return;
+            }
+
+            bool blindKnockedDown = titanHealth.IsKnockedDown;
+            FindNearestPlayer();
+            if (!blindKnockedDown && playerController != null && !playerController.IsGrabbed && !playerController.isDead)
+            {
+                float dt = Time.deltaTime;
+                float decay = dt * 0.45f;
+                bool underFeet = IsPlayerUnderFeet();
+                footDwellTimer = underFeet ? footDwellTimer + dt : Mathf.Max(0f, footDwellTimer - decay);
+
+                if (Time.time >= nextGlobalAttackTime && Time.time >= nextStompTime && footDwellTimer >= stompDwellTime)
+                {
+                    footDwellTimer = 0f;
+                    byte footSide = Random.value < 0.5f ? (byte)1 : (byte)2;
+                    StartAttack(TitanAttackType.FootStomp, footSide, stompTelegraphDuration, transform.position);
+                }
+            }
+            else
+            {
+                footDwellTimer = 0f;
+            }
+
             ApplyGravity();
             return;
         }
@@ -303,7 +396,7 @@ public class TitanAI : MonoBehaviour
 
         if (!knockedDown && characterController != null && characterController.isGrounded && distance > detectionRange * 1.25f)
         {
-            nextDistantAiTick = Time.time + 0.2f;
+            nextDistantAiTick = Time.time + 0.5f;
             ResetDwellTimers();
             SetWalking(false);
             return;
@@ -431,7 +524,26 @@ public class TitanAI : MonoBehaviour
             return;
         }
 
-        // 4. Punch (smash houses in front of the Titan)
+        // 4. Cart Titan Abnormal Lunge (random dog-catching-bone forward pounce, 30s+ cooldown)
+        if (isCartTitan && !knockedDown && Time.time >= nextCartLungeTime && player != null)
+        {
+            Vector3 toPlayer = player.position - transform.position;
+            float horizDist = new Vector2(toPlayer.x, toPlayer.z).magnitude;
+            if (horizDist >= cartLungeMinRange && horizDist <= cartLungeMaxRange)
+            {
+                Vector3 flatDir = new Vector3(toPlayer.x, 0f, toPlayer.z).normalized;
+                if (Vector3.Dot(transform.forward, flatDir) >= 0.45f && Random.value < cartLungeChancePerSecond * dt)
+                {
+                    cartLungeDirection = flatDir;
+                    cartLungeHasHitPlayer = false;
+                    cartCurrentLungeHorizSpeed = 0f;
+                    StartAttack(TitanAttackType.CartLunge, 0, cartLungeTelegraphDuration, player.position);
+                    return;
+                }
+            }
+        }
+
+        // 5. Punch (smash houses in front of the Titan)
         if (!knockedDown && Time.time >= nextPunchTime && (!IsArmDisabled(1) || !IsArmDisabled(2)))
         {
             GameObject house = FindNearbyDestructibleHouse();
@@ -484,6 +596,9 @@ public class TitanAI : MonoBehaviour
                 break;
             case TitanAttackType.Punch:
                 UpdatePunch(elapsed);
+                break;
+            case TitanAttackType.CartLunge:
+                UpdateCartLunge(elapsed);
                 break;
         }
     }
@@ -715,6 +830,99 @@ public class TitanAI : MonoBehaviour
         }
     }
 
+    void UpdateCartLunge(float elapsed)
+    {
+        if (currentAttackPhase == TitanAttackPhase.Telegraph)
+        {
+            cartCurrentLungeHorizSpeed = 0f;
+            if (player != null)
+            {
+                Vector3 toP = player.position - transform.position;
+                toP.y = 0f;
+                if (toP.sqrMagnitude > 0.001f)
+                {
+                    cartLungeDirection = toP.normalized;
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(cartLungeDirection), turnSpeed * 3.5f * Time.deltaTime);
+                    ActiveAttackWorldTarget = player.position;
+                }
+            }
+            if (elapsed >= currentPhaseDuration)
+            {
+                cartLungeHasHitPlayer = false;
+                verticalVelocity = Mathf.Max(verticalVelocity, cartLungeJumpSpeed);
+                cartCurrentLungeHorizSpeed = cartLungeForwardSpeed;
+                SetAttackPhase(TitanAttackPhase.Active, cartLungeActiveDuration);
+            }
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Active)
+        {
+            float norm = currentPhaseDuration > 0.001f ? Mathf.Clamp01(elapsed / currentPhaseDuration) : 1f;
+            // Maintain crisp pounce momentum early, ease slightly toward landing.
+            cartCurrentLungeHorizSpeed = Mathf.Lerp(cartLungeForwardSpeed, cartLungeForwardSpeed * 0.65f, norm * norm);
+            if (characterController != null && characterController.enabled)
+            {
+                Vector3 move = cartLungeDirection * cartCurrentLungeHorizSpeed;
+                characterController.Move(move * Time.deltaTime);
+            }
+            if (!cartLungeHasHitPlayer)
+                ExecuteCartLungeHitCheck();
+            if (elapsed >= currentPhaseDuration)
+            {
+                SetAttackPhase(TitanAttackPhase.Recovery, cartLungeRecoveryDuration);
+            }
+        }
+        else if (currentAttackPhase == TitanAttackPhase.Recovery)
+        {
+            float norm = currentPhaseDuration > 0.001f ? Mathf.Clamp01(elapsed / currentPhaseDuration) : 1f;
+            float slideSpeed = Mathf.Lerp(cartCurrentLungeHorizSpeed * 0.55f, 0f, norm);
+            if (characterController != null && characterController.enabled && slideSpeed > 0.05f)
+            {
+                characterController.Move(cartLungeDirection * (slideSpeed * Time.deltaTime));
+            }
+            if (elapsed >= currentPhaseDuration)
+            {
+                cartCurrentLungeHorizSpeed = 0f;
+                FinishAttack(TitanAttackType.CartLunge);
+            }
+        }
+    }
+
+    void ExecuteCartLungeHitCheck()
+    {
+        Vector3 hitCenter = transform.position + cartLungeDirection * 1.6f + Vector3.up * 1.2f;
+        var players = TitanPlayerController.ActivePlayers;
+        for (int i = 0; i < players.Count; i++)
+        {
+            TitanPlayerController p = players[i];
+            if (p == null || !p.gameObject.activeInHierarchy || p.isDead || p.IsGrabbed) continue;
+            Vector3 diff = p.transform.position - hitCenter;
+            if (diff.sqrMagnitude > cartLungeHitRadius * cartLungeHitRadius) continue;
+
+            cartLungeHasHitPlayer = true;
+            Vector3 pushDir = (cartLungeDirection + (diff.sqrMagnitude > 0.01f ? new Vector3(diff.x, 0f, diff.z).normalized * 0.35f : Vector3.zero)).normalized;
+            int dealt = AOTProgression.MissionActive
+                ? Mathf.Max(1, Mathf.RoundToInt(AOTProgression.GetTitanCloseDamage(AOTProgression.SelectedMission) * 1.15f))
+                : cartLungeDamage;
+            Vector3 impulse = pushDir * cartLungeKnockbackSpeed + Vector3.up * cartLungeKnockbackUpSpeed;
+
+            if (titanHealth != null)
+                titanHealth.PlayLocalHitEffect(p.transform.position + Vector3.up * 1f, -pushDir);
+
+            if (AOTMultiplayer.IsConnected && networkTitan != null && networkTitan.IsSpawned)
+            {
+                NetworkObject pNet = p.GetComponent<NetworkObject>();
+                if (pNet != null)
+                    networkTitan.NotifyStompHitClientRpc(pNet.NetworkObjectId, impulse, dealt);
+            }
+            else
+            {
+                p.TakeDamage(dealt, titanHealth);
+                p.ApplyExternalThrowImpulse(impulse);
+            }
+            return;
+        }
+    }
+
     void ExecuteFootStompImpact()
     {
         Vector3 impactCenter = transform.position + transform.forward * 0.9f;
@@ -886,6 +1094,7 @@ public class TitanAI : MonoBehaviour
         else if (completedType == TitanAttackType.ArmGrab) nextArmGrabTime = now + armGrabCooldown;
         else if (completedType == TitanAttackType.FootStomp) nextStompTime = now + stompCooldown;
         else if (completedType == TitanAttackType.Punch) nextPunchTime = now + punchCooldown;
+        else if (completedType == TitanAttackType.CartLunge) nextCartLungeTime = now + Mathf.Max(30f, cartLungeCooldown);
 
         nextGlobalAttackTime = now + globalAttackRecovery;
         currentAttackType = TitanAttackType.None;
@@ -1072,7 +1281,23 @@ public class TitanAI : MonoBehaviour
         else
             verticalVelocity += gravity * Time.deltaTime;
         characterController.Move(Vector3.up * verticalVelocity * Time.deltaTime);
+
+        // Safety net: prevent any Titan from falling into the void below Shiganshina.
+        if (transform.position.y < -3f)
+        {
+            Vector3 probeOrigin = new Vector3(transform.position.x, 120f, transform.position.z);
+            if (Physics.Raycast(probeOrigin, Vector3.down, out RaycastHit hit, 150f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            {
+                bool wasEnabled = characterController.enabled;
+                if (wasEnabled) characterController.enabled = false;
+                transform.position = new Vector3(transform.position.x, hit.point.y + 0.35f, transform.position.z);
+                if (wasEnabled) characterController.enabled = true;
+                verticalVelocity = 0f;
+            }
+        }
     }
+
+    public bool IsMovingForProcedural => lastWalkingState;
 
     void SetWalking(bool walking)
     {

@@ -444,9 +444,11 @@ public sealed class AOTSkillEffects : MonoBehaviour
             float sy = Screen.height - screen.y;
             if (sx < -40f || sx > Screen.width + 40f || sy < -40f || sy > Screen.height + 40f) continue;
 
+            bool fillRed = entry.titan.IsCartAbnormal;
             // Hollow white 45-degree rotated square (diamond) with subtle dark hairline for bright sky contrast.
-            DrawDiamondAndChevron(sx, sy + 1f, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(0f, 0f, 0f, 0.45f), prevMatrix);
-            DrawDiamondAndChevron(sx, sy, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(1f, 1f, 1f, 0.96f), prevMatrix);
+            // Abnormal Cart Titans get a solid red interior fill inside the diamond.
+            DrawDiamondAndChevron(sx, sy + 1f, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(0f, 0f, 0f, 0.45f), false, prevMatrix);
+            DrawDiamondAndChevron(sx, sy, dSize, dHalf, cLen, cHalf, chevGap, t, sqrt2, new Color(1f, 1f, 1f, 0.96f), fillRed, prevMatrix);
         }
 
         GUI.matrix = prevMatrix;
@@ -454,11 +456,22 @@ public sealed class AOTSkillEffects : MonoBehaviour
     }
 
     static void DrawDiamondAndChevron(float sx, float sy, float dSize, float dHalf, float cLen, float cHalf,
-        float chevGap, float t, float sqrt2, Color color, Matrix4x4 baseMatrix)
+        float chevGap, float t, float sqrt2, Color color, bool fillRed, Matrix4x4 baseMatrix)
     {
+        // 1) Optional red interior fill for Abnormal Cart Titans (drawn behind white outline)
+        if (fillRed)
+        {
+            float innerSize = Mathf.Max(2f, dSize - t * 2f);
+            float innerHalf = innerSize * 0.5f;
+            GUI.matrix = baseMatrix;
+            GUIUtility.RotateAroundPivot(45f, new Vector2(sx, sy));
+            GUI.color = new Color(0.92f, 0.14f, 0.14f, 0.42f);
+            GUI.DrawTexture(new Rect(sx - innerHalf, sy - innerHalf, innerSize, innerSize), Texture2D.whiteTexture);
+        }
+
         GUI.color = color;
 
-        // 1) Hollow 45-degree rotated square (diamond)
+        // 2) Hollow 45-degree rotated square (diamond)
         GUI.matrix = baseMatrix;
         GUIUtility.RotateAroundPivot(45f, new Vector2(sx, sy));
         GUI.DrawTexture(new Rect(sx - dHalf, sy - dHalf, dSize, t), Texture2D.whiteTexture);
@@ -466,7 +479,7 @@ public sealed class AOTSkillEffects : MonoBehaviour
         GUI.DrawTexture(new Rect(sx - dHalf, sy - dHalf, t, dSize), Texture2D.whiteTexture);
         GUI.DrawTexture(new Rect(sx + dHalf - t, sy - dHalf, t, dSize), Texture2D.whiteTexture);
 
-        // 2) Downward chevron directly beneath the diamond (bottom + right edges of a 45-degree rotated square)
+        // 3) Downward chevron directly beneath the diamond (bottom + right edges of a 45-degree rotated square)
         float diamondBottomY = sy + dHalf * sqrt2;
         float chevCenterY = diamondBottomY + chevGap - cHalf * 0.45f;
         GUI.matrix = baseMatrix;

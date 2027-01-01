@@ -31,6 +31,18 @@ public class TitanPauseMenu : MonoBehaviour
     private float previousTimeScale = 1f;
     private TitanKeybinds.Action waitingAction;
     private Text waitingText;
+    private Text renderDistanceButtonText;
+    private Text particleButtonText;
+    private Text shadowButtonText;
+    private Text msaaButtonText;
+    private Text textureButtonText;
+    private Text renderScaleButtonText;
+    private GameObject generalTabPanel;
+    private GameObject graphicsTabPanel;
+    private GameObject controlsTabPanel;
+    private Image tabGeneralBg;
+    private Image tabGraphicsBg;
+    private Image tabControlsBg;
     private readonly Dictionary<TitanKeybinds.Action, Text> bindingTexts = new Dictionary<TitanKeybinds.Action, Text>();
     private const string SensitivityKey = "TitanMouseSensitivity";
 
@@ -171,32 +183,163 @@ public class TitanPauseMenu : MonoBehaviour
 
     void CreateSettings()
     {
-        settingsPanel = CreatePanel(menuCanvas.transform, "Settings Panel", new Color(0.04f, 0.05f, 0.08f, 0.97f));
-        CreateText(settingsPanel.transform, "AYARLAR", new Vector2(0, 450), new Vector2(600, 70), 42);
+        settingsPanel = CreatePanel(menuCanvas.transform, "Settings Panel", new Color(0.04f, 0.05f, 0.08f, 0.985f));
+        CreateText(settingsPanel.transform, "AYARLAR", new Vector2(0, 430), new Vector2(600, 70), 46);
 
-        masterVolumeSlider = CreateVolumeControl(settingsPanel.transform, "GENEL SES",
-            new Vector2(-570, 375), new Vector2(-570, 325), AOTAudioSettings.Master, ApplyMasterVolume, 340f, out masterVolumeText);
-        musicVolumeSlider = CreateVolumeControl(settingsPanel.transform, "MÜZİK SESİ",
-            new Vector2(-190, 375), new Vector2(-190, 325), AOTAudioSettings.Music, ApplyMusicVolume, 340f, out musicVolumeText);
-        effectsVolumeSlider = CreateVolumeControl(settingsPanel.transform, "EFEKT SESİ",
-            new Vector2(190, 375), new Vector2(190, 325), AOTAudioSettings.Effects, ApplyEffectsVolume, 340f, out effectsVolumeText);
-        CreateText(settingsPanel.transform, "Fare Hassasiyeti", new Vector2(570, 375), new Vector2(340, 35), 20);
-        sensitivitySlider = CreateSlider(settingsPanel.transform, new Vector2(570, 325), 0.2f, 10f, 340f);
-        sensitivityText = CreateText(settingsPanel.transform, "", new Vector2(570, 280), new Vector2(340, 30), 18);
+        // Top tab bar: GENEL | GÖRÜNTÜ | TUŞLAR
+        Text tGen = CreateButton(settingsPanel.transform, "GENEL", new Vector2(-380, 345), () => ShowSettingsTab(0));
+        Text tGfx = CreateButton(settingsPanel.transform, "GÖRÜNTÜ", new Vector2(0, 345), () => ShowSettingsTab(1));
+        Text tKey = CreateButton(settingsPanel.transform, "TUŞLAR", new Vector2(380, 345), () => ShowSettingsTab(2));
+        tabGeneralBg = tGen.transform.parent.GetComponent<Image>();
+        tabGraphicsBg = tGfx.transform.parent.GetComponent<Image>();
+        tabControlsBg = tKey.transform.parent.GetComponent<Image>();
 
-        CreateText(settingsPanel.transform, "TUŞ ATAMALARI", new Vector2(0, 220), new Vector2(500, 45), 28);
-        CreateText(settingsPanel.transform, "Butona tıkla, ardından yeni tuşa bas. İptal: ESC", new Vector2(0, 175), new Vector2(1000, 35), 18);
-        CreateRebindButton(TitanKeybinds.Action.Forward, "İleri", new Vector2(-210, 110));
-        CreateRebindButton(TitanKeybinds.Action.Backward, "Geri", new Vector2(210, 110));
-        CreateRebindButton(TitanKeybinds.Action.Left, "Sola", new Vector2(-210, 30));
-        CreateRebindButton(TitanKeybinds.Action.Right, "Sağa", new Vector2(210, 30));
-        CreateRebindButton(TitanKeybinds.Action.Jump, "Zıplama", new Vector2(-210, -50));
-        CreateRebindButton(TitanKeybinds.Action.LeftHook, "Sol kanca", new Vector2(210, -50));
-        CreateRebindButton(TitanKeybinds.Action.RightHook, "Sağ kanca", new Vector2(-210, -130));
-        CreateRebindButton(TitanKeybinds.Action.Attack, "Saldırı", new Vector2(210, -130));
-        CreateRebindButton(TitanKeybinds.Action.Reload, "Manuel yenileme", new Vector2(-210, -205));
-        waitingText = CreateText(settingsPanel.transform, "", new Vector2(0, -255), new Vector2(800, 35), 20);
-        CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -315), BackToMenu);
+        // Tab 0: GENEL (audio & sensitivity stacked cleanly centered)
+        generalTabPanel = CreateSubContainer(settingsPanel.transform, "General Tab");
+        masterVolumeSlider = CreateVolumeControl(generalTabPanel.transform, "GENEL SES",
+            new Vector2(0, 230), new Vector2(0, 185), AOTAudioSettings.Master, ApplyMasterVolume, 520f, out masterVolumeText);
+        musicVolumeSlider = CreateVolumeControl(generalTabPanel.transform, "MÜZİK SESİ",
+            new Vector2(0, 120), new Vector2(0, 75), AOTAudioSettings.Music, ApplyMusicVolume, 520f, out musicVolumeText);
+        effectsVolumeSlider = CreateVolumeControl(generalTabPanel.transform, "EFEKT SESİ",
+            new Vector2(0, 10), new Vector2(0, -35), AOTAudioSettings.Effects, ApplyEffectsVolume, 520f, out effectsVolumeText);
+        CreateText(generalTabPanel.transform, "FARE HASSASİYETİ", new Vector2(0, -100), new Vector2(520, 35), 22);
+        sensitivitySlider = CreateSlider(generalTabPanel.transform, new Vector2(0, -145), 0.2f, 10f, 520f);
+        sensitivityText = CreateText(generalTabPanel.transform, "", new Vector2(0, -188), new Vector2(340, 30), 20);
+
+        // Tab 1: GÖRÜNTÜ (Render Distance + Performance/Graphics options)
+        graphicsTabPanel = CreateSubContainer(settingsPanel.transform, "Graphics Tab");
+        CreateText(graphicsTabPanel.transform, "GÖRÜŞ MESAFESİ (1: 60m • 2: 110m • 3: 180m • 4: 280m • 5: 450m)", new Vector2(0, 260), new Vector2(960, 34), 19);
+        renderDistanceButtonText = CreateButton(graphicsTabPanel.transform, FormatRenderDistanceLabel(), new Vector2(0, 200), CycleRenderDistance);
+        particleButtonText = CreateButton(graphicsTabPanel.transform, FormatParticleLabel(), new Vector2(-215, 105), CycleParticleQuality);
+        shadowButtonText = CreateButton(graphicsTabPanel.transform, FormatShadowLabel(), new Vector2(215, 105), CycleShadowQuality);
+        msaaButtonText = CreateButton(graphicsTabPanel.transform, FormatMsaaLabel(), new Vector2(-215, 20), CycleMsaaLevel);
+        textureButtonText = CreateButton(graphicsTabPanel.transform, FormatTextureLabel(), new Vector2(215, 20), CycleTextureQuality);
+        renderScaleButtonText = CreateButton(graphicsTabPanel.transform, FormatRenderScaleLabel(), new Vector2(0, -65), CycleRenderScale);
+        CreateText(graphicsTabPanel.transform, "Çözünürlük ölçeği sadece 3B dünyayı etkiler; menüler ve yazılar net kalır.", new Vector2(0, -145), new Vector2(960, 32), 18);
+
+        // Tab 2: TUŞLAR (clean 2-column keybind grid)
+        controlsTabPanel = CreateSubContainer(settingsPanel.transform, "Controls Tab");
+        CreateText(controlsTabPanel.transform, "Butona tıkla, ardından yeni tuşa bas. İptal: ESC", new Vector2(0, 255), new Vector2(900, 36), 20);
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.Forward, "İleri", new Vector2(-215, 190));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.Backward, "Geri", new Vector2(215, 190));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.Left, "Sola", new Vector2(-215, 112));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.Right, "Sağa", new Vector2(215, 112));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.Jump, "Zıplama", new Vector2(-215, 34));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.LeftHook, "Sol kanca", new Vector2(215, 34));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.RightHook, "Sağ kanca", new Vector2(-215, -44));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.Attack, "Saldırı", new Vector2(215, -44));
+        CreateRebindButton(controlsTabPanel.transform, TitanKeybinds.Action.Reload, "Manuel yenileme", new Vector2(0, -122));
+        waitingText = CreateText(controlsTabPanel.transform, "", new Vector2(0, -190), new Vector2(800, 35), 20);
+
+        CreateButton(settingsPanel.transform, "Geri", new Vector2(0, -265), BackToMenu);
+        ShowSettingsTab(0);
+    }
+
+    GameObject CreateSubContainer(Transform parent, string objectName)
+    {
+        GameObject go = new GameObject(objectName);
+        go.transform.SetParent(parent, false);
+        RectTransform rect = go.AddComponent<RectTransform>();
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = Vector2.zero;
+        rect.offsetMax = Vector2.zero;
+        return go;
+    }
+
+    void ShowSettingsTab(int tabIndex)
+    {
+        waitingForKey = false;
+        if (waitingText != null) waitingText.text = "";
+        if (generalTabPanel != null) generalTabPanel.SetActive(tabIndex == 0);
+        if (graphicsTabPanel != null) graphicsTabPanel.SetActive(tabIndex == 1);
+        if (controlsTabPanel != null) controlsTabPanel.SetActive(tabIndex == 2);
+
+        Color activeCol = new Color(0.76f, 0.54f, 0.16f, 1f);
+        Color normalCol = new Color(0.12f, 0.3f, 0.48f, 1f);
+        if (tabGeneralBg != null) tabGeneralBg.color = tabIndex == 0 ? activeCol : normalCol;
+        if (tabGraphicsBg != null) tabGraphicsBg.color = tabIndex == 1 ? activeCol : normalCol;
+        if (tabControlsBg != null) tabControlsBg.color = tabIndex == 2 ? activeCol : normalCol;
+    }
+
+    void CreateRebindButton(Transform parent, TitanKeybinds.Action action, string label, Vector2 position)
+    {
+        Text text = CreateButton(parent, label + ": " + TitanKeybinds.Get(action), position, () => BeginRebind(action));
+        bindingTexts[action] = text;
+    }
+
+    static string FormatRenderDistanceLabel()
+    {
+        return $"Görüş Mesafesi: {AOTGameRuntime.RenderDistanceLevel} ({Mathf.RoundToInt(AOTGameRuntime.CurrentRenderDistanceMeters)}m)";
+    }
+
+    static string FormatParticleLabel()
+    {
+        return $"Parçacık / Buhar: {AOTGameRuntime.ParticleQualityLabels[AOTGameRuntime.ParticleQualityLevel]}";
+    }
+
+    static string FormatShadowLabel()
+    {
+        return $"Gölge Kalitesi: {AOTGameRuntime.ShadowQualityLabels[AOTGameRuntime.ShadowQualityLevel]}";
+    }
+
+    static string FormatMsaaLabel()
+    {
+        return $"MSAA: {AOTGameRuntime.MsaaLevelLabels[AOTGameRuntime.MsaaLevel]}";
+    }
+
+    static string FormatTextureLabel()
+    {
+        return $"Doku Kalitesi: {AOTGameRuntime.TextureQualityLabels[AOTGameRuntime.TextureQualityLevel]}";
+    }
+
+    static string FormatRenderScaleLabel()
+    {
+        return $"Çözünürlük Ölçeği: %{Mathf.RoundToInt(AOTGameRuntime.CurrentRenderScale * 100f)}";
+    }
+
+    void CycleRenderDistance()
+    {
+        int next = AOTGameRuntime.RenderDistanceLevel + 1;
+        if (next > AOTGameRuntime.RenderDistancePresets.Length) next = 1;
+        AOTGameRuntime.RenderDistanceLevel = next;
+        if (renderDistanceButtonText != null)
+            renderDistanceButtonText.text = FormatRenderDistanceLabel();
+    }
+
+    void CycleParticleQuality()
+    {
+        AOTGameRuntime.ParticleQualityLevel = (AOTGameRuntime.ParticleQualityLevel + 1) % AOTGameRuntime.ParticleQualityLabels.Length;
+        if (particleButtonText != null)
+            particleButtonText.text = FormatParticleLabel();
+    }
+
+    void CycleShadowQuality()
+    {
+        AOTGameRuntime.ShadowQualityLevel = (AOTGameRuntime.ShadowQualityLevel + 1) % AOTGameRuntime.ShadowQualityLabels.Length;
+        if (shadowButtonText != null)
+            shadowButtonText.text = FormatShadowLabel();
+    }
+
+    void CycleMsaaLevel()
+    {
+        AOTGameRuntime.MsaaLevel = (AOTGameRuntime.MsaaLevel + 1) % AOTGameRuntime.MsaaSamplePresets.Length;
+        if (msaaButtonText != null)
+            msaaButtonText.text = FormatMsaaLabel();
+    }
+
+    void CycleTextureQuality()
+    {
+        AOTGameRuntime.TextureQualityLevel = (AOTGameRuntime.TextureQualityLevel + 1) % AOTGameRuntime.TextureQualityLabels.Length;
+        if (textureButtonText != null)
+            textureButtonText.text = FormatTextureLabel();
+    }
+
+    void CycleRenderScale()
+    {
+        AOTGameRuntime.RenderScaleLevel = (AOTGameRuntime.RenderScaleLevel + 1) % AOTGameRuntime.RenderScalePresets.Length;
+        if (renderScaleButtonText != null)
+            renderScaleButtonText.text = FormatRenderScaleLabel();
     }
 
     GameObject CreatePanel(Transform parent, string objectName, Color color)

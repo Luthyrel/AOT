@@ -75,6 +75,110 @@ public sealed class AOTGameRuntime : MonoBehaviour
     TitanKeybinds.Action waitingAction;
     int qualityIndex;
     const string PerformanceModePrefKey = "AOT_PerformanceMode";
+    const string RenderDistanceLevelPrefKey = "AOT_RenderDistanceLevel";
+    const string ParticleQualityPrefKey = "AOT_ParticleQuality";
+    const string ShadowQualityPrefKey = "AOT_ShadowQuality";
+    const string MsaaLevelPrefKey = "AOT_MsaaLevel";
+    const string TextureQualityPrefKey = "AOT_TextureQuality";
+    const string RenderScaleLevelPrefKey = "AOT_RenderScaleLevel";
+
+    public static readonly float[] RenderDistancePresets = { 60f, 110f, 180f, 280f, 450f };
+    public static readonly float[] RenderScalePresets = { 0.65f, 0.75f, 0.85f, 1.0f };
+    public static readonly int[] MsaaSamplePresets = { 1, 2, 4 };
+    public static readonly string[] ParticleQualityLabels = { "Düşük", "Normal" };
+    public static readonly string[] ShadowQualityLabels = { "Kapalı", "Düşük", "Orta", "Yüksek" };
+    public static readonly string[] MsaaLevelLabels = { "Kapalı", "2×", "4×" };
+    public static readonly string[] TextureQualityLabels = { "Düşük", "Orta", "Tam" };
+
+    const int DefaultRenderDistanceLevel = 5;
+    const int DefaultParticleQuality = 1;
+    const int DefaultShadowQuality = 3;
+    const int DefaultMsaaLevel = 1;
+    const int DefaultTextureQuality = 2;
+    const int DefaultRenderScaleLevel = 2; // 85% sweet spot
+
+    static int renderDistanceLevel = DefaultRenderDistanceLevel;
+    static int particleQualityLevel = DefaultParticleQuality;
+    static int shadowQualityLevel = DefaultShadowQuality;
+    static int msaaLevel = DefaultMsaaLevel;
+    static int textureQualityLevel = DefaultTextureQuality;
+    static int renderScaleLevel = DefaultRenderScaleLevel;
+
+    public static int RenderDistanceLevel
+    {
+        get => Mathf.Clamp(renderDistanceLevel, 1, RenderDistancePresets.Length);
+        set
+        {
+            renderDistanceLevel = Mathf.Clamp(value, 1, RenderDistancePresets.Length);
+            PlayerPrefs.SetInt(RenderDistanceLevelPrefKey, renderDistanceLevel);
+            PlayerPrefs.Save();
+            if (instance != null) instance.ApplyRenderDistance();
+        }
+    }
+    public static float CurrentRenderDistanceMeters => RenderDistancePresets[RenderDistanceLevel - 1];
+
+    public static int ParticleQualityLevel
+    {
+        get => Mathf.Clamp(particleQualityLevel, 0, ParticleQualityLabels.Length - 1);
+        set
+        {
+            particleQualityLevel = Mathf.Clamp(value, 0, ParticleQualityLabels.Length - 1);
+            PlayerPrefs.SetInt(ParticleQualityPrefKey, particleQualityLevel);
+            PlayerPrefs.Save();
+            if (instance != null) instance.ApplyGraphicsSettings();
+        }
+    }
+    public static bool IsLowParticles => ParticleQualityLevel == 0;
+
+    public static int ShadowQualityLevel
+    {
+        get => Mathf.Clamp(shadowQualityLevel, 0, ShadowQualityLabels.Length - 1);
+        set
+        {
+            shadowQualityLevel = Mathf.Clamp(value, 0, ShadowQualityLabels.Length - 1);
+            PlayerPrefs.SetInt(ShadowQualityPrefKey, shadowQualityLevel);
+            PlayerPrefs.Save();
+            if (instance != null) instance.ApplyGraphicsSettings();
+        }
+    }
+
+    public static int MsaaLevel
+    {
+        get => Mathf.Clamp(msaaLevel, 0, MsaaSamplePresets.Length - 1);
+        set
+        {
+            msaaLevel = Mathf.Clamp(value, 0, MsaaSamplePresets.Length - 1);
+            PlayerPrefs.SetInt(MsaaLevelPrefKey, msaaLevel);
+            PlayerPrefs.Save();
+            if (instance != null) instance.ApplyGraphicsSettings();
+        }
+    }
+
+    public static int TextureQualityLevel
+    {
+        get => Mathf.Clamp(textureQualityLevel, 0, TextureQualityLabels.Length - 1);
+        set
+        {
+            textureQualityLevel = Mathf.Clamp(value, 0, TextureQualityLabels.Length - 1);
+            PlayerPrefs.SetInt(TextureQualityPrefKey, textureQualityLevel);
+            PlayerPrefs.Save();
+            if (instance != null) instance.ApplyGraphicsSettings();
+        }
+    }
+
+    public static int RenderScaleLevel
+    {
+        get => Mathf.Clamp(renderScaleLevel, 0, RenderScalePresets.Length - 1);
+        set
+        {
+            renderScaleLevel = Mathf.Clamp(value, 0, RenderScalePresets.Length - 1);
+            PlayerPrefs.SetInt(RenderScaleLevelPrefKey, renderScaleLevel);
+            PlayerPrefs.Save();
+            if (instance != null) instance.ApplyGraphicsSettings();
+        }
+    }
+    public static float CurrentRenderScale => RenderScalePresets[RenderScaleLevel];
+
     bool performanceMode;
     bool performanceModeApplied;
     bool hasPerformanceBaseline;
@@ -153,8 +257,15 @@ public sealed class AOTGameRuntime : MonoBehaviour
         if (QualitySettings.names.Length > 0) QualitySettings.SetQualityLevel(qualityIndex, true);
         CapturePerformanceBaseline(true);
         performanceMode = PlayerPrefs.GetInt(PerformanceModePrefKey, 0) != 0;
+        renderDistanceLevel = Mathf.Clamp(PlayerPrefs.GetInt(RenderDistanceLevelPrefKey, DefaultRenderDistanceLevel), 1, RenderDistancePresets.Length);
+        particleQualityLevel = Mathf.Clamp(PlayerPrefs.GetInt(ParticleQualityPrefKey, DefaultParticleQuality), 0, ParticleQualityLabels.Length - 1);
+        shadowQualityLevel = Mathf.Clamp(PlayerPrefs.GetInt(ShadowQualityPrefKey, DefaultShadowQuality), 0, ShadowQualityLabels.Length - 1);
+        msaaLevel = Mathf.Clamp(PlayerPrefs.GetInt(MsaaLevelPrefKey, DefaultMsaaLevel), 0, MsaaSamplePresets.Length - 1);
+        textureQualityLevel = Mathf.Clamp(PlayerPrefs.GetInt(TextureQualityPrefKey, DefaultTextureQuality), 0, TextureQualityLabels.Length - 1);
+        renderScaleLevel = Mathf.Clamp(PlayerPrefs.GetInt(RenderScaleLevelPrefKey, DefaultRenderScaleLevel), 0, RenderScalePresets.Length - 1);
         if (performanceMode)
             ApplyPerformanceMode(true);
+        ApplyGraphicsSettings();
         AOTAudioSettings.Apply();
         fullscreen = PlayerPrefs.GetInt("AOT_Fullscreen", Screen.fullScreen ? 1 : 0) != 0;
         Screen.fullScreen = fullscreen;
@@ -168,6 +279,16 @@ public sealed class AOTGameRuntime : MonoBehaviour
     }
 
     void Start() => OnSceneLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);
+
+    float nextRenderDistSyncTime;
+    void LateUpdate()
+    {
+        if (Time.unscaledTime >= nextRenderDistSyncTime)
+        {
+            nextRenderDistSyncTime = Time.unscaledTime + 0.5f;
+            ApplyRenderDistance();
+        }
+    }
 
     void OnApplicationQuit()
     {
@@ -197,6 +318,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
             ApplyCameraPerformanceSettings(Camera.main, true);
             Resources.UnloadUnusedAssets();
         }
+        ApplyRenderDistance();
         resultShown = false;
         if (AOTProgression.MissionActive)
             missionPresenceStartUnix = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds() -
@@ -385,52 +507,130 @@ public sealed class AOTGameRuntime : MonoBehaviour
         int targetCount = AOTProgression.MissionTitanTarget;
         var usedSpawns = new List<Vector3>(targetCount);
         int active = 0;
-        for (int i = 0; i < placed.Length; i++)
+        // Collect all 7 normal AoTWA Titan variant prefabs (excluding Cart Titan, which spawns separately as Abnormal).
+        GameObject[] loadedVariants = Resources.LoadAll<GameObject>("TitanVariants");
+        List<GameObject> normalPrefabs = new List<GameObject>();
+        GameObject cartPrefab = null;
+        if (loadedVariants != null)
         {
-            TitanHealth titan = placed[i];
-            if (titan == null) continue;
-            if (active >= targetCount) { titan.gameObject.SetActive(false); continue; }
-
-            Vector3 position = GetTitanSpawnPoint(active, targetCount, usedSpawns);
-            usedSpawns.Add(position);
-            CharacterController cc = titan.GetComponent<CharacterController>();
-            bool ccWasEnabled = cc != null && cc.enabled;
-            if (ccWasEnabled) cc.enabled = false;
-            titan.transform.SetPositionAndRotation(
-                position,
-                Quaternion.LookRotation(new Vector3(-position.x, 0f, -position.z).normalized) * Quaternion.Euler(0f, Random.Range(-35f, 35f), 0f));
-            if (ccWasEnabled) cc.enabled = true;
-
-            active++;
-            titan.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
-            if (AOTMultiplayer.IsConnected)
+            for (int v = 0; v < loadedVariants.Length; v++)
             {
-                Unity.Netcode.NetworkObject networkObject = titan.GetComponent<Unity.Netcode.NetworkObject>();
-                if (networkObject != null && !networkObject.IsSpawned) networkObject.Spawn();
+                GameObject candidate = loadedVariants[v];
+                if (candidate == null) continue;
+                if (candidate.name == "AoTWA_Cart")
+                    cartPrefab = candidate;
+                else if (candidate.GetComponent<TitanHealth>() != null && candidate.GetComponent<TitanAI>() != null)
+                {
+                    Animator candAnim = candidate.GetComponentInChildren<Animator>(true);
+                    bool animValid = candAnim != null && candAnim.isHuman && candAnim.avatar != null && candAnim.avatar.isValid;
+                    if (animValid)
+                        normalPrefabs.Add(candidate);
+                    else
+                        Debug.LogWarning("[AOT Titan Spawn] Humanoid avatar geçersiz olduğu için atlandı: " + candidate.name);
+                }
             }
-            TitanAI ai = titan.GetComponent<TitanAI>();
-            if (ai != null)
+        }
+        GameObject fallbackPrefab = Resources.Load<GameObject>("AOTBasicTitan");
+
+        // Disable pre-placed legacy Titan1 scene instances when AoTWA variants are ready so only the new models appear.
+        bool useAoTwaVariants = normalPrefabs.Count > 0;
+        if (useAoTwaVariants)
+        {
+            for (int i = 0; i < placed.Length; i++)
             {
-                ai.moveSpeed = AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission);
-                ai.turnSpeed = Mathf.Min(ai.turnSpeed, 30f);
+                if (placed[i] != null)
+                    placed[i].gameObject.SetActive(false);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < placed.Length; i++)
+            {
+                TitanHealth titan = placed[i];
+                if (titan == null) continue;
+                if (active >= targetCount) { titan.gameObject.SetActive(false); continue; }
+
+                Vector3 position = GetTitanSpawnPoint(active, targetCount, usedSpawns);
+                usedSpawns.Add(position);
+                CharacterController cc = titan.GetComponent<CharacterController>();
+                bool ccWasEnabled = cc != null && cc.enabled;
+                if (ccWasEnabled) cc.enabled = false;
+                titan.transform.SetPositionAndRotation(
+                    position,
+                    Quaternion.LookRotation(new Vector3(-position.x, 0f, -position.z).normalized) * Quaternion.Euler(0f, Random.Range(-35f, 35f), 0f));
+                if (ccWasEnabled) cc.enabled = true;
+
+                active++;
+                titan.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
+                if (AOTMultiplayer.IsConnected)
+                {
+                    Unity.Netcode.NetworkObject networkObject = titan.GetComponent<Unity.Netcode.NetworkObject>();
+                    if (networkObject != null && !networkObject.IsSpawned) networkObject.Spawn();
+                }
+                TitanAI ai = titan.GetComponent<TitanAI>();
+                if (ai != null)
+                {
+                    ai.moveSpeed = AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission);
+                    ai.turnSpeed = Mathf.Min(ai.turnSpeed, 30f);
+                }
             }
         }
 
         if (active >= targetCount) { AOTOptionalObjectives.SyncTotalTitansOnMap(active); return; }
-        GameObject prefab = Resources.Load<GameObject>("AOTBasicTitan");
-        if (prefab == null) { AOTOptionalObjectives.SyncTotalTitansOnMap(active); return; }
+        if (!useAoTwaVariants && fallbackPrefab == null) { AOTOptionalObjectives.SyncTotalTitansOnMap(active); return; }
+
+        // Spawn mission-scaled Abnormal Cart Titans (replaces normal titans without increasing total count).
+        int cartQuota = 0;
+        if (cartPrefab != null && cartPrefab.GetComponent<TitanHealth>() != null && cartPrefab.GetComponent<TitanAI>() != null)
+        {
+            switch (AOTProgression.SelectedMission)
+            {
+                case AOTMissionRank.Easy:
+                    cartQuota = 0;
+                    break;
+                case AOTMissionRank.Normal:
+                    cartQuota = Random.Range(1, 4); // 1-3
+                    break;
+                case AOTMissionRank.Hard:
+                    cartQuota = Random.Range(2, 4); // 2-3
+                    break;
+                case AOTMissionRank.Severe:
+                    cartQuota = Random.Range(2, 5); // 2-4
+                    break;
+                case AOTMissionRank.Aberrant:
+                    cartQuota = Random.Range(3, 6); // 3-5
+                    break;
+            }
+            cartQuota = Mathf.Min(cartQuota, Mathf.Max(0, targetCount - active));
+        }
+
         for (int i = active; i < targetCount; i++)
         {
+            bool spawnCart = i < active + cartQuota;
+            GameObject prefabToSpawn = spawnCart
+                ? cartPrefab
+                : (useAoTwaVariants ? normalPrefabs[Random.Range(0, normalPrefabs.Count)] : fallbackPrefab);
+            if (prefabToSpawn == null) continue;
+
             Vector3 position = GetTitanSpawnPoint(i, targetCount, usedSpawns);
             usedSpawns.Add(position);
             Quaternion rotation = Quaternion.LookRotation(new Vector3(-position.x, 0f, -position.z).normalized)
                 * Quaternion.Euler(0f, Random.Range(-35f, 35f), 0f);
-            GameObject spawned = Instantiate(prefab, position, rotation);
-            spawned.name = "Mission Titan " + (i + 1);
+            GameObject spawned = Instantiate(prefabToSpawn, position, rotation);
+            spawned.name = spawnCart ? ("Abnormal Cart Titan " + (i - active + 1)) : ("Mission Titan " + (i + 1));
+
             TitanHealth health = spawned.GetComponent<TitanHealth>();
             if (health != null) health.ConfigureForMission(AOTProgression.GetTitanHealth(AOTProgression.SelectedMission));
+
             TitanAI ai = spawned.GetComponent<TitanAI>();
-            if (ai != null) ai.moveSpeed = AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission);
+            if (ai != null)
+            {
+                ai.moveSpeed = spawnCart
+                    ? AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission) * 1.2f
+                    : AOTProgression.GetTitanMoveSpeed(AOTProgression.SelectedMission);
+                ai.turnSpeed = Mathf.Min(ai.turnSpeed, spawnCart ? 42f : 30f);
+                if (spawnCart) ai.isCartTitan = true;
+            }
             if (AOTMultiplayer.IsConnected)
             {
                 Unity.Netcode.NetworkObject networkObject = spawned.GetComponent<Unity.Netcode.NetworkObject>();
@@ -567,7 +767,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
 
             if (IsTitanSpawnGroundCollider(hit))
             {
-                grounded = hit.point + Vector3.up * 0.15f;
+                grounded = hit.point + Vector3.up * 0.35f;
                 return IsInsideDistrictWall(grounded) && !IsInsideEastCanalZone(grounded) && IsSpawnClearOfObstacles(grounded);
             }
 
@@ -579,7 +779,7 @@ public sealed class AOTGameRuntime : MonoBehaviour
         }
 
         if (!hasFallback) return false;
-        grounded = fallback.point + Vector3.up * 0.15f;
+        grounded = fallback.point + Vector3.up * 0.35f;
         return IsInsideDistrictWall(grounded) && !IsInsideEastCanalZone(grounded) && IsSpawnClearOfObstacles(grounded);
     }
 
@@ -2358,75 +2558,181 @@ public sealed class AOTGameRuntime : MonoBehaviour
         skillTreeFeedbackUntil = Time.unscaledTime + 2.6f;
     }
 
+    enum SettingsTab { General, Graphics, Controls }
+    SettingsTab settingsTab = SettingsTab.General;
+
     void DrawSettings(float scale)
     {
         float x = Screen.width * 0.17f;
-        float y = Screen.height * 0.24f;
-        GUI.Label(new Rect(x, y - 42f * scale, 850f * scale, 36f * scale), "SETTINGS", headingStyle);
-        DrawSlider("MASTER", "AOT_MasterVolume", x, y, scale);
-        DrawSlider("MUSIC", "AOT_MusicVolume", x, y + 55f * scale, scale);
-        DrawSlider("EFFECTS", "AOT_EffectsVolume", x, y + 110f * scale, scale);
-        float sensitivity = PlayerPrefs.GetFloat("TitanMouseSensitivity", 2f);
-        GUI.Label(new Rect(x, y + 170f * scale, 180f * scale, 30f * scale), "LOOK SENSITIVITY", bodyStyle);
-        float changedSensitivity = GUI.HorizontalSlider(new Rect(x + 190f * scale, y + 180f * scale, 300f * scale, 22f * scale), sensitivity, 0.2f, 10f);
-        if (!Mathf.Approximately(changedSensitivity, sensitivity))
-        {
-            PlayerPrefs.SetFloat("TitanMouseSensitivity", changedSensitivity);
-            PlayerPrefs.Save();
-            if (player != null) player.mouseSensitivity = changedSensitivity;
-        }
-        GUI.Label(new Rect(x + 510f * scale, y + 170f * scale, 90f * scale, 30f * scale), changedSensitivity.ToString("0.0"), bodyStyle);
+        float topY = Screen.height * 0.31f;
+        float panelW = Screen.width * 0.66f;
+        float tabW = 190f * scale;
+        float tabH = 40f * scale;
+        float tabGap = 12f * scale;
 
-        GUI.Label(new Rect(x, y + 218f * scale, 520f * scale, 34f * scale), "CONTROLS  /  CLICK TO REBIND", headingStyle);
-        for (int i = 0; i < RebindActions.Length; i++)
+        GUI.Label(new Rect(x, topY - 40f * scale, 400f * scale, 34f * scale), "SETTINGS", headingStyle);
+
+        // Top tab bar: GENERAL | GRAPHICS | CONTROLS
+        if (MenuButton("GENERAL", new Rect(x, topY, tabW, tabH), settingsTab == SettingsTab.General, scale))
         {
-            int column = i % 2;
-            int row = i / 2;
-            Rect rect = new Rect(x + column * 310f * scale, y + (255f + row * 42f) * scale, 285f * scale, 34f * scale);
-            string label = waitingForKey && waitingAction == RebindActions[i]
-                ? RebindLabels[i] + "  /  PRESS KEY" : RebindLabels[i] + "  /  " + TitanKeybinds.Get(RebindActions[i]);
-            if (MenuButton(label, rect, false, scale)) { waitingForKey = true; waitingAction = RebindActions[i]; rebindArmedFrame = Time.frameCount; }
+            settingsTab = SettingsTab.General;
+            waitingForKey = false;
         }
-        if (MenuButton("DISPLAY  /  " + (fullscreen ? "FULLSCREEN" : "WINDOWED"),
-            new Rect(x + 650f * scale, y + 255f * scale, 240f * scale, 42f * scale), false, scale))
+        if (MenuButton("GRAPHICS", new Rect(x + tabW + tabGap, topY, tabW, tabH), settingsTab == SettingsTab.Graphics, scale))
         {
-            fullscreen = !fullscreen;
-            Screen.fullScreen = fullscreen;
-            PlayerPrefs.SetInt("AOT_Fullscreen", fullscreen ? 1 : 0);
-            PlayerPrefs.Save();
+            settingsTab = SettingsTab.Graphics;
+            waitingForKey = false;
         }
-        if (MenuButton("RESOLUTION  /  " + Screen.width + " × " + Screen.height,
-            new Rect(x + 650f * scale, y + 307f * scale, 240f * scale, 42f * scale), false, scale))
+        if (MenuButton("CONTROLS", new Rect(x + (tabW + tabGap) * 2f, topY, tabW, tabH), settingsTab == SettingsTab.Controls, scale))
         {
-            Resolution[] resolutions = Screen.resolutions;
-            if (resolutions.Length > 0)
+            settingsTab = SettingsTab.Controls;
+        }
+
+        float cardY = topY + 56f * scale;
+        float cardH = 380f * scale;
+        DrawCard(new Rect(x, cardY, panelW, cardH));
+
+        float innerX = x + 36f * scale;
+        float innerY = cardY + 34f * scale;
+
+        if (settingsTab == SettingsTab.General)
+        {
+            DrawSlider("MASTER VOLUME", "AOT_MasterVolume", innerX, innerY, scale);
+            DrawSlider("MUSIC VOLUME", "AOT_MusicVolume", innerX, innerY + 62f * scale, scale);
+            DrawSlider("EFFECTS VOLUME", "AOT_EffectsVolume", innerX, innerY + 124f * scale, scale);
+
+            float sensitivity = PlayerPrefs.GetFloat("TitanMouseSensitivity", 2f);
+            GUI.Label(new Rect(innerX, innerY + 196f * scale, 180f * scale, 30f * scale), "LOOK SENSITIVITY", bodyStyle);
+            float changedSensitivity = GUI.HorizontalSlider(
+                new Rect(innerX + 190f * scale, innerY + 206f * scale, 300f * scale, 22f * scale),
+                sensitivity, 0.2f, 10f);
+            if (!Mathf.Approximately(changedSensitivity, sensitivity))
             {
-                resolutionIndex = (resolutionIndex + 1) % resolutions.Length;
-                Resolution next = resolutions[resolutionIndex];
-                Screen.SetResolution(next.width, next.height, Screen.fullScreen);
-                PlayerPrefs.SetInt("AOT_ResolutionWidth", next.width);
-                PlayerPrefs.SetInt("AOT_ResolutionHeight", next.height);
+                PlayerPrefs.SetFloat("TitanMouseSensitivity", changedSensitivity);
+                PlayerPrefs.Save();
+                if (player != null) player.mouseSensitivity = changedSensitivity;
+            }
+            GUI.Label(new Rect(innerX + 510f * scale, innerY + 196f * scale, 90f * scale, 30f * scale), changedSensitivity.ToString("0.0"), bodyStyle);
+
+            if (AOTSkillSystem.HasAutoNapeLock)
+            {
+                bool autoNapeEnabled = AOTSkillSystem.IsAutoNapeLockEnabled;
+                if (MenuButton("AUTO NAPE LOCK  /  " + (autoNapeEnabled ? "ON" : "OFF"),
+                    new Rect(innerX, innerY + 260f * scale, 320f * scale, 42f * scale), autoNapeEnabled, scale))
+                {
+                    AOTSkillSystem.IsAutoNapeLockEnabled = !autoNapeEnabled;
+                }
+            }
+        }
+        else if (settingsTab == SettingsTab.Graphics)
+        {
+            GUI.Label(new Rect(innerX, innerY, 200f * scale, 30f * scale), "RENDER DISTANCE", bodyStyle);
+            int changedLevel = Mathf.RoundToInt(GUI.HorizontalSlider(
+                new Rect(innerX + 190f * scale, innerY + 10f * scale, 300f * scale, 22f * scale),
+                RenderDistanceLevel, 1f, RenderDistancePresets.Length));
+            if (changedLevel != RenderDistanceLevel)
+                RenderDistanceLevel = changedLevel;
+            GUI.Label(new Rect(innerX + 510f * scale, innerY, 150f * scale, 30f * scale),
+                RenderDistanceLevel + "  (" + Mathf.RoundToInt(CurrentRenderDistanceMeters) + "m)", bodyStyle);
+
+            float btnW = 315f * scale;
+            float btnH = 40f * scale;
+            float colGap = 335f * scale;
+            float rowGap = 50f * scale;
+            float row0Y = innerY + 52f * scale;
+
+            if (MenuButton("DISPLAY  /  " + (fullscreen ? "FULLSCREEN" : "WINDOWED"),
+                new Rect(innerX, row0Y, btnW, btnH), false, scale))
+            {
+                fullscreen = !fullscreen;
+                Screen.fullScreen = fullscreen;
+                PlayerPrefs.SetInt("AOT_Fullscreen", fullscreen ? 1 : 0);
                 PlayerPrefs.Save();
             }
-        }
-        if (MenuButton("PERFORMANCE MODE  /  " + (performanceMode ? "ON" : "OFF"),
-            new Rect(x + 650f * scale, y + 359f * scale, 240f * scale, 42f * scale), performanceMode, scale))
-        {
-            performanceMode = !performanceMode;
-            PlayerPrefs.SetInt(PerformanceModePrefKey, performanceMode ? 1 : 0);
-            PlayerPrefs.Save();
-            ApplyPerformanceMode(performanceMode);
-        }
-        if (AOTSkillSystem.HasAutoNapeLock)
-        {
-            bool autoNapeEnabled = AOTSkillSystem.IsAutoNapeLockEnabled;
-            if (MenuButton("AUTO NAPE LOCK  /  " + (autoNapeEnabled ? "ON" : "OFF"),
-                new Rect(x + 650f * scale, y + 411f * scale, 240f * scale, 42f * scale), autoNapeEnabled, scale))
+            if (MenuButton("RESOLUTION  /  " + Screen.width + " × " + Screen.height,
+                new Rect(innerX + colGap, row0Y, btnW, btnH), false, scale))
             {
-                AOTSkillSystem.IsAutoNapeLockEnabled = !autoNapeEnabled;
+                Resolution[] resolutions = Screen.resolutions;
+                if (resolutions.Length > 0)
+                {
+                    resolutionIndex = (resolutionIndex + 1) % resolutions.Length;
+                    Resolution next = resolutions[resolutionIndex];
+                    Screen.SetResolution(next.width, next.height, Screen.fullScreen);
+                    PlayerPrefs.SetInt("AOT_ResolutionWidth", next.width);
+                    PlayerPrefs.SetInt("AOT_ResolutionHeight", next.height);
+                    PlayerPrefs.Save();
+                }
+            }
+
+            if (MenuButton("PARÇACIK / BUHAR  /  " + ParticleQualityLabels[ParticleQualityLevel],
+                new Rect(innerX, row0Y + rowGap, btnW, btnH), IsLowParticles, scale))
+            {
+                ParticleQualityLevel = (ParticleQualityLevel + 1) % ParticleQualityLabels.Length;
+            }
+            if (MenuButton("GÖLGE KALİTESİ  /  " + ShadowQualityLabels[ShadowQualityLevel],
+                new Rect(innerX + colGap, row0Y + rowGap, btnW, btnH), ShadowQualityLevel == 0, scale))
+            {
+                ShadowQualityLevel = (ShadowQualityLevel + 1) % ShadowQualityLabels.Length;
+            }
+
+            if (MenuButton("MSAA  /  " + MsaaLevelLabels[MsaaLevel],
+                new Rect(innerX, row0Y + rowGap * 2f, btnW, btnH), MsaaLevel == 0, scale))
+            {
+                MsaaLevel = (MsaaLevel + 1) % MsaaSamplePresets.Length;
+            }
+            if (MenuButton("DOKU KALİTESİ  /  " + TextureQualityLabels[TextureQualityLevel],
+                new Rect(innerX + colGap, row0Y + rowGap * 2f, btnW, btnH), TextureQualityLevel < 2, scale))
+            {
+                TextureQualityLevel = (TextureQualityLevel + 1) % TextureQualityLabels.Length;
+            }
+
+            if (MenuButton("ÇÖZÜNÜRLÜK ÖLÇEĞİ  /  %" + Mathf.RoundToInt(CurrentRenderScale * 100f),
+                new Rect(innerX, row0Y + rowGap * 3f, btnW, btnH), RenderScaleLevel < 3, scale))
+            {
+                RenderScaleLevel = (RenderScaleLevel + 1) % RenderScalePresets.Length;
+            }
+            if (MenuButton("PERFORMANCE MODE  /  " + (performanceMode ? "ON" : "OFF"),
+                new Rect(innerX + colGap, row0Y + rowGap * 3f, btnW, btnH), performanceMode, scale))
+            {
+                performanceMode = !performanceMode;
+                PlayerPrefs.SetInt(PerformanceModePrefKey, performanceMode ? 1 : 0);
+                PlayerPrefs.Save();
+                ApplyPerformanceMode(performanceMode);
+                ApplyGraphicsSettings();
             }
         }
-        if (MenuButton("BACK", new Rect(x, Screen.height * 0.82f, 170f * scale, 44f * scale), false, scale)) page = Page.Main;
+        else if (settingsTab == SettingsTab.Controls)
+        {
+            string hint = waitingForKey ? "PRESS ANY KEY...  (ESC TO CANCEL)" : "CLICK A BINDING TO CHANGE KEY";
+            GUI.Label(new Rect(innerX, innerY - 6f * scale, 600f * scale, 30f * scale), hint, bodyStyle);
+
+            float colGap = 340f * scale;
+            float rowGap = 50f * scale;
+            float bindW = 310f * scale;
+            float bindH = 40f * scale;
+            for (int i = 0; i < RebindActions.Length; i++)
+            {
+                int column = i % 2;
+                int row = i / 2;
+                Rect rect = new Rect(innerX + column * colGap, innerY + 34f * scale + row * rowGap, bindW, bindH);
+                bool activeBind = waitingForKey && waitingAction == RebindActions[i];
+                string label = activeBind
+                    ? RebindLabels[i] + "  /  PRESS KEY"
+                    : RebindLabels[i] + "  /  " + TitanKeybinds.Get(RebindActions[i]);
+                if (MenuButton(label, rect, activeBind, scale))
+                {
+                    waitingForKey = true;
+                    waitingAction = RebindActions[i];
+                    rebindArmedFrame = Time.frameCount;
+                }
+            }
+        }
+
+        if (MenuButton("BACK", new Rect(x, cardY + cardH + 22f * scale, 180f * scale, 44f * scale), false, scale))
+        {
+            waitingForKey = false;
+            page = Page.Main;
+        }
     }
 
     void CapturePerformanceBaseline(bool force)
@@ -2531,6 +2837,127 @@ public sealed class AOTGameRuntime : MonoBehaviour
         }
     }
 
+    void ApplyGraphicsSettings()
+    {
+        UniversalRenderPipelineAsset urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+        float dist = CurrentRenderDistanceMeters;
+        float baseShadowDist = Mathf.Clamp(dist * 0.45f, 15f, 150f);
+
+        // Particles / Steam
+        bool lowParticles = IsLowParticles || performanceMode;
+        QualitySettings.softParticles = !lowParticles;
+        QualitySettings.particleRaycastBudget = lowParticles ? 16 : 64;
+
+        // Texture quality (globalTextureMipmapLimit: 0=Full, 1=Half, 2=Quarter)
+        int mipLimit = TextureQualityLevel == 0 ? 2 : (TextureQualityLevel == 1 ? 1 : 0);
+        if (performanceMode && mipLimit < 1) mipLimit = 1;
+        QualitySettings.globalTextureMipmapLimit = mipLimit;
+
+        // Shadow quality (0=Off, 1=Low, 2=Medium, 3=High)
+        int sLevel = performanceMode ? Mathf.Min(ShadowQualityLevel, 1) : ShadowQualityLevel;
+        float shadowDist = 0f;
+        if (sLevel == 0)
+        {
+            QualitySettings.shadows = UnityEngine.ShadowQuality.Disable;
+            shadowDist = 0f;
+        }
+        else if (sLevel == 1)
+        {
+            QualitySettings.shadows = UnityEngine.ShadowQuality.HardOnly;
+            QualitySettings.shadowResolution = UnityEngine.ShadowResolution.Low;
+            QualitySettings.shadowCascades = 1;
+            shadowDist = Mathf.Min(baseShadowDist, 35f);
+        }
+        else if (sLevel == 2)
+        {
+            QualitySettings.shadows = UnityEngine.ShadowQuality.All;
+            QualitySettings.shadowResolution = UnityEngine.ShadowResolution.Medium;
+            QualitySettings.shadowCascades = 2;
+            shadowDist = Mathf.Min(baseShadowDist, 85f);
+        }
+        else
+        {
+            QualitySettings.shadows = UnityEngine.ShadowQuality.All;
+            QualitySettings.shadowResolution = UnityEngine.ShadowResolution.High;
+            QualitySettings.shadowCascades = 4;
+            shadowDist = baseShadowDist;
+        }
+        QualitySettings.shadowDistance = shadowDist;
+
+        // MSAA (1x / 2x / 4x)
+        int msaaSamples = performanceMode ? 1 : MsaaSamplePresets[MsaaLevel];
+        QualitySettings.antiAliasing = msaaSamples > 1 ? msaaSamples : 0;
+
+        // URP Render Scale & pipeline settings
+        float renderScale = performanceMode ? Mathf.Min(CurrentRenderScale, 0.8f) : CurrentRenderScale;
+        if (urp != null)
+        {
+            urp.shadowDistance = shadowDist;
+            urp.msaaSampleCount = msaaSamples;
+            urp.renderScale = renderScale;
+        }
+
+        // Apply camera MSAA flag safely without steady-state allocation
+        int camCount = FillAllCameras();
+        for (int i = 0; i < camCount; i++)
+        {
+            if (cachedAllCameras[i] != null)
+                cachedAllCameras[i].allowMSAA = msaaSamples > 1;
+        }
+
+        ApplyRenderDistance();
+    }
+
+    Camera[] cachedAllCameras = new Camera[8];
+
+    int FillAllCameras()
+    {
+        int needed = Camera.allCamerasCount;
+        if (needed > cachedAllCameras.Length)
+            cachedAllCameras = new Camera[Mathf.NextPowerOfTwo(needed)];
+        return Camera.GetAllCameras(cachedAllCameras);
+    }
+
+    void ApplyRenderDistance()
+    {
+        float dist = CurrentRenderDistanceMeters;
+
+        // Apply to every active camera safely without steady-state GC allocation
+        int camCount = FillAllCameras();
+        for (int i = 0; i < camCount; i++)
+        {
+            if (cachedAllCameras[i] != null)
+                cachedAllCameras[i].farClipPlane = dist;
+        }
+        if (Camera.main != null)
+            Camera.main.farClipPlane = dist;
+
+        // Smooth linear fog matching the clip plane so culling looks natural and hides hard pop-in
+        RenderSettings.fog = true;
+        RenderSettings.fogMode = FogMode.Linear;
+        RenderSettings.fogStartDistance = dist * 0.45f;
+        RenderSettings.fogEndDistance = dist * 0.96f;
+
+        // Scale shadows (respecting ShadowQualityLevel), LOD, and terrain details with render distance
+        int sLevel = performanceMode ? Mathf.Min(ShadowQualityLevel, 1) : ShadowQualityLevel;
+        float baseShadowDist = Mathf.Clamp(dist * 0.45f, 15f, 150f);
+        float shadowDist = sLevel == 0 ? 0f : (sLevel == 1 ? Mathf.Min(baseShadowDist, 35f) : (sLevel == 2 ? Mathf.Min(baseShadowDist, 85f) : baseShadowDist));
+        QualitySettings.shadowDistance = shadowDist;
+        float t = Mathf.InverseLerp(RenderDistancePresets[0], RenderDistancePresets[RenderDistancePresets.Length - 1], dist);
+        QualitySettings.lodBias = Mathf.Lerp(0.45f, 1.4f, t);
+
+        UniversalRenderPipelineAsset urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+        if (urp != null)
+            urp.shadowDistance = shadowDist;
+
+        Terrain terrain = Terrain.activeTerrain;
+        if (terrain != null)
+        {
+            terrain.detailObjectDistance = Mathf.Clamp(dist * 0.5f, 10f, 200f);
+            terrain.treeDistance = Mathf.Clamp(dist * 0.9f, 40f, 600f);
+        }
+    }
+
     void ApplyCameraPerformanceSettings(Camera cam, bool enabled)
     {
         if (cam == null)
@@ -2545,13 +2972,13 @@ public sealed class AOTGameRuntime : MonoBehaviour
                 baseCameraAllowMsaa = cam.allowMSAA;
                 baseCameraAllowHdr = cam.allowHDR;
             }
-            cam.farClipPlane = Mathf.Min(baseCameraFarClip, 260f);
+            cam.farClipPlane = CurrentRenderDistanceMeters;
             cam.allowMSAA = false;
             cam.allowHDR = false;
         }
         else if (cachedBaselineCamera == cam)
         {
-            cam.farClipPlane = baseCameraFarClip;
+            cam.farClipPlane = CurrentRenderDistanceMeters;
             cam.allowMSAA = baseCameraAllowMsaa;
             cam.allowHDR = baseCameraAllowHdr;
             cachedBaselineCamera = null;

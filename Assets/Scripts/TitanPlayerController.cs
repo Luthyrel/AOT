@@ -64,6 +64,15 @@ public class TitanPlayerController : MonoBehaviour
     [Min(1f)] public float freefallExitHeight = 4.0f;
     public float freefallEnterSpeed = -2.2f;
     [Range(0f, 95f)] public float freefallPitchDegrees = 50f;
+    [Min(0f)] public float freefallEnterDelay = 0.35f;
+    [Range(0f, 85f)] public float freefallEnterLookDownDegrees = 30f;
+    [Range(0f, 85f)] public float freefallExitLookDownDegrees = 20f;
+    [Range(1f, 1.6f)] public float freefallDiveFallSpeedMultiplier = 1.22f;
+    [Range(0f, 15f)] public float freefallDiveFovBoost = 6f;
+    private float freefallConditionTimer;
+    private Camera cachedDiveCamera;
+    private float baseCameraFov;
+    private bool baseFovCaptured;
 
     public float CurrentVerticalVelocity => verticalVelocity;
     public void SetVerticalVelocity(float value) { verticalVelocity = value; }
@@ -444,10 +453,12 @@ public class TitanPlayerController : MonoBehaviour
             verticalVelocity = -4.5f;
         else
         {
-            verticalVelocity += gravity * Time.deltaTime;
+            float diveWeight = Mathf.Clamp01(freefallPoseWeight);
+            float maxFallSpeed = controlledFallMaxSpeed * Mathf.Lerp(1f, Mathf.Max(1f, freefallDiveFallSpeedMultiplier), diveWeight);
+            verticalVelocity += gravity * Mathf.Lerp(1f, 1.18f, diveWeight) * Time.deltaTime;
             // Controlled air-drag fall cap so high drops remain smooth without freezing gravity.
-            if (verticalVelocity < -controlledFallMaxSpeed)
-                verticalVelocity = Mathf.MoveTowards(verticalVelocity, -controlledFallMaxSpeed, 18f * Time.deltaTime);
+            if (verticalVelocity < -maxFallSpeed)
+                verticalVelocity = Mathf.MoveTowards(verticalVelocity, -maxFallSpeed, 18f * Time.deltaTime);
         }
 
         controller.Move(Vector3.up * (verticalVelocity * Time.deltaTime));
@@ -465,6 +476,7 @@ public class TitanPlayerController : MonoBehaviour
         }
 
         UpdateFlightPose();
+        UpdateFreefallFov();
         UpdateProceduralVisuals();
         LockSlideHipsInPlace();
         ClampVisualFeetAboveCapsuleBottom();
@@ -817,22 +829,73 @@ public class TitanPlayerController : MonoBehaviour
     bool ComputeWantsFreefall(bool wantsFlightPose)
     {
         if (isDead || isDowned || isReviving || IsGroundSliding)
+        {
+            freefallConditionTimer = 0f;
             return false;
+        }
 
         if (networkRemoteVisualOnly)
             return networkFreefallPose;
 
         if (controller == null || !controller.enabled || IsGroundedForJump())
+        {
+            freefallConditionTimer = 0f;
             return false;
+        }
 
         // Only block freefall while actively grappling or boosting — NOT while gliding
         // after releasing a hook high in the air (odmVelocity > 6 m/s keeps wantsFlightPose true).
         if (odmController != null && (odmController.IsGrappling || odmController.IsDoubleTapBoosting))
+        {
+            freefallConditionTimer = 0f;
             return false;
+        }
 
         float clearance = GetGroundClearance(freefallEnterHeight + 6f);
         float heightThreshold = freefallPoseWeight > 0.25f ? freefallExitHeight : freefallEnterHeight;
-        return clearance >= heightThreshold && verticalVelocity <= freefallEnterSpeed;
+
+        // Require looking downward below the horizon (with hysteresis) so looking straight ahead never triggers a dive.
+        bool alreadyFreefalling = freefallPoseWeight > 0.25f;
+        float pitchThreshold = alreadyFreefalling ? freefallExitLookDownDegrees : freefallEnterLookDownDegrees;
+        Transform lookTransform = cameraPivot != null ? cameraPivot : (Camera.main != null ? Camera.main.transform : null);
+        float lookDownDeg = 0f;
+        if (lookTransform != null)
+            lookDownDeg = Mathf.Asin(Mathf.Clamp(-lookTransform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+
+        bool meetsConditions = clearance >= heightThreshold
+            && verticalVelocity <= freefallEnterSpeed
+            && lookDownDeg >= pitchThreshold;
+
+        if (!meetsConditions)
+        {
+            freefallConditionTimer = 0f;
+            return false;
+        }
+
+        if (alreadyFreefalling)
+            return true;
+
+        freefallConditionTimer += Time.deltaTime;
+        return freefallConditionTimer >= freefallEnterDelay;
+    }
+
+    void UpdateFreefallFov()
+    {
+        if (networkRemoteVisualOnly) return;
+        if (cachedDiveCamera == null)
+        {
+            cachedDiveCamera = cameraPivot != null ? cameraPivot.GetComponentInChildren<Camera>(true) : Camera.main;
+            if (cachedDiveCamera != null && !baseFovCaptured)
+            {
+                baseCameraFov = cachedDiveCamera.fieldOfView;
+                baseFovCaptured = true;
+            }
+        }
+        if (cachedDiveCamera == null || !baseFovCaptured) return;
+
+        float ffBlend = freefallPoseWeight * freefallPoseWeight * (3f - 2f * freefallPoseWeight);
+        float targetFov = baseCameraFov + freefallDiveFovBoost * ffBlend;
+        cachedDiveCamera.fieldOfView = Mathf.MoveTowards(cachedDiveCamera.fieldOfView, targetFov, 28f * Time.deltaTime);
     }
 
     float GetGroundClearance(float maxCheckDistance)
@@ -1153,9 +1216,11 @@ public class TitanPlayerController : MonoBehaviour
                 animator.Play("Jumping", 0, 0f);
         }
 
-        verticalVelocity += gravity * Time.deltaTime;
-        if (!grounded && verticalVelocity < -controlledFallMaxSpeed && !odmMovementActive)
-            verticalVelocity = Mathf.MoveTowards(verticalVelocity, -controlledFallMaxSpeed, 18f * Time.deltaTime);
+        float diveWeight = Mathf.Clamp01(freefallPoseWeight);
+        float maxFallSpeed = controlledFallMaxSpeed * Mathf.Lerp(1f, Mathf.Max(1f, freefallDiveFallSpeedMultiplier), diveWeight);
+        verticalVelocity += gravity * Mathf.Lerp(1f, 1.18f, diveWeight) * Time.deltaTime;
+        if (!grounded && verticalVelocity < -maxFallSpeed && !odmMovementActive)
+            verticalVelocity = Mathf.MoveTowards(verticalVelocity, -maxFallSpeed, 18f * Time.deltaTime);
         if (animator != null && !isAttacking)
         {
             bool suppressGroundLocomotion = !grounded || isGroundSliding ||
@@ -2349,17 +2414,20 @@ public class TitanPlayerController : MonoBehaviour
         {
             if (!hasSpinPivot)
             {
-                // Measure torso center in unlifted parent space so flightLift is never double-added.
-                float currentAppliedLift = visual.localPosition.y - visualBaseLocalPosition.y;
+                // Measure torso center in clean, unrotated, unlifted visual base space so a previous frame's
+                // freefall pitch, hook yaw, slide offset, or spin never shifts the measured bone pivot.
+                visual.localPosition = visualBaseLocalPosition;
+                visual.localRotation = visualBaseLocalRotation;
+
                 Vector3 baseCenter = visualBaseLocalPosition + new Vector3(0f, 0.95f, 0f);
                 if (animator != null && animator.isHuman && visual.parent != null)
                 {
                     Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
                     Transform chest = animator.GetBoneTransform(HumanBodyBones.Chest);
                     if (hips != null && chest != null)
-                        baseCenter = visual.parent.InverseTransformPoint((hips.position + chest.position) * 0.5f) - Vector3.up * currentAppliedLift;
+                        baseCenter = visual.parent.InverseTransformPoint((hips.position + chest.position) * 0.5f);
                     else if (hips != null)
-                        baseCenter = visual.parent.InverseTransformPoint(hips.position) - Vector3.up * currentAppliedLift;
+                        baseCenter = visual.parent.InverseTransformPoint(hips.position);
                 }
                 spinPivotInParent = baseCenter;
                 hasSpinPivot = true;
@@ -2492,10 +2560,10 @@ public class TitanPlayerController : MonoBehaviour
                 dmgNetPlayer.NotifyDamageTakenForObjectives();
         }
 
-        // Leonhart passive: reflect 10% of the attacking Titan's max HP back to it (non-recursive).
+        // Leonhart passive: reflect 5% of incoming Titan damage back to the attacker (non-recursive).
         if (family == AOTFamilyId.Leonhart && attackerTitan != null && actualDamage > 0)
         {
-            float reflected = Mathf.Max(0.1f, attackerTitan.maxHealth * 0.10f);
+            float reflected = Mathf.Max(0.1f, actualDamage * 0.05f);
             attackerTitan.ApplyReflectedDamage(reflected);
         }
 

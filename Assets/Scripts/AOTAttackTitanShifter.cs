@@ -223,10 +223,11 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
     private bool nextPunchLeft = true;
 
     private float transformSeqTimer;
-    private const float TransformSeqDuration = 1.35f;
+    private const float TransformSeqDuration = 2.15f;
     private bool transformAwakeningSteamFired;
     private Vector3 titanBaseScale = Vector3.one;
     private LineRenderer activeLightningBolt;
+    private readonly List<LineRenderer> activeBranchBolts = new List<LineRenderer>();
     private float lightningBoltTimer;
 
     private bool isReverting;
@@ -731,7 +732,7 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         titanVisualInstance.transform.localRotation = Quaternion.identity;
         titanBaseScale = titanVisualInstance.transform.localScale;
         if (transformSeqTimer > 0f)
-            titanVisualInstance.transform.localScale = titanBaseScale * 0.50f;
+            titanVisualInstance.transform.localScale = titanBaseScale * 0.42f;
 
         titanAnimator = titanVisualInstance.GetComponentInChildren<Animator>(true);
         hasHumanoidAnimClips = false;
@@ -863,12 +864,7 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         hardeningVaporL = null;
         hardeningVaporR = null;
 
-        if (activeLightningBolt != null)
-        {
-            if (activeLightningBolt.material != null) Destroy(activeLightningBolt.material);
-            Destroy(activeLightningBolt.gameObject);
-            activeLightningBolt = null;
-        }
+        ClearLightningBolts();
         if (titanVisualInstance != null)
         {
             Destroy(titanVisualInstance);
@@ -1069,10 +1065,23 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             transformSeqTimer = Mathf.Max(0f, transformSeqTimer - dt);
             if (titanVisualInstance != null)
             {
-                float elapsed = TransformSeqDuration - transformSeqTimer;
-                float scaleT = Mathf.Clamp01(elapsed / 0.38f);
-                float eased = 1f - Mathf.Pow(1f - scaleT, 3f);
-                titanVisualInstance.transform.localScale = titanBaseScale * Mathf.Lerp(0.50f, 1.0f, eased);
+                float t = 1f - Mathf.Clamp01(transformSeqTimer / TransformSeqDuration);
+                float scale;
+                if (t < 0.22f)
+                {
+                    float u = 1f - Mathf.Pow(1f - (t / 0.22f), 3f);
+                    scale = Mathf.Lerp(0.42f, 0.88f, u);
+                }
+                else if (t < 0.44f)
+                {
+                    float u = Mathf.SmoothStep(0f, 1f, (t - 0.22f) / 0.22f);
+                    scale = Mathf.Lerp(0.88f, 1.0f, u);
+                }
+                else
+                {
+                    scale = 1.0f;
+                }
+                titanVisualInstance.transform.localScale = titanBaseScale * scale;
             }
         }
         else if (titanVisualInstance != null && titanVisualInstance.transform.localScale != titanBaseScale)
@@ -1311,10 +1320,11 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             titanAnimator.speed = poseLock ? 0.14f : (inJump ? 0.88f : 1.0f);
         }
 
-        // Dedicated 3-stage Attack Titan transformation emergence (1.35s):
-        // Stage 1 (0..0.32): deep crouched predator emergence out of lightning & steam (NO A-pose / NO hands-in-front!)
-        // Stage 2 (0.32..0.64): powerful chest-thrust awakening surge + shoulder/nape steam burst
-        // Stage 3 (0.64..1.00): smooth settle directly into live Idle breathing pose
+        // Dedicated 4-stage Attack Titan transformation emergence (2.15s):
+        // Stage 1 (0.00..0.22): heavy impact compression & low predator crouch
+        // Stage 2 (0.22..0.44): tension hold & muscle surge right before awakening
+        // Stage 3 (0.44..0.72): explosive chest-thrust skyward roar + wide brawler arms + nape/shoulder steam burst
+        // Stage 4 (0.72..1.00): grounded smooth settle directly into live Idle breathing pose
         if (transformSeqTimer > 0f)
         {
             float t = 1f - Mathf.Clamp01(transformSeqTimer / TransformSeqDuration);
@@ -1328,50 +1338,66 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             float armRoll;
             float forearmPitch;
 
-            if (t < 0.32f)
+            if (t < 0.22f)
             {
-                float u = Mathf.SmoothStep(0f, 1f, t / 0.32f);
-                spinePitch = Mathf.Lerp(34f, 26f, u);
-                headPitch = Mathf.Lerp(18f, 10f, u);
-                jawOpen = Mathf.Lerp(0f, 10f, u);
-                thighPitch = Mathf.Lerp(-48f, -34f, u);
-                shinPitch = Mathf.Lerp(82f, 60f, u);
+                float u = Mathf.SmoothStep(0f, 1f, t / 0.22f);
+                spinePitch = Mathf.Lerp(42f, 36f, u);
+                headPitch = Mathf.Lerp(22f, 16f, u);
+                jawOpen = Mathf.Lerp(0f, 6f, u);
+                thighPitch = Mathf.Lerp(-54f, -46f, u);
+                shinPitch = Mathf.Lerp(92f, 78f, u);
                 footPitch = -(thighPitch + shinPitch);
-                armPitch = Mathf.Lerp(18f, 24f, u); // swept back/down, never floating forward
-                armRoll = Mathf.Lerp(14f, 10f, u);
-                forearmPitch = Mathf.Lerp(-26f, -20f, u);
+                armPitch = Mathf.Lerp(26f, 22f, u);
+                armRoll = Mathf.Lerp(12f, 8f, u);
+                forearmPitch = Mathf.Lerp(-32f, -28f, u);
             }
-            else if (t < 0.64f)
+            else if (t < 0.44f)
+            {
+                float u = Mathf.SmoothStep(0f, 1f, (t - 0.22f) / 0.22f);
+                spinePitch = Mathf.Lerp(36f, 30f, u);
+                headPitch = Mathf.Lerp(16f, 12f, u);
+                jawOpen = Mathf.Lerp(6f, 12f, u);
+                thighPitch = Mathf.Lerp(-46f, -38f, u);
+                shinPitch = Mathf.Lerp(78f, 66f, u);
+                footPitch = -(thighPitch + shinPitch);
+                armPitch = Mathf.Lerp(22f, 26f, u);
+                armRoll = Mathf.Lerp(8f, 12f, u);
+                forearmPitch = Mathf.Lerp(-28f, -26f, u);
+            }
+            else if (t < 0.72f)
             {
                 if (!transformAwakeningSteamFired)
                 {
                     transformAwakeningSteamFired = true;
+                    float pMult = AOTGameRuntime.IsLowParticles ? 0.40f : 1.0f;
                     Vector3 napePos = titanNeckBone != null ? titanNeckBone.position : (transform.position + Vector3.up * 11f);
-                    SpawnSteamColumn(napePos, 2.2f, 18, 7.5f, 1.3f);
+                    SpawnSteamColumn(napePos, 2.8f, Mathf.Max(8, Mathf.RoundToInt(26 * pMult)), 9.5f, 1.7f);
+                    SpawnWaveRing(transform.position + Vector3.up * 0.6f, Vector3.up, 2.4f, 22.0f, 0.58f, 0.75f, new Color(1.0f, 0.86f, 0.48f, 0.72f));
+                    SpawnWaveRing(napePos, transform.forward, 1.4f, 14.0f, 0.48f, 0.45f, new Color(0.98f, 0.90f, 0.72f, 0.58f));
                 }
-                float u = Mathf.SmoothStep(0f, 1f, (t - 0.32f) / 0.32f);
-                spinePitch = Mathf.Lerp(26f, -14f, u);
-                headPitch = Mathf.Lerp(10f, -24f, u);
-                jawOpen = Mathf.Lerp(10f, 28f, u);
-                thighPitch = Mathf.Lerp(-34f, -6f, u);
-                shinPitch = Mathf.Lerp(60f, 12f, u);
+                float u = Mathf.SmoothStep(0f, 1f, (t - 0.44f) / 0.28f);
+                spinePitch = Mathf.Lerp(30f, -20f, u);
+                headPitch = Mathf.Lerp(12f, -32f, u);
+                jawOpen = Mathf.Lerp(12f, 36f, u);
+                thighPitch = Mathf.Lerp(-38f, -10f, u);
+                shinPitch = Mathf.Lerp(66f, 18f, u);
                 footPitch = -(thighPitch + shinPitch);
-                armPitch = Mathf.Lerp(24f, 16f, u);
-                armRoll = Mathf.Lerp(10f, 6f, u);
-                forearmPitch = Mathf.Lerp(-20f, -12f, u);
+                armPitch = Mathf.Lerp(26f, 18f, u);
+                armRoll = Mathf.Lerp(12f, 34f, u); // fierce wide Attack Titan roar flare
+                forearmPitch = Mathf.Lerp(-26f, -22f, u);
             }
             else
             {
-                float u = Mathf.SmoothStep(0f, 1f, (t - 0.64f) / 0.36f);
-                spinePitch = Mathf.Lerp(-14f, 0f, u);
-                headPitch = Mathf.Lerp(-24f, 0f, u);
-                jawOpen = Mathf.Lerp(28f, 0f, u);
-                thighPitch = Mathf.Lerp(-6f, 0f, u);
-                shinPitch = Mathf.Lerp(12f, 0f, u);
+                float u = Mathf.SmoothStep(0f, 1f, (t - 0.72f) / 0.28f);
+                spinePitch = Mathf.Lerp(-20f, 0f, u);
+                headPitch = Mathf.Lerp(-32f, 0f, u);
+                jawOpen = Mathf.Lerp(36f, 0f, u);
+                thighPitch = Mathf.Lerp(-10f, 0f, u);
+                shinPitch = Mathf.Lerp(18f, 0f, u);
                 footPitch = -(thighPitch + shinPitch);
-                armPitch = Mathf.Lerp(16f, 0f, u);
-                armRoll = Mathf.Lerp(6f, 0f, u);
-                forearmPitch = Mathf.Lerp(-12f, 0f, u);
+                armPitch = Mathf.Lerp(18f, 0f, u);
+                armRoll = Mathf.Lerp(34f, 0f, u);
+                forearmPitch = Mathf.Lerp(-22f, 0f, u);
             }
 
             RotateBoneWorldPitch(titanSpineBone, spinePitch);
@@ -1389,8 +1415,8 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             RotateBoneWorldPitch(titanUpperArmR, armPitch);
             RotateBoneWorldPitch(titanForearmL, forearmPitch);
             RotateBoneWorldPitch(titanForearmR, forearmPitch);
-            ApplyFingerCurl(leftFingerBones, 0.85f, Time.deltaTime);
-            ApplyFingerCurl(rightFingerBones, 0.85f, Time.deltaTime);
+            ApplyFingerCurl(leftFingerBones, 0.90f, Time.deltaTime);
+            ApplyFingerCurl(rightFingerBones, 0.90f, Time.deltaTime);
             return;
         }
 
@@ -1696,6 +1722,54 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
                 savedCamLocalPos = cam.transform.localPosition;
             }
             cameraSaved = true;
+        }
+
+        if (transformSeqTimer > 0f)
+        {
+            float t = 1f - Mathf.Clamp01(transformSeqTimer / TransformSeqDuration);
+            float baseY = titanCameraOffset.y;
+            float baseZ = titanCameraOffset.z;
+
+            // Cinematic Attack Titan reveal curve:
+            // Impact close-up -> tension hold -> wide heroic pull-back on roar -> smooth settle to gameplay cam
+            float camY;
+            float camZ;
+            float shakeAmp;
+            if (t < 0.25f)
+            {
+                float u = Mathf.SmoothStep(0f, 1f, t / 0.25f);
+                camY = Mathf.Lerp(baseY * 0.62f, baseY * 0.72f, u);
+                camZ = Mathf.Lerp(baseZ * 0.62f, baseZ * 0.68f, u);
+                shakeAmp = Mathf.Lerp(0.85f, 0.25f, u);
+            }
+            else if (t < 0.44f)
+            {
+                float u = Mathf.SmoothStep(0f, 1f, (t - 0.25f) / 0.19f);
+                camY = Mathf.Lerp(baseY * 0.72f, baseY * 0.76f, u);
+                camZ = Mathf.Lerp(baseZ * 0.68f, baseZ * 0.72f, u);
+                shakeAmp = Mathf.Lerp(0.25f, 0.12f, u);
+            }
+            else if (t < 0.72f)
+            {
+                float u = Mathf.SmoothStep(0f, 1f, (t - 0.44f) / 0.28f);
+                camY = Mathf.Lerp(baseY * 0.76f, baseY * 1.12f, u);
+                camZ = Mathf.Lerp(baseZ * 0.72f, baseZ * 1.24f, u);
+                shakeAmp = Mathf.Sin(u * Mathf.PI) * 0.95f;
+            }
+            else
+            {
+                float u = Mathf.SmoothStep(0f, 1f, (t - 0.72f) / 0.28f);
+                camY = Mathf.Lerp(baseY * 1.12f, baseY, u);
+                camZ = Mathf.Lerp(baseZ * 1.24f, baseZ, u);
+                shakeAmp = Mathf.Lerp(0.18f, 0f, u);
+            }
+
+            float sx = Mathf.Sin(Time.time * 41f) * shakeAmp;
+            float sy = Mathf.Cos(Time.time * 47f) * shakeAmp * 0.7f;
+            player.cameraPivot.localPosition = new Vector3(sx * 0.35f, camY + sy * 0.35f, 0f);
+            if (savedCamTransform != null)
+                savedCamTransform.localPosition = new Vector3(sx, 2.2f + sy, camZ);
+            return;
         }
 
         player.cameraPivot.localPosition = new Vector3(0f, titanCameraOffset.y, 0f);
@@ -2046,55 +2120,79 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
         Vector3 basePos = transform.position;
         float terrainY = GetTerrainY(basePos);
         basePos.y = Mathf.Max(basePos.y, terrainY);
+        float pMult = AOTGameRuntime.IsLowParticles ? 0.40f : 1.0f;
 
-        // 1. Intense rising white-grey steam plumes around Titan body
-        SpawnSteamColumn(basePos + Vector3.up * 1.5f, 3.8f, 28, 12f, 2.2f);
+        // 1. Heavy rising white-grey steam plumes around Titan legs/body
+        SpawnSteamColumn(basePos + Vector3.up * 1.5f, 4.2f, Mathf.Max(8, Mathf.RoundToInt(32 * pMult)), 13.5f, 2.4f);
 
-        // 2. Controlled golden-amber energy sparks (no full-screen yellow sphere!)
-        SpawnEnergySparks(basePos + Vector3.up * 6.5f, 3.2f, 45, new Color(1.0f, 0.80f, 0.30f));
+        // 2. Golden-amber energy sparks bursting outward
+        SpawnEnergySparks(basePos + Vector3.up * 6.5f, 3.6f, Mathf.Max(14, Mathf.RoundToInt(55 * pMult)), new Color(1.0f, 0.82f, 0.34f));
 
-        // 3. Flat 3D ground shockwave rings expanding horizontally along terrain
-        SpawnWaveRing(basePos + Vector3.up * 0.4f, Vector3.up, 2.5f, 22.0f, 0.65f, 0.9f, new Color(0.95f, 0.88f, 0.72f, 0.75f));
-        SpawnWaveRing(basePos + Vector3.up * 1.2f, Vector3.up, 1.8f, 15.0f, 0.48f, 0.5f, new Color(1.0f, 0.78f, 0.28f, 0.85f));
+        // 3. Expanding 3D ground shockwave rings
+        SpawnWaveRing(basePos + Vector3.up * 0.4f, Vector3.up, 2.2f, 26.0f, 0.72f, 1.1f, new Color(0.98f, 0.92f, 0.78f, 0.82f));
+        SpawnWaveRing(basePos + Vector3.up * 1.4f, Vector3.up, 1.6f, 18.0f, 0.55f, 0.65f, new Color(1.0f, 0.80f, 0.30f, 0.90f));
 
-        // 4. Short soft 3D point light flash
+        // 4. Warm high-intensity golden impact flash light
         if (activeTransformLight != null) Destroy(activeTransformLight.gameObject);
         GameObject lg = new GameObject("TitanTransformFlashLight");
-        lg.transform.position = basePos + Vector3.up * 7.5f;
+        lg.transform.position = basePos + Vector3.up * 8.5f;
         activeTransformLight = lg.AddComponent<Light>();
         activeTransformLight.type = LightType.Point;
-        activeTransformLight.color = new Color(1.0f, 0.82f, 0.38f);
-        activeTransformLight.range = 42f;
-        activeTransformLight.intensity = 10f;
-        transformLightTimer = 0.85f;
+        activeTransformLight.color = new Color(1.0f, 0.86f, 0.46f);
+        activeTransformLight.range = 52f;
+        activeTransformLight.intensity = 16f;
+        transformLightTimer = 1.15f;
 
-        // 5. Crisp vertical golden sky-to-ground lightning strike bolt synced to frame 0
-        if (activeLightningBolt != null)
-        {
-            if (activeLightningBolt.material != null) Destroy(activeLightningBolt.material);
-            Destroy(activeLightningBolt.gameObject);
-            activeLightningBolt = null;
-        }
+        // 5. Multi-bolt golden sky-to-ground lightning strike (1 core + 2 flanking arcs)
+        ClearLightningBolts();
+        Shader boltShader = Shader.Find("Sprites/Default") ?? Shader.Find("Universal Render Pipeline/Unlit");
+
         GameObject boltGo = new GameObject("TitanTransformLightningBolt");
         activeLightningBolt = boltGo.AddComponent<LineRenderer>();
         activeLightningBolt.useWorldSpace = true;
-        activeLightningBolt.positionCount = 12;
-        activeLightningBolt.widthMultiplier = 1.35f;
+        activeLightningBolt.positionCount = 16;
+        activeLightningBolt.widthMultiplier = 1.85f;
         activeLightningBolt.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         activeLightningBolt.receiveShadows = false;
-        Shader boltShader = Shader.Find("Sprites/Default") ?? Shader.Find("Universal Render Pipeline/Unlit");
-        Material boltMat = new Material(boltShader) { hideFlags = HideFlags.HideAndDontSave };
-        boltMat.color = new Color(1.0f, 0.86f, 0.42f, 1.0f);
-        activeLightningBolt.material = boltMat;
-        for (int i = 0; i < 12; i++)
+        Material coreMat = new Material(boltShader) { hideFlags = HideFlags.HideAndDontSave };
+        coreMat.color = new Color(1.0f, 0.92f, 0.58f, 1.0f);
+        activeLightningBolt.material = coreMat;
+        for (int i = 0; i < 16; i++)
         {
-            float t = i / 11f;
-            float jitter = (i == 0 || i == 11) ? 0f : 2.6f;
-            Vector3 p = basePos + Vector3.up * (t * 52f)
+            float t = i / 15f;
+            float jitter = (i == 0 || i == 15) ? 0f : 2.2f;
+            Vector3 p = basePos + Vector3.up * (t * 62f)
                 + new Vector3(UnityEngine.Random.Range(-jitter, jitter), 0f, UnityEngine.Random.Range(-jitter, jitter));
             activeLightningBolt.SetPosition(i, p);
         }
-        lightningBoltTimer = 0.42f;
+
+        Vector3 right = transform.right;
+        for (int b = 0; b < 2; b++)
+        {
+            float side = b == 0 ? -1f : 1f;
+            GameObject branchGo = new GameObject("TitanTransformLightningBranch_" + b);
+            LineRenderer branch = branchGo.AddComponent<LineRenderer>();
+            branch.useWorldSpace = true;
+            branch.positionCount = 10;
+            branch.widthMultiplier = 0.65f;
+            branch.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            branch.receiveShadows = false;
+            Material branchMat = new Material(boltShader) { hideFlags = HideFlags.HideAndDontSave };
+            branchMat.color = new Color(1.0f, 0.80f, 0.30f, 0.9f);
+            branch.material = branchMat;
+            Vector3 top = basePos + Vector3.up * 44f + right * (side * 4.5f);
+            Vector3 bottom = basePos + Vector3.up * 0.5f + right * (side * 6.5f);
+            for (int i = 0; i < 10; i++)
+            {
+                float t = i / 9f;
+                float jitter = (i == 0 || i == 9) ? 0f : 1.6f;
+                Vector3 p = Vector3.Lerp(bottom, top, t)
+                    + new Vector3(UnityEngine.Random.Range(-jitter, jitter), 0f, UnityEngine.Random.Range(-jitter, jitter));
+                branch.SetPosition(i, p);
+            }
+            activeBranchBolts.Add(branch);
+        }
+        lightningBoltTimer = 0.55f;
     }
 
     void SpawnRoarVFX()
@@ -2324,27 +2422,58 @@ public sealed class AOTAttackTitanShifter : MonoBehaviour
             }
             else
             {
-                activeTransformLight.intensity = Mathf.Lerp(0f, 10f, transformLightTimer / 0.85f);
+                float norm = Mathf.Clamp01(transformLightTimer / 1.15f);
+                activeTransformLight.intensity = Mathf.Lerp(0f, 16f, norm * norm);
             }
         }
 
-        if (activeLightningBolt != null)
+        if (activeLightningBolt != null || activeBranchBolts.Count > 0)
         {
             lightningBoltTimer -= dt;
             if (lightningBoltTimer <= 0f)
             {
-                if (activeLightningBolt.material != null) Destroy(activeLightningBolt.material);
-                Destroy(activeLightningBolt.gameObject);
-                activeLightningBolt = null;
+                ClearLightningBolts();
             }
             else
             {
-                float alpha = Mathf.Clamp01(lightningBoltTimer / 0.42f);
-                activeLightningBolt.widthMultiplier = Mathf.Lerp(0.15f, 1.35f, alpha);
-                if (activeLightningBolt.material != null)
-                    activeLightningBolt.material.color = new Color(1.0f, 0.86f, 0.42f, alpha);
+                float alpha = Mathf.Clamp01(lightningBoltTimer / 0.55f);
+                float flicker = 0.72f + 0.28f * Mathf.Abs(Mathf.Sin(Time.time * 58f));
+                if (activeLightningBolt != null)
+                {
+                    activeLightningBolt.widthMultiplier = Mathf.Lerp(0.10f, 1.85f, alpha) * flicker;
+                    if (activeLightningBolt.material != null)
+                        activeLightningBolt.material.color = new Color(1.0f, 0.90f, 0.52f, alpha * flicker);
+                }
+                for (int i = 0; i < activeBranchBolts.Count; i++)
+                {
+                    LineRenderer b = activeBranchBolts[i];
+                    if (b == null) continue;
+                    b.widthMultiplier = Mathf.Lerp(0.05f, 0.65f, alpha) * flicker;
+                    if (b.material != null)
+                        b.material.color = new Color(1.0f, 0.80f, 0.30f, alpha * 0.85f * flicker);
+                }
             }
         }
+    }
+
+    void ClearLightningBolts()
+    {
+        if (activeLightningBolt != null)
+        {
+            if (activeLightningBolt.material != null) Destroy(activeLightningBolt.material);
+            Destroy(activeLightningBolt.gameObject);
+            activeLightningBolt = null;
+        }
+        for (int i = 0; i < activeBranchBolts.Count; i++)
+        {
+            LineRenderer b = activeBranchBolts[i];
+            if (b != null)
+            {
+                if (b.material != null) Destroy(b.material);
+                Destroy(b.gameObject);
+            }
+        }
+        activeBranchBolts.Clear();
     }
 
     void AssignSoftParticleMaterial(ParticleSystemRenderer psr)

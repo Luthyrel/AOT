@@ -122,7 +122,7 @@ public class TitanCombat : MonoBehaviour
         float napeRadiusSqr = expandedNapeRadius * expandedNapeRadius;
         float expandedCoreRadius = Mathf.Max(0.02f, napeCoreRadius) + contactRadius;
         float coreRadiusSqr = expandedCoreRadius * expandedCoreRadius;
-        float napeBackAngle = Mathf.Min(backAngle, 42f);
+        float napeBackAngle = Mathf.Min(backAngle, 55f);
         float rearDotLimit = -Mathf.Cos(napeBackAngle * Mathf.Deg2Rad);
         float frontDotLimit = Mathf.Cos(backAngle * Mathf.Deg2Rad);
 
@@ -281,17 +281,19 @@ public class TitanCombat : MonoBehaviour
                     Vector3 exactNape = titan.NapeWorldPosition;
                     Vector3 headward = titan.NapeHeadwardDirection;
 
-                    if (titan.IsKnockedDown)
+                    bool exposedTopNape = titan.IsKnockedDown || titan.IsCartAbnormal;
+                    if (exposedTopNape)
                     {
-                        // When kneeling and leaning forward, the neck shifts forward of the root feet and faces upward.
-                        // Measure the player angle relative to the nape itself with a slightly wider top-down/rear allowance.
+                        // When kneeling or crawling low (Cart Titan), the neck shifts forward and faces upward.
+                        // Measure the player angle relative to the nape itself with a wider top-down/rear allowance
+                        // so forward/downward slashes into the ground-level nape register cleanly.
                         Vector3 napeToPlayer = transform.position - exactNape;
                         napeToPlayer.y = 0f;
-                        float knockedRearLimit = -Mathf.Cos(Mathf.Min(backAngle, 65f) * Mathf.Deg2Rad);
+                        float knockedRearLimit = -Mathf.Cos(Mathf.Min(backAngle, titan.IsCartAbnormal ? 78f : 65f) * Mathf.Deg2Rad);
                         if (napeToPlayer.sqrMagnitude > 0.001f)
                         {
                             float napeFacingDot = Vector3.Dot(titanForward.normalized, napeToPlayer.normalized);
-                            if (napeFacingDot > knockedRearLimit) continue;
+                            if (napeFacingDot > knockedRearLimit && !(titan.IsCartAbnormal && transform.position.y >= exactNape.y + 0.5f)) continue;
                         }
                     }
                     else if (facingDot > rearDotLimit)
@@ -302,12 +304,12 @@ public class TitanCombat : MonoBehaviour
                     float titanHeadScale = titan.HeadWorldScale;
                     // Keep standing nape zone strictly on lower hair, neck, and top of upper back
                     // with a hard vertical cut so the capsule bottom cap cannot hit mid-back.
-                    // When knocked down and tilted forward, allow a slightly fuller neck margin so slashes connect cleanly.
-                    float effectiveAbove = Mathf.Max(0.20f, titanHeadScale * (titan.IsKnockedDown ? 0.42f : 0.32f));
-                    float effectiveBelow = Mathf.Max(0.10f, titanHeadScale * (titan.IsKnockedDown ? 0.32f : 0.18f));
-                    float effectiveNapeRadius = Mathf.Max(0.22f, titanHeadScale * (titan.IsKnockedDown ? 0.40f : 0.28f)) + contactRadius;
+                    // When knocked down or crawling low (Cart Titan), allow a fuller neck margin so slashes connect cleanly.
+                    float effectiveAbove = Mathf.Max(0.20f, titanHeadScale * (exposedTopNape ? 0.44f : 0.32f));
+                    float effectiveBelow = Mathf.Max(0.10f, titanHeadScale * (exposedTopNape ? 0.34f : 0.18f));
+                    float effectiveNapeRadius = Mathf.Max(0.22f, titanHeadScale * (exposedTopNape ? 0.44f : 0.28f)) + contactRadius;
                     float effectiveNapeRadiusSqr = effectiveNapeRadius * effectiveNapeRadius;
-                    float effectiveCoreRadius = Mathf.Max(0.14f, titanHeadScale * (titan.IsKnockedDown ? 0.26f : 0.18f)) + contactRadius;
+                    float effectiveCoreRadius = Mathf.Max(0.14f, titanHeadScale * (exposedTopNape ? 0.28f : 0.18f)) + contactRadius;
                     float effectiveCoreRadiusSqr = effectiveCoreRadius * effectiveCoreRadius;
 
                     Vector3 zoneLow = exactNape - headward * effectiveBelow;
@@ -330,7 +332,7 @@ public class TitanCombat : MonoBehaviour
 
                     float bladeHeadwardOffset = Vector3.Dot(bladePoint - exactNape, headward);
                     if (zoneDistanceSqr > effectiveNapeRadiusSqr ||
-                        (!titan.IsKnockedDown && (bladeHeadwardOffset < -effectiveBelow || bladeHeadwardOffset > effectiveAbove)) ||
+                        (!exposedTopNape && (bladeHeadwardOffset < -effectiveBelow || bladeHeadwardOffset > effectiveAbove)) ||
                         IsOccludedByWorld(titan, bladePoint, targetPoint)) continue;
 
                     float damageScale = zoneDistanceSqr <= effectiveCoreRadiusSqr ? 1f : 0.5f;

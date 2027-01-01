@@ -142,7 +142,7 @@ public static class AOTFamilySystem
             Name = "Leonhart",
             UpperName = "LEONHART",
             PassiveTitle = "Dikenli Savunma",
-            PassiveDescription = "Bir Titan'dan hasar aldığında o Titan'ın maksimum canının %10'unu geri yansıtır."
+            PassiveDescription = "Bir Titan'dan hasar aldığında gelen hasarın %5'ini o Titan'a geri yansıtır."
         },
         new AOTFamilyDefinition
         {

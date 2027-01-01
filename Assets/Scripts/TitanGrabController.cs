@@ -184,19 +184,19 @@ public sealed class TitanGrabController : MonoBehaviour
             : null;
         if (isMouthGrab)
         {
-            // Lay the player sideways horizontally across the Titan's mouth so they shake left/right with the head.
-            Vector3 headRight = cachedAttackIk != null && cachedAttackIk.GetHeadBone() != null
-                ? cachedAttackIk.GetHeadBone().right
-                : GrabbingTitan.transform.right;
-            Vector3 headForward = cachedAttackIk != null && cachedAttackIk.GetHeadBone() != null
-                ? cachedAttackIk.GetHeadBone().forward
-                : GrabbingTitan.transform.forward;
-            Vector3 sidewaysUp = headRight.sqrMagnitude > 0.0001f ? headRight.normalized : GrabbingTitan.transform.right;
-            Vector3 biteForward = headForward - sidewaysUp * Vector3.Dot(headForward, sidewaysUp);
+            // Lay the player sideways horizontally across the Titan's mouth using the Titan root's
+            // anatomical right/forward axes (Bip001 Head's local axes are rotated 90° on AoTWA rigs).
+            Vector3 sidewaysUp = GrabbingTitan.transform.right;
+            if (sidewaysUp.sqrMagnitude < 0.0001f) sidewaysUp = Vector3.right;
+            else sidewaysUp.Normalize();
+
+            Vector3 titanForward = GrabbingTitan.transform.forward;
+            Vector3 biteForward = titanForward - sidewaysUp * Vector3.Dot(titanForward, sidewaysUp);
             if (biteForward.sqrMagnitude < 0.0001f)
                 biteForward = Vector3.up;
             else
                 biteForward.Normalize();
+
             Quaternion sidewaysRot = Quaternion.LookRotation(biteForward, sidewaysUp);
             if (visual != null)
                 visual.rotation = sidewaysRot;

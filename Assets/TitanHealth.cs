@@ -136,6 +136,7 @@ public class TitanHealth : MonoBehaviour
     }
     public byte KnockdownLegSide => IsKnockedDown ? (useNetworkKnockdownState ? networkKnockdownLegSide : localKnockdownLegSide) : (byte)0;
     public float KnockdownDuration => titanAi != null ? Mathf.Max(1f, titanAi.legKnockdownDuration) : 8f;
+    public bool IsCartAbnormal => titanAi != null && titanAi.isCartTitan;
     public float AnkleHitRadius => Mathf.Max(0.25f, ankleHitRadius * HeadWorldScale);
     public bool HasLegBones => (leftFootBone != null || leftLegBone != null) && (rightFootBone != null || rightLegBone != null);
     public bool IsLeftArmDisabled => !IsDead && (useNetworkArmDisableState
@@ -200,7 +201,7 @@ public class TitanHealth : MonoBehaviour
     {
         get
         {
-            if (headBone != null && headTopBone != null)
+            if (headBone != null && headTopBone != null && IsValidHeadTopBone(headBone, headTopBone))
             {
                 Vector3 dir = headTopBone.position - headBone.position;
                 if (dir.sqrMagnitude > 0.0001f) return dir.normalized;
@@ -213,11 +214,23 @@ public class TitanHealth : MonoBehaviour
             return transform.up;
         }
     }
+    bool IsValidHeadTopBone(Transform head, Transform candidateTop)
+    {
+        if (head == null || candidateTop == null) return false;
+        float headDist = Vector3.Distance(head.position, candidateTop.position);
+        if (hipsBone != null)
+        {
+            float torsoHeight = Vector3.Distance(hipsBone.position, head.position);
+            if (torsoHeight > 0.2f && headDist < torsoHeight * 0.22f)
+                return false;
+        }
+        return headDist > 0.35f;
+    }
     public float HeadWorldScale
     {
         get
         {
-            if (headBone != null && headTopBone != null)
+            if (headBone != null && headTopBone != null && IsValidHeadTopBone(headBone, headTopBone))
             {
                 float headHeight = Vector3.Distance(headBone.position, headTopBone.position);
                 if (headHeight > 0.1f) return headHeight;
@@ -330,8 +343,6 @@ public class TitanHealth : MonoBehaviour
                         break;
                     }
                 }
-                if (headTopBone == null)
-                    headTopBone = headBone.GetChild(0);
             }
             TitanLegKnockdownIK legIk = animator.GetComponent<TitanLegKnockdownIK>();
             if (legIk == null) legIk = animator.gameObject.AddComponent<TitanLegKnockdownIK>();
@@ -345,6 +356,17 @@ public class TitanHealth : MonoBehaviour
             TitanAttackIK attackIk = animator.GetComponent<TitanAttackIK>();
             if (attackIk == null) attackIk = animator.gameObject.AddComponent<TitanAttackIK>();
             attackIk.Initialize(this);
+            TitanTwistBoneFix twistFix = animator.GetComponent<TitanTwistBoneFix>();
+            if (twistFix == null) twistFix = animator.gameObject.AddComponent<TitanTwistBoneFix>();
+            twistFix.Initialize(animator);
+            if (!twistFix.HasTwistBones && !twistFix.CanGroundSnap)
+                twistFix.enabled = false;
+            if (titanAi != null && titanAi.isCartTitan)
+            {
+                TitanCartCrawlerIK crawlerIk = animator.GetComponent<TitanCartCrawlerIK>();
+                if (crawlerIk == null) crawlerIk = animator.gameObject.AddComponent<TitanCartCrawlerIK>();
+                crawlerIk.Initialize(this);
+            }
         }
         else
         {

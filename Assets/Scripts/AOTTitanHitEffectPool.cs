@@ -165,6 +165,9 @@ public sealed class AOTTitanHitEffectPool : MonoBehaviour
         effect.slashQuad.localRotation = Quaternion.Euler(0f, 0f, Random.Range(-55f, 55f));
         effect.slashQuad.localScale = new Vector3(1.15f, 0.18f, 1f);
         if (effect.slashRenderer != null) effect.slashRenderer.enabled = true;
+        var emission = effect.particles.emission;
+        short burstCount = AOTGameRuntime.IsLowParticles ? (short)5 : (short)14;
+        emission.SetBurst(0, new ParticleSystem.Burst(0f, burstCount));
         effect.elapsed = 0f;
         effect.active = true;
         effect.root.SetActive(true);
